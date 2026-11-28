@@ -35,7 +35,7 @@ Player (Windows PC or Steam Deck)              Cloudflare                     Ra
 
 ### Get the files
 1. On the GitHub repository page, click **Code → Download ZIP**, unzip it, and open
-   `tools/sortielog/addon/`. If you don't have access to the repository, ask for a zip of the
+   `addon/`. If you don't have access to the repository, ask for a zip of the
    `SortieLog` folder.
 2. Copy the whole **`SortieLog`** folder into Windower's `addons` folder, keeping the name exactly:
    - **Windows:** `Windower\addons\SortieLog\SortieLog.lua`
@@ -176,6 +176,20 @@ enough for the site's group damage chart at a small fraction of the rows.
 Replace `SortieLog.lua` with the new one and type `//lua reload sortielog`. Your settings
 (in `SortieLog/data/settings.xml`) and logs stay.
 
+**With git (handy on a Steam Deck):** clone this repository once, anywhere, and link the addon
+folder into Windower instead of copying it. In Konsole, with `<addons>` being your Windower
+`addons` folder:
+
+```bash
+git clone https://github.com/maikumagii/SortieLog.git ~/SortieLog
+ln -s ~/SortieLog/addon/SortieLog "<addons>/SortieLog"
+```
+
+If a copied `SortieLog` folder is already there, move its `data` folder into
+`~/SortieLog/addon/SortieLog/` first (it holds your settings and key; git ignores it), then
+remove the old folder and make the link. After that an update is `git -C ~/SortieLog pull` and
+`//lua reload sortielog`.
+
 ## 2. Optional: HTTPS forwarders
 
 You don't need these if `//slog http on` works. They're for HTTPS uploads, or for uploading
@@ -195,7 +209,7 @@ run alongside the live upload.
 Needs Docker with the compose plugin on 64-bit Pi OS.
 
 ```bash
-cd tools/sortielog/server
+cd server
 cp .env.example .env      # then fill it in, see section 4
 docker compose up -d --build
 docker compose logs -f
@@ -336,7 +350,7 @@ forwarder for anything remote.
 ## Offline analysis (no server)
 
 ```bash
-cd tools/sortielog/server
+cd server
 pip install -r requirements.txt
 python -m sortielog.cli /path/to/Windower/addons/SortieLog/data/logs/*.csv --target Aminon
 ```

@@ -41,8 +41,8 @@ ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions
 MAX_BODY = 5_000_000
 HP_TTL = 300      # seconds between HP estimates while rows keep arriving (it reads every damage row)
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
-ADDON_URL = "https://github.com/maikumagii/GearSwapLUAs/tree/main/tools/sortielog/addon/SortieLog"
-ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/GearSwapLUAs/main/tools/sortielog/addon/SortieLog/SortieLog.lua"
+ADDON_URL = "https://github.com/maikumagii/SortieLog/tree/main/addon/SortieLog"
+ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/SortieLog/main/addon/SortieLog/SortieLog.lua"
 
 
 def parse_keys(text, legacy_token=""):
