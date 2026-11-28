@@ -2,6 +2,8 @@
 
     docker compose exec sortielog python -m sortielog.admin weapons
     docker compose exec sortielog python -m sortielog.admin set-weapon --player Kalali --main-dmg 130 --sub-dmg 38
+    docker compose exec sortielog python -m sortielog.admin locked
+    docker compose exec sortielog python -m sortielog.admin unlock --target "Locus Dire Bat"
 
 set-weapon fills in weapon DMG for rows uploaded by addons that didn't log it. By default it
 only touches rows with no DMG yet; narrow it with --session or --from/--to (local time,
@@ -48,6 +50,10 @@ def main(argv=None):
     setw.add_argument("--sub-name", help="optional off-hand weapon name")
     setw.add_argument("--overwrite", action="store_true", help="also replace DMG already on rows")
     setw.add_argument("--dry-run", action="store_true", help="only count the rows that would change")
+    commands.add_parser("locked", help="list targets whose fits are locked")
+    unlock = commands.add_parser("unlock", help="drop a target's cached fits so it's refit now")
+    unlock.add_argument("--target", required=True, help='target as shown on the dashboard, e.g. "Aminon [hard]"')
+    commands.add_parser("clear-cache", help="drop every cached fit and saved analysis (everything refits)")
     args = parser.parse_args(argv)
 
     store = Store(args.db)
@@ -66,6 +72,23 @@ def main(argv=None):
                 fmt = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M") if t else "-"
                 print(f"{actor or '?':12} {session or '?':16} {fmt(start):16} {fmt(end)[-5:]:6} {rows:>6} {with_dmg or 0:>8}"
                       f"  {mains or '-'} / {subs or '-'}")
+            return 0
+
+        if args.command == "locked":
+            rows = store.locked_fits()
+            for key, n, locked_n, saved in rows:
+                kind, player, target = key.split("|")[:3]
+                when = datetime.fromtimestamp(saved).strftime("%Y-%m-%d %H:%M")
+                print(f"{kind} {target} ({player}): locked at {locked_n} samples, {when}")
+            if not rows:
+                print("no locked targets")
+            return 0
+        if args.command == "unlock":
+            print(f"dropped {store.forget_fits(args.target)} cached fits for {args.target}; it refits on the next refresh")
+            return 0
+        if args.command == "clear-cache":
+            store.forget_fits()
+            print("cache cleared; everything refits on the next refresh")
             return 0
 
         if args.main_dmg is None and args.sub_dmg is None:

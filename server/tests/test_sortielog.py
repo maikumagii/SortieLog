@@ -199,7 +199,7 @@ def test_analysis_never_computes_in_the_request_and_fits_once(tmp_path, monkeypa
     import sortielog.app as app_module
     calls, release = [], threading.Event()
 
-    def slow_analyze(rows, *args):
+    def slow_analyze(rows, *args, **kwargs):
         calls.append(1)
         release.wait(5)
         return {"targets": [], "def_fits": [], "eva_fits": [], "ws": [], "melee": []}

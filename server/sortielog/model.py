@@ -18,6 +18,8 @@ hit are folded into the base; rare ones are left out (with their hits) until the
 Each fight segment is checked against the fit, so data that doesn't match stands out.
 """
 
+import hashlib
+import json
 import math
 import random
 import re
@@ -556,9 +558,67 @@ def current_state(fit, samples, level_diff, weapon_class):
     return state
 
 
-def fit_defense(rows, level_diff=0, progress=None):
+# ---------------------------------------------------------------- fit cache and locking
+
+LOCK_MIN_HITS = 300        # DEF: a fit anchored on weapon DMG, 90%+ confident within +/-5%
+LOCK_MIN_SWINGS = 400      # EVA: an estimate within +/-2%, or a hit-capped bound from 600+ swings
+LOCK_CONFIDENCE = 90.0
+REFRESH_MIN, REFRESH_SHARE = 200, 0.25   # a locked fit is rechecked after this much new data
+
+
+def _hash_samples(key, samples):
+    digest = hashlib.sha1(key.encode())
+    for s in sorted(samples, key=lambda s: (s["t"], s.get("damage") or 0, s.get("hand") or 0)):
+        digest.update(repr((s["t"], s.get("damage"), s.get("attack"), s.get("dmg"), s.get("hit"), s.get("acc"),
+                            s.get("cap"), s.get("hand"), sorted(s["tags"]), s.get("mob"), s.get("hpp"))).encode())
+    return digest.hexdigest()
+
+
+def _cached_fit(cache, key, samples, compute, lockable):
+    """Reuses a stored fit when its data is unchanged, or while it's locked and less than
+    REFRESH_MIN / REFRESH_SHARE new samples have arrived; otherwise fits and stores the result."""
+    n = len(samples)
+    if cache is None:
+        return compute(), {"cached": False, "locked": False}
+    data_hash = _hash_samples(key, samples)
+    entry = cache.fit_get(key)
+    if entry and (entry["hash"] == data_hash or (
+            entry["locked"] and n - entry["locked_n"] < max(REFRESH_MIN, REFRESH_SHARE * entry["locked_n"]))):
+        info = {"cached": True, "locked": entry["locked"], "locked_n": entry["locked_n"],
+                "new_since_lock": n - entry["locked_n"] if entry["locked"] else 0,
+                "refresh_after": max(REFRESH_MIN, int(REFRESH_SHARE * entry["locked_n"])) if entry["locked"] else None}
+        return json.loads(json.dumps(entry["fit"])), info
+    fit = compute()
+    locked = bool(lockable(fit, n))
+    cache.fit_put(key, data_hash, n, locked, n if locked else None, fit)
+    return fit, {"cached": False, "locked": locked, "locked_n": n if locked else None, "new_since_lock": 0,
+                 "refresh_after": max(REFRESH_MIN, int(REFRESH_SHARE * n)) if locked else None}
+
+
+def _with_findings(fit, casts, grid, to_size):
+    """Runs the anomaly scan while the per-sample curves exist, then drops them (they're large
+    and only needed here), so the fit can be stored."""
+    kept, curves = fit.pop("_kept", None), fit.pop("_hit_curves", None)
+    fit["anomaly_findings"] = scan_factors(kept, curves, grid, casts, to_size) if kept else []
+    return fit
+
+
+def _def_lockable(fit, n, has_dmg):
+    return (has_dmg and fit.get("status") == "estimate" and not fit.get("alternatives")
+            and (fit.get("confidence") or 0) >= LOCK_CONFIDENCE and n >= LOCK_MIN_HITS)
+
+
+def _eva_lockable(fit, n):
+    if fit.get("status") == "estimate" and n >= LOCK_MIN_SWINGS and fit.get("low") is not None:
+        return (fit["high"] - fit["low"]) / 2 <= 0.02 * abs(fit["base_eva"])
+    return fit.get("status", "").startswith("hit-capped") and n >= 1.5 * LOCK_MIN_SWINGS
+
+
+def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None):
     """One fit per player, target and weapon type. Hits with and without weapon DMG on the row
-    are fitted separately (the DMG ones as DMG + fSTR, the others within the type's range)."""
+    are fitted separately (the DMG ones as DMG + fSTR, the others within the type's range).
+    With a cache, unchanged or locked targets aren't refit."""
+    casts = cast_timelines(rows) if casts is None else casts
     groups = defaultdict(list)
     for row in rows:
         if (row.get("kind") != "melee" or not row.get("is_me") or row.get("crit")
@@ -583,8 +643,13 @@ def fit_defense(rows, level_diff=0, progress=None):
             label = f"DEF fit {number}/{len(keys)}: {target} ({player}, {len(samples)} hits)"
             report = lambda text, fraction, label=label, number=number: progress(
                 f"{label}: {text}", (number - 1 + fraction) / len(keys))
-        fit = fit_defense_one(samples, level_diff, weapon, report) or {}
-        fit.update(player=player, target=target, weapon=weapon, dmg_known=has_dmg)
+        key = f"DEF|{player}|{target}|{weapon}|{int(has_dmg)}|{level_diff}"
+        fit, cache_info = _cached_fit(
+            cache, key, samples,
+            lambda: _with_findings(fit_defense_one(samples, level_diff, weapon, report) or {}, casts, DEF_GRID,
+                                   lambda g: (math.exp(g) - 1) * 100),
+            lambda f, n: _def_lockable(f, n, has_dmg))
+        fit.update(player=player, target=target, weapon=weapon, dmg_known=has_dmg, cache=cache_info)
         weapon_class = WEAPON_CLASS.get(weapon, "1h")
         cap = RATIO_CAP.get(weapon_class, 3.625)
         if fit.get("status") == "estimate" and fit.get("alternatives"):
@@ -762,7 +827,8 @@ def fit_evasion_one(samples, level_diff=0):
     return result
 
 
-def fit_evasion(rows, level_diff=0, progress=None):
+def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None):
+    casts = cast_timelines(rows) if casts is None else casts
     groups = defaultdict(list)
     for row in rows:
         kind = row.get("kind")
@@ -789,8 +855,12 @@ def fit_evasion(rows, level_diff=0, progress=None):
         if progress:
             progress(f"EVA fit {number}/{len(groups)}: {target} ({player}, {len(samples)} swings)",
                      (number - 1) / len(groups))
-        fit = fit_evasion_one(samples, level_diff)
-        fit.update(player=player, target=target,
+        key = f"EVA|{player}|{target}|{level_diff}"
+        fit, cache_info = _cached_fit(
+            cache, key, samples,
+            lambda: _with_findings(fit_evasion_one(samples, level_diff), casts, EVA_GRID, lambda g: g),
+            _eva_lockable)
+        fit.update(player=player, target=target, cache=cache_info,
                    hands={"main": sum(1 for s in samples if s["hand"] == 0),
                           "off": sum(1 for s in samples if s["hand"] == 1)})
         out.append(fit)
@@ -932,7 +1002,7 @@ def cast_timelines(rows):
     return casts
 
 
-def batch_anomalies(def_fits, eva_fits, casts):
+def batch_anomalies(def_fits, eva_fits, casts=None):
     """Groups of hits/swings, formed from observed factors (time since each party action,
     monster HP, time into the fight), whose DEF or EVA reads clearly different from the fit,
     each with a likely cause."""
@@ -944,16 +1014,11 @@ def batch_anomalies(def_fits, eva_fits, casts):
     for fit in eva_fits:
         for e in fit.get("effects", []):
             measured[fit["target"]]["EVA"].setdefault(e["tag"], e["offset"])
-    to_size = {"DEF": lambda g: (math.exp(g) - 1) * 100, "EVA": lambda g: g}
-    grids = {"DEF": DEF_GRID, "EVA": EVA_GRID}
     out = []
     for kind, fits in (("DEF", def_fits), ("EVA", eva_fits)):
         for fit in fits:
-            kept, curves = fit.pop("_kept", None), fit.pop("_hit_curves", None)
-            if not kept:
-                continue
             effects = sorted(measured[fit["target"]][kind].items())
-            for found in scan_factors(kept, curves, grids[kind], casts, to_size[kind]):
+            for found in [dict(f) for f in fit.get("anomaly_findings", [])]:
                 cause = _factor_cause(found, kind, dict(effects))
                 if cause is None:
                     cause = _explain(found["size"], found["low"], found["high"],

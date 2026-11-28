@@ -272,6 +272,7 @@ end
 local PROFILE_SECONDS = 120
 local profiles = {}            -- [target name] = { def, eva, eva_max, level, confident, def_effects, eva_effects, base_includes }
 local profiles_meta = { fetched = 0, next = 0, count = 0, status = 'not fetched' }
+local profile_for   -- (name) -> profile, label; defined once the context helpers exist
 
 local function parse_effects(text, out)
     for pair in (text or ''):gmatch('[^;]+') do
@@ -482,7 +483,8 @@ local function emit(row)
         state.file:flush()
     end
     -- Lean mode: per-hit rows against targets that are already well known stay in the CSV only.
-    local known = row.target and profiles[row.target] and profiles[row.target].confident
+    local known_profile = row.target and profile_for and profile_for(row.target)
+    local known = known_profile and known_profile.confident
     if settings.http.enabled and not (settings.lean and known and LEAN_KINDS[row.kind]) then
         http_enqueue(line)
     end
@@ -1216,6 +1218,27 @@ local function advise(profile, mob)
     return a
 end
 
+-- Same label as the server's variants.py: a variant flag (hard, normal, v<n>) picks that variant's
+-- profile only (hard mode never falls back to normal numbers); otherwise zone-qualified, then plain.
+profile_for = function(name)
+    local variant
+    for flag in pairs(state.flags) do
+        local f = flag:lower()
+        if (f == 'hard' or f == 'normal' or f:match('^v%d%d?$')) and (not variant or f < variant) then variant = f end
+    end
+    local zone = zone_name()
+    local candidates
+    if variant then
+        candidates = { ('%s [%s] @ %s'):format(name, variant, zone), ('%s [%s]'):format(name, variant) }
+    else
+        candidates = { ('%s @ %s'):format(name, zone), name }
+    end
+    for _, label in ipairs(candidates) do
+        if profiles[label] then return profiles[label], label end
+    end
+    return nil, candidates[#candidates]
+end
+
 local function hud_update()
     local player = windower.ffxi.get_player()
     local mob = windower.ffxi.get_mob_by_target and windower.ffxi.get_mob_by_target('t')
@@ -1224,9 +1247,9 @@ local function hud_update()
         state.advice = nil
         return
     end
-    local profile = profiles[mob.name]
+    local profile, label = profile_for(mob.name)
     if not profile then
-        hud:text(('%s: learning (no profile yet)'):format(mob.name))
+        hud:text(('%s: learning (no profile yet)'):format(label))
         hud:show()
         state.advice = nil
         return
@@ -1234,7 +1257,7 @@ local function hud_update()
     local a = advise(profile, mob)
     state.advice = a
     local tags = tag_labels(mob.id)
-    local head = ('%s  DEF ~%s%s'):format(mob.name, a.def_now and fmt(a.def_now) or '?',
+    local head = ('%s  DEF ~%s%s'):format(label, a.def_now and fmt(a.def_now) or '?',
         tags ~= '' and (' [' .. tags:gsub(';', ', ') .. ']') or '')
     if not profile.confident then head = head .. ' (low confidence)' end
     hud:text(head .. '\n' .. table.concat(a.lines, '\n'))

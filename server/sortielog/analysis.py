@@ -9,6 +9,8 @@ is attack sensitivity: if damage rises with more attack buffs, you are not cappe
 from collections import defaultdict
 from statistics import median
 
+from .rates import debuff_rates
+from .variants import apply_variants
 from .model import (batch_anomalies, cast_timelines, fill_accuracy, fit_defense, fit_evasion,
                     infer_cast_debuffs, summarize)
 from .schema import split_list
@@ -126,7 +128,7 @@ def _attack_sensitivity(samples):
     }
 
 
-def analyze(rows, tp_bonus=None, level_diff=0, progress=None):
+def analyze(rows, tp_bonus=None, level_diff=0, progress=None, cache=None):
     """progress(text, fraction) is called as the analysis goes, for the dashboard's progress bar."""
     def stage(start, end):
         if not progress:
@@ -139,7 +141,7 @@ def analyze(rows, tp_bonus=None, level_diff=0, progress=None):
     ws_groups = defaultdict(lambda: {"values": [], "samples": [], "capped_hits": 0})
     melee_groups = defaultdict(list)
 
-    rows, dia_tagged = infer_cast_debuffs(list(rows))
+    rows, dia_tagged = infer_cast_debuffs(apply_variants(list(rows)))
     for row in rows:
         kind, damage = row.get("kind"), row.get("damage")
         if not row.get("is_me") or not damage or damage <= 0:
@@ -181,17 +183,16 @@ def analyze(rows, tp_bonus=None, level_diff=0, progress=None):
         melee_out.append(entry)
 
     rows, filled = fill_accuracy(rows)
-    def_fits = fit_defense(rows, level_diff, stage(0.05, 0.85))
-    eva_fits = fit_evasion(rows, level_diff, stage(0.85, 1.0))
-    anomalies = batch_anomalies(def_fits, eva_fits, cast_timelines(rows))
-    for fit in def_fits + eva_fits:   # per-hit curves are only needed for the anomaly scan
-        fit.pop("_kept", None)
-        fit.pop("_hit_curves", None)
+    casts = cast_timelines(rows)
+    def_fits = fit_defense(rows, level_diff, stage(0.05, 0.85), cache, casts)
+    eva_fits = fit_evasion(rows, level_diff, stage(0.85, 1.0), cache, casts)
+    anomalies = batch_anomalies(def_fits, eva_fits)
     return {
         "ws": ws_out,
         "melee": melee_out,
         "targets": summarize(def_fits, eva_fits),
         "anomalies": anomalies,
+        "debuff_rates": debuff_rates(rows),
         "def_fits": def_fits,
         "eva_fits": eva_fits,
         "accuracy_filled": filled,

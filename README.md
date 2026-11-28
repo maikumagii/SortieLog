@@ -218,6 +218,12 @@ Shows each session's rows and whether they have weapon DMG.
 ```bash
 docker compose exec sortielog python -m sortielog.admin set-weapon --player Kalali --main-dmg 130 --sub-dmg 38 --dry-run
 ```
+
+```bash
+docker compose exec sortielog python -m sortielog.admin locked
+```
+Lists targets whose fits are locked. Use `unlock --target "Locus Dire Bat"` to refit one now,
+or `clear-cache` to refit everything.
 Fills in weapon DMG for rows uploaded without it. Drop `--dry-run` to apply it. By default
 it only changes rows with no DMG yet. Narrow it with `--session <id>` or
 `--from "2026-11-28 20:15" --to "2026-11-28 21:00"` (Pi local time) if you used other weapons
@@ -386,8 +392,42 @@ to fill up.
 - **Checking with `/check`:** BG-Wiki's PDIF page says `/check` reports "high defense" below
   Attack ÷ DEF = 1 and "low defense" above 1.25. On a monster with no debuffs, stepping your
   Attack up and down brackets DEF independently of this model.
+- **Variants:** monsters that share a name but not their stats are kept apart. Before the fight,
+  set a variant flag: `//slog flag hard`, `//slog flag normal` or `//slog flag v25`. Those hits
+  become "Aminon [hard]", "<NM> [v25]" and so on. A name seen in more than one zone also gets the
+  zone appended ("Locus Dire Bat @ Qufim Island"). The HUD uses the same label, and with a variant
+  flag set it never falls back to another variant's numbers. Clear the flag after the fight
+  (`//slog flag hard off`).
+- **Debuff land rates:** for each target and party action, how often it landed, was resisted,
+  had no effect or missed, from the game's result message for each cast.
+- **Caching and locking:** each target's fit is stored with a fingerprint of its data and reused
+  while that data is unchanged. Once a target is well defined, its fit is **locked** and reused
+  even as new hits arrive. That means DEF anchored on weapon DMG, 90%+ confident within ±5%, and
+  300+ hits; or EVA within ±2% from 400+ swings, or a hit-capped bound from 600+. It's only
+  rechecked after +25% or +200 new samples. Finished analyses are saved too, so a restart serves
+  them immediately and refits nothing unless the data changed. On Locus Dire Bat a refit went
+  from 7.6 s to 0.2 s. `admin locked` lists locked targets, `admin unlock --target "<name>"`
+  refits one now, and `admin clear-cache` refits everything.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
+
+## Future additions
+
+Not built yet:
+
+- **Weapon-type resistance (slashing / piercing / blunt / H2H).** A damage-type modifier
+  multiplies base damage. With weapon DMG on each row and fSTR limited, a strong one shows even
+  with one weapon, and two weapon types on the same target measure it directly. Profiles would
+  carry tags like `PiercingWeak (x1.15)`.
+- **Per-job weapon-set suggestions.** Map those tags to your own GearSwap commands per job in
+  `settings.xml` (DNC: `PiercingWeak = gs c set Weapons DualPrimeTP`; RDM: `BluntWeak = gs c set
+  Weapons Maxentius`). The HUD would show "PiercingWeak: switch to DualPrimeTP" (opt-in auto
+  switching, since a swap costs TP).
+- **Elemental resistance.** Resist-tier distribution (full / ½ / ¼ / ⅛) per element from party
+  spell, magic WS and skillchain damage. Needs the addon to log those elements.
+- **Debuff resistance as suggestions** (for example "Distract III lands 40%: Saboteur first").
+- **Automatic variant detection.** Test each session against the target's profile, to flag
+  "this session's Aminon reads 20% tougher: different mode?" when no variant flag was set.
 
 ## Caveats
 

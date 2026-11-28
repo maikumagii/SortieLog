@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import threading
 import time
@@ -35,6 +36,12 @@ class Store:
             # Bumped whenever stored rows are edited (not just added), so cached analyses refresh.
             self._conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER)")
             self._conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('revision', 0)")
+            # Saved analyses (so a restart doesn't refit) and per-target fits (reused while their
+            # data is unchanged, or while locked).
+            self._conn.execute("CREATE TABLE IF NOT EXISTS analysis_cache (key TEXT PRIMARY KEY, count INTEGER, "
+                               "revision INTEGER, saved REAL, result TEXT)")
+            self._conn.execute("CREATE TABLE IF NOT EXISTS fit_cache (key TEXT PRIMARY KEY, hash TEXT, n INTEGER, "
+                               "locked INTEGER, locked_n INTEGER, saved REAL, fit TEXT)")
             self._conn.commit()
         self.rejected = 0
 
@@ -158,6 +165,46 @@ class Store:
         sql = "SELECT * FROM events WHERE kind = 'party_action' AND target_id = ? AND t >= ? ORDER BY t"
         with self._lock:
             return [dict(r) for r in self._conn.execute(sql, [target_id, since]).fetchall()]
+
+    def save_result(self, key, signature, result):
+        with self._lock:
+            self._conn.execute("INSERT OR REPLACE INTO analysis_cache VALUES (?, ?, ?, ?, ?)",
+                               [key, signature[0], signature[1], time.time(), json.dumps(result, default=list)])
+            self._conn.commit()
+
+    def load_results(self):
+        with self._lock:
+            rows = self._conn.execute("SELECT key, count, revision, saved, result FROM analysis_cache").fetchall()
+        return [(key, (count, revision), saved, json.loads(result)) for key, count, revision, saved, result in rows]
+
+    def fit_get(self, key):
+        with self._lock:
+            row = self._conn.execute("SELECT hash, n, locked, locked_n, fit FROM fit_cache WHERE key = ?", [key]).fetchone()
+        if not row:
+            return None
+        return {"hash": row[0], "n": row[1], "locked": bool(row[2]), "locked_n": row[3], "fit": json.loads(row[4])}
+
+    def fit_put(self, key, data_hash, n, locked, locked_n, fit):
+        with self._lock:
+            self._conn.execute("INSERT OR REPLACE INTO fit_cache VALUES (?, ?, ?, ?, ?, ?, ?)",
+                               [key, data_hash, n, int(locked), locked_n, time.time(), json.dumps(fit, default=list)])
+            self._conn.commit()
+
+    def forget_fits(self, target=None):
+        """Drops cached fits (all, or one target's) and bumps the revision so analyses refit."""
+        with self._lock:
+            if target:
+                cursor = self._conn.execute("DELETE FROM fit_cache WHERE key LIKE ?", [f"%|{target}|%"])
+            else:
+                cursor = self._conn.execute("DELETE FROM fit_cache")
+                self._conn.execute("DELETE FROM analysis_cache")
+            self._conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
+            self._conn.commit()
+            return cursor.rowcount
+
+    def locked_fits(self):
+        with self._lock:
+            return self._conn.execute("SELECT key, n, locked_n, saved FROM fit_cache WHERE locked = 1 ORDER BY key").fetchall()
 
     def count(self):
         with self._lock:

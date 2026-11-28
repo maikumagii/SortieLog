@@ -27,6 +27,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from .advice import advise, build_profiles, profiles_text
 from .analysis import analyze, parse_tp_bonus
 from .model import infer_cast_debuffs
+from .variants import target_label
 from .schema import normalize
 from .store import Store
 
@@ -102,6 +103,9 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     @asynccontextmanager
     async def lifespan(app):
         app.state.store = Store(db_path)
+        # Saved analyses are served straight away; they refit only if the data has changed since.
+        for key, sig, saved, result in app.state.store.load_results():
+            cache[key] = (sig, saved, result)
         transport = None
         if udp_port:
             loop = asyncio.get_running_loop()
@@ -200,15 +204,21 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                 rows = store.query(ANALYSIS_KINDS, target, session, since, uploader=uploader)
                 with cache_lock:
                     progress.update(rows=len(rows))
-                result = analyze(rows, tp_bonus, level_diff, report)
+                result = analyze(rows, tp_bonus, level_diff, report, cache=store)
                 result.update(rows=len(rows), computed_at=time.time(), fit_seconds=time.time() - started)
             except Exception as err:   # keep serving; don't retry in a loop
                 log.exception("analysis failed")
                 result = {"status": "error", "error": str(err), "computed_at": time.time()}
+            sig = signature(store)
             with cache_lock:
-                cache[key] = (signature(store), time.time(), result)
+                cache[key] = (sig, time.time(), result)
                 queued.discard(key)
                 progress.clear()
+            if result.get("status") != "error":
+                try:
+                    store.save_result(key, sig, result)   # so a restart can serve it without refitting
+                except Exception:
+                    log.exception("couldn't save analysis result")
 
     @app.get("/api/analysis")
     def analysis(request: Request, target: str | None = None, session: str | None = None,
@@ -289,7 +299,11 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                      "t": state.get("t"), "age": time.time() - state["t"], "context": state.get("mob_status") or "none",
                      "attack": state.get("attack"), "accuracy": state.get("accuracy"), "acc_sub": state.get("acc_sub"),
                      "weapon": state.get("weapon")}
-            profile = known.get(state.get("target"))
+            # Same variant label the analysis uses: flags like hard / v25, and the zone when a name has
+            # profiles in more than one zone.
+            multi = {name.split(" @ ")[0].split(" [")[0] for name in known if " @ " in name}
+            entry["target"] = target_label(state, multi)
+            profile = known.get(entry["target"]) or known.get(state.get("target"))
             if profile:
                 entry["profile"] = {k: profile[k] for k in ("def", "eva", "eva_max", "confident", "def_confidence")}
                 ws = store.latest_ws(state.get("uploader"), state.get("actor"), time.time() - minutes * 60)

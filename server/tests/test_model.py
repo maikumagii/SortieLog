@@ -201,8 +201,8 @@ def test_anomaly_scan_points_at_untracked_dia_and_stays_quiet_when_tracked():
     from sortielog.model import batch_anomalies, cast_timelines
     for tracked in (False, True):
         rows = _fight(dia_tracked=tracked)
-        fits = fit_defense([r for r in rows if r["kind"] == "melee"])
-        found = batch_anomalies(fits, [], cast_timelines(rows))
+        fits = fit_defense([r for r in rows if r["kind"] == "melee"], casts=cast_timelines(rows))
+        found = batch_anomalies(fits, [])
         if tracked:
             assert found == []                                   # no false alarms
         else:
