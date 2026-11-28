@@ -31,7 +31,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.6.2'
+_addon.version = '0.6.4'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -40,7 +40,7 @@ local res = require('resources')
 local packets = require('packets')
 local socket = require('socket')
 
-local SCHEMA_VERSION = 4
+local SCHEMA_VERSION = 5   -- 5: every source of party damage on a monster is logged or totalled
 local COLUMNS = {
     'v', 't', 'session', 'seq', 'zone', 'kind', 'actor', 'actor_id', 'is_me', 'target', 'target_id',
     'target_hpp', 'ws', 'damage', 'crit', 'hand', 'msg', 'tp', 'job', 'buffs', 'mob_status',
@@ -129,15 +129,25 @@ local MSG_RANGED = { [352] = 'hit', [353] = 'crit', [354] = 'miss', [576] = 'hit
 local MSG_WS_HIT, MSG_WS_MISS, MSG_WS_AOE = 185, 188, 264
 local MSG_DEFEAT = { [6] = true, [20] = true, [97] = true, [113] = true, [406] = true, [605] = true, [646] = true }
 local CAT_MELEE, CAT_RANGED, CAT_WS, CAT_SPELL, CAT_JA, CAT_STEP = 1, 2, 3, 4, 6, 14
+-- Action messages that carry damage dealt to the target (Windower resources, action_messages).
+local function id_set(list) local out = {}; for _, id in ipairs(list) do out[id] = true end; return out end
+local MSG_DAMAGE = id_set({ 1, 2, 67, 77, 110, 157, 185, 187, 197, 227, 252, 264, 265, 274, 281, 317, 352, 353,
+                            379, 413, 522, 576, 577, 648, 650, 736, 747, 748, 749, 802, 803 })
+local MSG_ADDED_DAMAGE = id_set({ 161, 163, 229 })            -- "Additional effect: N points of damage" (enspells...)
+local MSG_SKILLCHAIN = id_set({ 196, 223, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301,
+                                302, 732, 767, 768 })
+local MSG_SKILLCHAIN_HEAL = id_set({ 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 769, 770 })
 local WALL_WINDOW = 6
 
 local state = {
     me_id = nil,
     party = {},          -- [mob_id] = true for party/alliance members
+    pets = {},           -- [pet mob_id] = owner mob_id, for party members' pets
     party_refreshed = 0,
     pending_ws = nil,    -- { tp, t, ws_id } captured from the outgoing WS packet
     mob_tags = {},       -- [mob_id] = { [key] = { label, expires } } debuffs seen on each monster
     auras = {},          -- [key] = { label, expires } effects that follow a player (Indi-, Entrust)
+    tally = {},          -- [actor:mob] = running melee totals for a party member, sent every 30 s
     recent_ja = {},      -- [actor_id] = { [ability] = time } for Saboteur, Bolster, Blaze of Glory...
     geo = {},            -- [caster_id] = { spell, mob_id, label, t, seen } active Geo- bubbles
     acc_cache = {},      -- [signature] = { main, sub, t } Accuracy measured under that buff/gear state
@@ -555,6 +565,7 @@ local function http_enqueue(line)
     end
 end
 
+local tally_add, tally_flush   -- defined with the damage totals below
 local LEAN_KINDS = { melee = true, melee_miss = true, ranged = true, ranged_miss = true }
 
 local function emit(row)
@@ -593,7 +604,7 @@ local function refresh_party(force)
     local now = os.clock()
     if not force and now - state.party_refreshed < 5 then return end
     state.party_refreshed = now
-    state.party = {}
+    state.party, state.pets = {}, {}
     local player = windower.ffxi.get_player()
     if player then state.me_id = player.id end
     local party = windower.ffxi.get_party()
@@ -601,6 +612,8 @@ local function refresh_party(force)
     for key, member in pairs(party) do
         if type(member) == 'table' and type(key) == 'string' and key:match('^[pa]%d+$') and member.mob then
             state.party[member.mob.id] = true
+            local pet = member.mob.pet_index and member.mob.pet_index > 0 and windower.ffxi.get_mob_by_index(member.mob.pet_index)
+            if pet then state.pets[pet.id] = member.mob.id end
         end
     end
 end
@@ -638,6 +651,70 @@ local function zone_name()
     local info = windower.ffxi.get_info()
     local zone = info and res.zones[info.zone]
     return zone and zone.en or (info and tostring(info.zone)) or ''
+end
+
+-------------------------------------------------------------------------------
+-- Damage totals
+--
+-- Logging every swing, spell and pet attack of every party member would multiply the upload
+-- several times over, and nothing needs them one by one. So they are added up per player,
+-- monster and source (swings, hits, crits, damage, best hit) and sent as one row every
+-- TALLY_SECONDS: 'party_melee' for melee and ranged swings, 'party_damage' for the rest
+-- (magic, ability, pet, skillchain, added = enspell-style additional effects). The server sums
+-- those rows; an average is just damage / hits. Together with the per-hit rows (weapon skills,
+-- your own melee) that is all the damage the game reports on a monster, which is what lets the
+-- server estimate its HP. Damage over time (Dia, Bio, helixes, poison) is never reported.
+-------------------------------------------------------------------------------
+
+local TALLY_SECONDS = 30
+
+tally_add = function(actor_id, actor_name, mob, source, outcome, damage)
+    local key = actor_id .. ':' .. mob.id .. ':' .. source
+    local now = socket.gettime()
+    local t = state.tally[key]
+    if not t then
+        t = { actor = actor_name, actor_id = actor_id, target = mob.name, target_id = mob.id, source = source,
+              swings = 0, hits = 0, crits = 0, damage = 0, best = 0, first = now }
+        state.tally[key] = t
+    end
+    t.last = now
+    t.swings = t.swings + 1
+    if outcome ~= 'miss' then
+        damage = damage or 0
+        t.hits = t.hits + 1
+        t.damage = t.damage + damage
+        if damage > t.best then t.best = damage end
+        if outcome == 'crit' then t.crits = t.crits + 1 end
+    end
+end
+
+-- Skillchain and additional-effect damage riding on a hit, weapon skill or spell.
+local function tally_added(actor_id, actor_name, mob, action)
+    if not action.has_add_effect then return end
+    local msg, amount = action.add_effect_message, action.add_effect_param or 0
+    if MSG_SKILLCHAIN[msg] then
+        tally_add(actor_id, actor_name, mob, 'skillchain', 'hit', amount)
+    elseif MSG_SKILLCHAIN_HEAL[msg] then
+        tally_add(actor_id, actor_name, mob, 'skillchain', 'hit', -amount)   -- it absorbed the element
+    elseif MSG_ADDED_DAMAGE[msg] then
+        tally_add(actor_id, actor_name, mob, 'added', 'hit', amount)
+    end
+end
+
+tally_flush = function(force)
+    local now = socket.gettime()
+    if not force and now < (state.tally_next or 0) then return end
+    state.tally_next = now + TALLY_SECONDS
+    for key, t in pairs(state.tally) do
+        state.tally[key] = nil
+        local mob = windower.ffxi.get_mob_by_id(t.target_id)
+        emit({ t = t.last, zone = zone_name(), kind = t.source == 'melee' and 'party_melee' or 'party_damage',
+               actor = t.actor, actor_id = t.actor_id, is_me = (t.actor_id == state.me_id) and 1 or 0,
+               target = t.target, target_id = t.target_id, target_hpp = mob and mob.name == t.target and mob.hpp or nil,
+               damage = t.damage, crit = t.crits,
+               detail = ('source=%s;swings=%d;hits=%d;best=%d;seconds=%d'):format(t.source, t.swings, t.hits, t.best,
+                                                                                  math.floor(t.last - t.first + 0.5)) })
+    end
 end
 
 -------------------------------------------------------------------------------
@@ -821,19 +898,50 @@ local function ability_name(category, param)
     return ability and ability.en
 end
 
+-- Adds up the damage in one action packet on monsters, under the given player and source.
+local function tally_actions(act, actor_id, actor_name, source)
+    for _, target in ipairs(act.targets or {}) do
+        local mob = monster_target(target.id)
+        if mob then
+            for _, action in ipairs(target.actions or {}) do
+                if MSG_DAMAGE[action.message] then
+                    tally_add(actor_id, actor_name, mob, source, 'hit', action.param)
+                end
+                tally_added(actor_id, actor_name, mob, action)
+            end
+        end
+    end
+end
+
 local function handle_action(act)
     refresh_party(false)
     local actor_id = act.actor_id
     local is_me = actor_id == state.me_id
+    local category = act.category
+
+    -- A party member's pet: everything it does is totalled under its owner.
+    local owner_id = state.pets[actor_id]
+    if owner_id then
+        if owner_id ~= state.me_id and not settings.log_party then return end
+        local owner = windower.ffxi.get_mob_by_id(owner_id)
+        tally_actions(act, owner_id, owner and owner.name or tostring(owner_id), 'pet')
+        return
+    end
     if not is_me and not (settings.log_party and state.party[actor_id]) then return end
 
-    local category = act.category
     local actor = windower.ffxi.get_mob_by_id(actor_id)
     local actor_name = actor and actor.name or tostring(actor_id)
+    if category ~= CAT_WS and category ~= CAT_MELEE and category ~= CAT_RANGED then
+        -- Spells, abilities, steps, trust and rune moves: their damage is only totalled.
+        tally_actions(act, actor_id, actor_name, category == CAT_SPELL and 'magic' or 'ability')
+    end
 
     if category == CAT_WS then
         local ws = res.weapon_skills[act.param]
-        if not ws then return end
+        if not ws then
+            tally_actions(act, actor_id, actor_name, 'ability')
+            return
+        end
         local tp
         if is_me and state.pending_ws and state.pending_ws.ws_id == act.param
             and socket.gettime() - state.pending_ws.t < 8 then
@@ -860,6 +968,7 @@ local function handle_action(act)
                 row.wall_same = same
                 row.wall_distinct = distinct
                 emit(row)
+                tally_added(actor_id, actor_name, mob, action)
                 if not remembered[mob.id] then
                     remember_ws(mob.id, ws.en)
                     remembered[mob.id] = true
@@ -870,7 +979,28 @@ local function handle_action(act)
     end
 
     if category == CAT_MELEE or category == CAT_RANGED then
-        if not is_me or (category == CAT_MELEE and not settings.log_melee) then return end
+        if category == CAT_MELEE and not settings.log_melee then return end
+        if not is_me then
+            -- Party members' swings are only totalled, never logged one by one.
+            for _, target in ipairs(act.targets) do
+                local mob = monster_target(target.id)
+                if mob then
+                    for _, action in ipairs(target.actions or {}) do
+                        local msg = action.message
+                        local outcome
+                        if category == CAT_MELEE then
+                            outcome = (msg == MSG_MELEE_HIT and 'hit') or (msg == MSG_MELEE_CRIT and 'crit')
+                                or (msg == MSG_MELEE_MISS and 'miss') or nil
+                        else
+                            outcome = MSG_RANGED[msg]
+                        end
+                        if outcome then tally_add(actor_id, actor_name, mob, 'melee', outcome, action.param) end
+                        tally_added(actor_id, actor_name, mob, action)
+                    end
+                end
+            end
+            return
+        end
         for _, target in ipairs(act.targets) do
             local mob = monster_target(target.id)
             if mob then
@@ -898,6 +1028,7 @@ local function handle_action(act)
                         row.msg = msg
                         emit(row)
                     end
+                    tally_added(actor_id, actor_name, mob, action)
                 end
             end
         end
@@ -1435,6 +1566,7 @@ windower.register_event('outgoing text', function(original)
 end)
 
 windower.register_event('zone change', function()
+    pcall(tally_flush, true)
     state.mob_tags, state.auras, state.geo, state.recent_ja = {}, {}, {}, {}
     state.acc_cache, state.sig = {}, nil   -- new run: buff potencies may differ
     state.accuracy, state.acc_sub = nil, nil
@@ -1456,6 +1588,7 @@ windower.register_event('prerender', function()
         tick_error_reported = true
         report_error(err)
     end
+    pcall(tally_flush)
     ok, err = pcall(advice_tick)
     if not ok and not tick_error_reported then
         tick_error_reported = true
@@ -1472,6 +1605,7 @@ windower.register_event('load', 'login', function()
 end)
 
 windower.register_event('unload', 'logout', function()
+    pcall(tally_flush, true)
     close_file()
     config.save(settings)   -- keeps the HUD where you dragged it
 end)

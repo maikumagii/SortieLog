@@ -27,7 +27,9 @@ from fastapi.staticfiles import StaticFiles
 
 from .advice import advise, build_profiles, profiles_text
 from .analysis import analyze, parse_tp_bonus
-from .model import infer_cast_debuffs
+from .conditions import loadouts
+from .hp import HP_KINDS, estimate_hp
+from .model import fill_accuracy, infer_cast_debuffs
 from .report import REPORT_KINDS, build_report
 from .variants import target_label
 from .schema import normalize
@@ -37,6 +39,7 @@ log = logging.getLogger("sortielog")
 STATIC = Path(__file__).parent / "static"
 ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions: Dia casts
 MAX_BODY = 5_000_000
+HP_TTL = 300      # seconds between HP estimates while rows keep arriving (it reads every damage row)
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/GearSwapLUAs/tree/main/tools/sortielog/addon/SortieLog"
 ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/GearSwapLUAs/main/tools/sortielog/addon/SortieLog/SortieLog.lua"
@@ -279,12 +282,28 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                                                             daemon=True)
                 request.app.state.worker.start()
 
+    hp_cache = {}
+
+    def profiles_with_hp(store, result):
+        """Monster profiles plus the HP estimate, which needs no fit: it's damage over HP% lost."""
+        known = build_profiles(result) if result else {}
+        sig = (store.count(), store.revision())
+        cached = hp_cache.get("all")
+        if cached is None or (cached[0] != sig and time.time() - cached[2] >= HP_TTL):
+            multi = {name.split(" @ ")[0].split(" [")[0] for name in known if " @ " in name}
+            found = estimate_hp(store.query(HP_KINDS), lambda row: target_label(row, multi))
+            cached = hp_cache["all"] = (sig, found, time.time())
+        for name, found in cached[1].items():
+            if name in known:
+                known[name].update(found)
+        return known
+
     @app.get("/api/profiles")
     def profiles(request: Request):
         ensure_worker(request)
         result = full_result(request.app.state.store)
         return {"status": "fitting" if result is None else "ok", "fitting": fit_status(),
-                "profiles": build_profiles(result) if result else {},
+                "profiles": profiles_with_hp(request.app.state.store, result),
                 "debuff_rates": result.get("debuff_rates", []) if result else [],
                 "computed_at": result.get("computed_at") if result else None}
 
@@ -370,13 +389,29 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         if fresh and cached[0][2] is None and sig[2] is not None:
             fresh = False   # built before the first monster estimates existed: redo it now they do
         if not fresh:
-            known = build_profiles(result) if result else {}
+            known = profiles_with_hp(store, result)
             built = build_report(store.query(REPORT_KINDS, session=session, uploader=uploader), known, level_diff)
             built.update(uploader=uploader, session=session)
             if len(reports) > 200:
                 reports.clear()
             cached = reports[(uploader, session)] = (sig, built, time.time())
         return dict(cached[1], status="fitting" if result is None else "ok", fitting=fit_status())
+
+    loadout_cache = {}
+
+    @app.get("/api/loadouts")
+    def player_loadouts(request: Request, uploader: str, player: str | None = None):
+        """The buff states this player has been logged in, with their Attack and Accuracy in each:
+        what the fight planner offers instead of asking for numbers."""
+        store = request.app.state.store
+        sig = (store.count(), store.revision())
+        cached = loadout_cache.get((uploader, player))
+        if cached is None or (cached[0] != sig and time.time() - cached[2] >= REPORT_TTL):
+            rows, _ = fill_accuracy(store.query(["ws", "melee", "melee_miss", "state"], uploader=uploader))
+            if len(loadout_cache) > 200:
+                loadout_cache.clear()
+            cached = loadout_cache[(uploader, player)] = (sig, loadouts(rows, player), time.time())
+        return cached[1]
 
     @app.get("/", response_class=HTMLResponse)
     def home():

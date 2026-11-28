@@ -85,3 +85,92 @@ def test_magic_weapon_skills_are_not_judged_by_attack():
     from sortielog.advice import advise
     state = {"attack": 1900, "weapon": "Sword", "mob_status": ""}
     assert "ws_mode" not in advise(PROFILE, state, {"name": "Sanguine Blade", "attack": 2100})
+
+
+def test_report_lists_buffs_and_debuffs_with_how_long_they_were_up():
+    rows = [swing(i, buffs="Attack Boost;Haste;Protect" if i < 30 else "Haste;Protect",
+                  mob_status="Dia II" if i < 20 else "") for i in range(40)]
+    (target,) = build_report(rows, {"Locus Dire Bat": PROFILE})["targets"]
+    buffs = {b["name"]: b for b in target["conditions"]["buffs"]}
+    assert buffs["Attack Boost"]["kind"] == "attack" and buffs["Attack Boost"]["share"] == 0.75
+    assert buffs["Haste"]["kind"] == "speed" and buffs["Protect"]["kind"] == "other"
+    (dia,) = target["conditions"]["debuffs"]
+    assert dia["name"] == "Dia II" and dia["share"] == 0.5 and dia["def"] == -15.8 and dia["kind"] == "def"
+
+
+def test_group_damage_counts_everyones_weapon_skills_once():
+    other = lambda i, damage: weapon_skill(i, None, is_me=0, actor="Valsur", damage=damage, accuracy=None)
+    rows = ([weapon_skill(i, 2275) for i in range(4)] + [other(10 + i, 50000) for i in range(2)]
+            + [dict(other(20, None), kind="ws_miss")])
+    group = build_report(rows, {"Locus Dire Bat": PROFILE})["group"]
+    first, second = group["players"]
+    assert first["player"] == "Kalali" and first["me"] and first["damage"] == 104000 and first["weapon_skills"] == 4
+    assert second["damage"] == 100000 and second["missed"] == 1 and second["best"] == 50000
+    assert group["total"] == 204000 and round(first["share"] + second["share"], 6) == 1
+    assert group["targets"]["Locus Dire Bat"]["total"] == 204000
+
+
+def test_loadouts_are_the_buff_states_a_player_was_logged_in():
+    from sortielog.conditions import loadouts
+    rows = ([swing(i, buffs="Attack Boost;Haste") for i in range(40)]
+            + [weapon_skill(100 + i, 2275, buffs="Attack Boost;Haste;Finishing Move 3") for i in range(6)]
+            + [weapon_skill(200 + i, 1430, buffs="Haste") for i in range(6)])
+    found = {tuple(b["name"] for b in l["buffs"]): l for l in loadouts(rows)}
+    boosted = found[("Attack Boost",)]
+    assert boosted["ws_attack"] == 2275 and boosted["melee_attack"] == 1667 and boosted["accuracy"] == 1300
+    assert boosted["acc_sub"] == 1200 and boosted["weapon_class"] == "1h"
+    assert found[()]["ws_attack"] == 1430 and found[()]["accuracy"] is None
+
+
+def test_group_damage_adds_party_melee_totals_once_the_addon_sends_them():
+    total = dict(swing(50), kind="party_melee", is_me=0, actor="Valsur", damage=9000, crit=3,
+                 detail="swings=40;hits=36;best=410;seconds=30", accuracy=None, attack=None)
+    rows = [swing(i) for i in range(10)] + [weapon_skill(100, 2275)] + [total, dict(total, seq=51, t=1080.0)]
+    report = build_report(rows, {"Locus Dire Bat": PROFILE})
+    group = report["group"]
+    assert group["melee_logged"]
+    me = next(p for p in group["players"] if p["me"])
+    other = next(p for p in group["players"] if not p["me"])
+    assert me["ws_damage"] == 26000 and me["melee_damage"] == 2400 and me["damage"] == 28400
+    assert other["melee_damage"] == 18000 and other["swings"] == 80 and other["hits"] == 72 and other["weapon_skills"] == 0
+    assert group["total"] == 46400
+    (target,) = report["targets"]
+    assert target["swings"] == 10                       # the totals never count as your own swings
+
+
+def _fight(schema, hp=1_000_000, extra_unlogged=0.0):
+    """A monster taken from 100% to 20%: my weapon skills, plus the party's melee and magic totals."""
+    rows, dealt, t, i = [], 0, 5000.0, 0
+    while dealt < 0.8 * hp:
+        i += 1
+        t += 30
+        hpp = round(100 * (1 - dealt / hp))
+        base = {"session": "s", "uploader": "u", "target": "Locus Dire Bat", "target_id": 7, "v": schema, "seq": i * 10}
+        rows.append(dict(base, kind="ws", is_me=1, actor="Kalali", t=t - 15, target_hpp=hpp, damage=20000))
+        rows.append(dict(base, kind="party_melee", is_me=0, actor="Valsur", t=t, target_hpp=None, damage=12000,
+                         detail="source=melee;swings=40;hits=38;best=500;seconds=28", seq=i * 10 + 1))
+        rows.append(dict(base, kind="party_damage", is_me=0, actor="Erin", t=t, damage=8000,
+                         detail="source=magic;swings=2;hits=2;best=5000;seconds=20", seq=i * 10 + 2))
+        dealt += 40000 * (1 + extra_unlogged)
+    return sorted(rows, key=lambda r: r["t"])
+
+
+def test_hp_is_logged_damage_over_the_share_of_hp_lost():
+    from sortielog.hp import estimate_hp
+    found = estimate_hp(_fight(schema=5))["Locus Dire Bat"]
+    assert found["hp_basis"] == "estimate" and found["hp_fights"] == 1
+    assert abs(found["hp"] - 1_000_000) < 40_000
+
+
+def test_hp_from_older_addons_is_only_a_lower_bound():
+    from sortielog.hp import estimate_hp
+    found = estimate_hp(_fight(schema=4, extra_unlogged=0.5))["Locus Dire Bat"]
+    assert found["hp_basis"] == "at least" and found["hp"] < 800_000 and found["hp_high"] is None
+
+
+def test_hp_starts_a_new_fight_when_the_monster_is_back_at_full():
+    from sortielog.hp import estimate_hp
+    first = _fight(schema=5)
+    second = [dict(r, t=r["t"] + 2000, seq=r["seq"] + 5000) for r in _fight(schema=5, hp=1_100_000)]
+    found = estimate_hp(first + second)["Locus Dire Bat"]
+    assert found["hp_fights"] == 2 and found["hp_low"] < found["hp_high"]

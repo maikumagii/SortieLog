@@ -162,10 +162,15 @@ tracked.
 | `//slog udp on\|off`, `//slog host <ip> [port]` | Optional LAN-only UDP push |
 
 Each row records: time, session and row number, zone, kind (`ws`, `melee`, `ranged`, misses,
-`party_action`, `status_on`/`status_off`, `flag`, `note`), actor and target, WS, damage, crit,
+`party_action`, `party_melee`, `status_on`/`status_off`, `flag`, `note`), actor and target, WS, damage, crit,
 hand, your TP when you sent the WS, job, buffs, statuses seen on the target, flags, WS Wall
 features, main-hand Attack, Accuracy, weapon type, and main/off-hand weapon names and DMG
 (base item DMG; augments like DMG+10 show up in the fitted fSTR instead).
+
+Party members' melee and ranged swings are not logged one by one. The addon adds them up per
+player and monster and writes one `party_melee` row every 30 seconds: `damage` is the total,
+`crit` the number of crits, and `detail` holds `swings=..;hits=..;best=..;seconds=..`. That is
+enough for the site's group damage chart at a small fraction of the rows.
 
 ### Updating
 Replace `SortieLog.lua` with the new one and type `//lua reload sortielog`. Your settings
@@ -314,7 +319,8 @@ Each player's rows are tagged with their key's name, and the analysis never mixe
 | GET | `/api/profiles`, `/api/profiles.txt` | Target profiles (the `.txt` form is what the addon reads) |
 | GET | `/api/live?minutes=15` | Each player's latest state with advice and a suggested WeaponskillMode |
 | GET | `/api/players`, `/api/runs?uploader=` | Characters seen, and each one's sessions as runs |
-| GET | `/api/report?uploader=&session=` | A run benchmarked against the monster profiles, with suggestions |
+| GET | `/api/report?uploader=&session=` | A run benchmarked against the monster profiles, with suggestions, the buffs and debuffs that were up, and group weapon skill damage |
+| GET | `/api/loadouts?uploader=&player=` | The buff states a player has been logged in, with their Attack and Accuracy in each (the fight planner's tiles) |
 | GET | `/api/whoami` | Checks a key (`X-Token`) and says what has arrived under it (used by Set up) |
 | GET | `/api/config` | Addon download links and whether keys are required |
 | GET | `/health` | Row and rejected-packet counts |

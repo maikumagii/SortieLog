@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from statistics import median
 
 from .advice import CAP_MARGIN, DEFAULT_MODES, MAGIC_WS, _matches
+from .conditions import conditions, group_damage
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS
 from .model import DEF_PATTERNS, PDIF_CAP, fill_accuracy, infer_cast_debuffs, relevant_tags
 from .schema import split_list
@@ -27,7 +28,7 @@ MIN_SAMPLES = 5        # a section needs this many logged hits to say anything
 MOSTLY = 0.8           # share of hits at (or below) the cap for a flat verdict
 Z99 = 2.576
 CHECK_SWINGS = 100     # observed hit rate is compared with the expected one from this many swings
-REPORT_KINDS = ["ws", "melee", "melee_miss", "state", "party_action"]
+REPORT_KINDS = ["ws", "ws_miss", "party_melee", "party_damage", "melee", "melee_miss", "state", "party_action"]
 
 
 def _quantile(values, q):
@@ -237,7 +238,7 @@ def build_report(rows, profiles, level_diff=0, modes=None):
     rows, _ = fill_accuracy(rows)
     multi = {name.split(" @ ")[0].split(" [")[0] for name in profiles if " @ " in name}
     mine = [r for r in rows if r.get("is_me") and r.get("target") and r.get("kind") in ("ws", "melee", "melee_miss", "state")]
-    out = {"targets": [], "rows": len(mine)}
+    out = {"targets": [], "rows": len(mine), "group": group_damage(rows, lambda r: target_label(r, multi))}
     if not mine:
         return out
     out.update(player=Counter(r.get("actor") for r in mine).most_common(1)[0][0],
@@ -259,9 +260,11 @@ def build_report(rows, profiles, level_diff=0, modes=None):
                  "suggestions": [], "known": None}
         weapon_class = WEAPON_CLASS.get(Counter(r.get("weapon") or "" for r in group).most_common(1)[0][0], "1h")
         entry["weapon_class"] = weapon_class
+        entry["conditions"] = conditions(group, profile)
         if profile:
             entry["known"] = {k: profile.get(k) for k in ("def", "def_low", "def_high", "def_confidence", "def_status",
-                                                          "eva", "eva_max", "eva_status", "confident")}
+                                                          "eva", "eva_max", "eva_status", "confident",
+                                                          "hp", "hp_low", "hp_high", "hp_basis", "hp_fights")}
 
         # pDIF cap: weapon skills (WS-set Attack) and melee (TP-set Attack) separately.
         if profile and profile.get("def"):
