@@ -142,7 +142,8 @@ def test_http_csv_json_udp_keys_and_dedupe(tmp_path):
         assert {s["uploader"] for s in client.get("/api/sessions").json()} == {"kalali", "friend"}
         assert client.get("/api/targets").json() == ["Aminon"]
         assert len(client.get("/api/events", params={"kind": "ws", "limit": 3}).json()) == 3
-        assert "SortieLog Live" in client.get("/").text
+        assert "static/app.js" in client.get("/").text and "SortieLog Live" in client.get("/data").text
+        assert "function route" in client.get("/static/app.js").text
 
 
 def test_open_ingest_without_keys(tmp_path):

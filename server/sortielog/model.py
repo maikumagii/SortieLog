@@ -208,6 +208,9 @@ TYPE_BASE_RANGE = {
     "Hand-to-Hand": (20, 260), "Great Katana": (120, 330), "Great Sword": (140, 400),
     "Great Axe": (140, 420), "Polearm": (140, 400), "Scythe": (140, 420), "Staff": (90, 330),
 }
+EFFECT_FLOOR = math.log(0.35)   # no DEF-down combination from one tag cuts more than this
+
+
 def fstr_range(weapon_dmg):
     """fSTR allowed when each hit's weapon DMG is known (base damage = DMG + fSTR). FFXI caps
     fSTR by weapon rank (about DMG / 9): roughly -rank to rank + 8. A few points of slack are
@@ -377,6 +380,15 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
 
     def _penalty(theta):
         total = 0.0
+        # Every tag fitted here lowers DEF, so an effect can't raise it (or cut more than ~65%).
+        # Without this, a debuff that's up for nearly the whole fight trades off against the base
+        # DEF and the search can settle on nonsense like "Dia II raises DEF 80%".
+        for k in range(n_tags):
+            effect = theta[2 + k]
+            if effect > 0:
+                total += 2e4 * effect ** 2
+            elif effect < EFFECT_FLOOR:
+                total += 2e4 * (EFFECT_FLOOR - effect) ** 2
         if use_dmg:
             if min_dmg + theta[0] <= 1:
                 return 1e12

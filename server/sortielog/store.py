@@ -96,6 +96,39 @@ class Store:
         with self._lock:
             return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
+    def players(self):
+        """Each character seen uploading its own hits, most recent first."""
+        sql = ("SELECT uploader, actor AS player, COUNT(DISTINCT session) AS runs, MAX(t) AS last, COUNT(*) AS events "
+               "FROM events WHERE is_me = 1 AND actor IS NOT NULL GROUP BY uploader, actor ORDER BY MAX(t) DESC")
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql).fetchall()]
+
+    def runs(self, uploader=None):
+        """Sessions as runs: who, where, when, and what they fought."""
+        sql = ("SELECT session, uploader, MAX(CASE WHEN is_me = 1 THEN actor END) AS player, MIN(t) AS start, "
+               "MAX(t) AS last, SUM(CASE WHEN is_me = 1 AND kind = 'ws' THEN 1 ELSE 0 END) AS weapon_skills, "
+               "SUM(CASE WHEN is_me = 1 AND kind IN ('melee', 'melee_miss') THEN 1 ELSE 0 END) AS swings, "
+               "GROUP_CONCAT(DISTINCT zone) AS zones, GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 THEN job END) AS jobs, "
+               "GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 AND kind IN ('ws', 'melee', 'melee_miss', 'state') "
+               "THEN target END) AS targets FROM events")
+        params = []
+        if uploader:
+            sql += " WHERE uploader = ?"
+            params.append(uploader)
+        sql += " GROUP BY session, uploader HAVING MAX(is_me) = 1 ORDER BY MAX(t) DESC"
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+        for row in rows:
+            for column in ("zones", "jobs", "targets"):
+                row[column] = [x for x in (row[column] or "").split(",") if x]
+        return rows
+
+    def uploader_summary(self, uploader):
+        sql = ("SELECT COUNT(*) AS events, MAX(t) AS last, MAX(received) AS received, "
+               "MAX(CASE WHEN is_me = 1 THEN actor END) AS player FROM events WHERE uploader = ?")
+        with self._lock:
+            return dict(self._conn.execute(sql, [uploader]).fetchone())
+
     def distinct(self, column, session=None):
         if column not in ("target", "uploader"):
             raise ValueError(column)

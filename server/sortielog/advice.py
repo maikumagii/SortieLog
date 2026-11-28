@@ -19,6 +19,62 @@ from .schema import split_list
 
 CONFIDENT = 90.0   # % chance the DEF estimate is within +/-5%
 CAP_MARGIN = 0.03  # stay out of the 3% band around the cap so the suggested mode doesn't flip-flop
+# Weapon skills whose damage is magical, hybrid or fixed: Attack, the pDIF cap and PDL don't decide
+# them, so they're never judged against the cap.
+MAGIC_WS = frozenset({
+    "Sanguine Blade",
+    "Seraph Blade",
+    "Red Lotus Blade",
+    "Burning Blade",
+    "Shining Blade",
+    "Uriel Blade",
+    "Aeolian Edge",
+    "Cyclone",
+    "Gust Slash",
+    "Energy Drain",
+    "Energy Steal",
+    "Cataclysm",
+    "Earth Crusher",
+    "Rock Crusher",
+    "Starburst",
+    "Sunburst",
+    "Shining Strike",
+    "Seraph Strike",
+    "Flash Nova",
+    "Vidohunir",
+    "Garland of Bliss",
+    "Omniscience",
+    "Myrkr",
+    "Starlight",
+    "Moonlight",
+    "Herculean Slash",
+    "Freezebite",
+    "Frostbite",
+    "Shadow of Death",
+    "Dark Harvest",
+    "Infernal Scythe",
+    "Primal Rend",
+    "Cloudsplitter",
+    "Thunder Thrust",
+    "Raiden Thrust",
+    "Blade: Ei",
+    "Blade: Yu",
+    "Blade: Teki",
+    "Blade: To",
+    "Blade: Chi",
+    "Tachi: Jinpu",
+    "Tachi: Goten",
+    "Tachi: Kagero",
+    "Tachi: Koki",
+    "Leaden Salute",
+    "Wildfire",
+    "Hot Shot",
+    "Trueflight",
+    "Flaming Arrow",
+    "Atonement",
+    "Tartarus Torpor",
+    "Dagan",
+})
 DEFAULT_MODES = {"below": "Match", "below_acc": "Acc", "capped": "HighBuff", "capped_acc": "HighBuffAcc"}
 
 
@@ -116,7 +172,7 @@ def advise(profile, state, ws=None, modes=None):
             out["messages"].append(f"pDIF capped: up to {pdl:.0f}% total PDL is useful")
 
     # Weapon skills: the WS set's Attack decides whether PDL (HighBuff) or WSD/Attack pays off.
-    if ws and ws.get("attack") and out.get("def_now"):
+    if ws and ws.get("attack") and out.get("def_now") and ws.get("name") not in MAGIC_WS:
         ws_ratio = ws["attack"] / out["def_now"] - correction
         ws_for_cap = out["attack_for_cap"]
         out.update(ws_name=ws.get("name"), ws_attack=ws["attack"], ws_ratio=ws_ratio,

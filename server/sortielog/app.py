@@ -23,10 +23,12 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 
 from .advice import advise, build_profiles, profiles_text
 from .analysis import analyze, parse_tp_bonus
 from .model import infer_cast_debuffs
+from .report import REPORT_KINDS, build_report
 from .variants import target_label
 from .schema import normalize
 from .store import Store
@@ -35,6 +37,8 @@ log = logging.getLogger("sortielog")
 STATIC = Path(__file__).parent / "static"
 ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions: Dia casts
 MAX_BODY = 5_000_000
+ADDON_URL = "https://github.com/maikumagii/GearSwapLUAs/tree/main/tools/sortielog/addon/SortieLog"
+ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/GearSwapLUAs/main/tools/sortielog/addon/SortieLog/SortieLog.lua"
 
 
 def parse_keys(text, legacy_token=""):
@@ -278,8 +282,10 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def profiles(request: Request):
         ensure_worker(request)
         result = full_result(request.app.state.store)
-        return {"status": "fitting" if result is None else "ok",
-                "profiles": build_profiles(result) if result else {}}
+        return {"status": "fitting" if result is None else "ok", "fitting": fit_status(),
+                "profiles": build_profiles(result) if result else {},
+                "debuff_rates": result.get("debuff_rates", []) if result else [],
+                "computed_at": result.get("computed_at") if result else None}
 
     @app.get("/api/profiles.txt", response_class=PlainTextResponse)
     def profiles_txt(request: Request):
@@ -318,9 +324,69 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             out.append(entry)
         return {"status": "fitting" if result is None else "ok", "players": out}
 
+    def fit_status():
+        with cache_lock:
+            if not progress.get("key"):
+                return None
+            return {"text": progress.get("text"), "fraction": progress.get("fraction", 0.0),
+                    "elapsed": time.time() - progress["started"], "pending": len(queued)}
+
+    @app.get("/api/config")
+    def config():
+        """What the setup page needs: where the addon lives and whether uploads need a key."""
+        return {"addon_url": os.environ.get("SORTIELOG_ADDON_URL", ADDON_URL),
+                "addon_file": os.environ.get("SORTIELOG_ADDON_FILE", ADDON_FILE),
+                "keys_required": bool(auth.keys)}
+
+    @app.get("/api/whoami")
+    def whoami(request: Request):
+        """Checks a player key (X-Token) and says what has arrived under it."""
+        name = auth.from_request(request)
+        return dict(request.app.state.store.uploader_summary(name), uploader=name, now=time.time())
+
+    @app.get("/api/players")
+    def players(request: Request):
+        return request.app.state.store.players()
+
+    @app.get("/api/runs")
+    def runs(request: Request, uploader: str | None = None):
+        return request.app.state.store.runs(uploader)
+
+    reports = {}
+
+    @app.get("/api/report")
+    def report(request: Request, uploader: str, session: str):
+        """One player's run against the monster profiles: where they sat against the pDIF and hit
+        caps, and what to change. Cheap arithmetic on stored rows, so it's worked out on request."""
+        ensure_worker(request)
+        store = request.app.state.store
+        result = full_result(store)
+        sig = (signature(store), result.get("computed_at") if result else None)
+        cached = reports.get((uploader, session))
+        if cached is None or cached[0] != sig:
+            known = build_profiles(result) if result else {}
+            built = build_report(store.query(REPORT_KINDS, session=session, uploader=uploader), known, level_diff)
+            built.update(uploader=uploader, session=session)
+            if len(reports) > 200:
+                reports.clear()
+            cached = reports[(uploader, session)] = (sig, built)
+        return dict(cached[1], status="fitting" if result is None else "ok", fitting=fit_status())
+
     @app.get("/", response_class=HTMLResponse)
-    def dashboard():
-        return (STATIC / "index.html").read_text(encoding="utf-8")
+    def home():
+        # Stamp the script and stylesheet with their modification time, so an updated server
+        # never runs against a browser's cached copy of the old ones.
+        page = (STATIC / "index.html").read_text(encoding="utf-8")
+        for name in ("app.js", "app.css"):
+            page = page.replace(f"static/{name}", f"static/{name}?v={int((STATIC / name).stat().st_mtime)}")
+        return page
+
+    @app.get("/data", response_class=HTMLResponse)
+    def data_page():
+        """The model's working: fits, segments, anomalies, spreads."""
+        return (STATIC / "data.html").read_text(encoding="utf-8")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     return app
 

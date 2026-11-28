@@ -313,6 +313,10 @@ Each player's rows are tagged with their key's name, and the analysis never mixe
 | GET | `/api/sessions`, `/api/targets`, `/api/uploaders` | Filters |
 | GET | `/api/profiles`, `/api/profiles.txt` | Target profiles (the `.txt` form is what the addon reads) |
 | GET | `/api/live?minutes=15` | Each player's latest state with advice and a suggested WeaponskillMode |
+| GET | `/api/players`, `/api/runs?uploader=` | Characters seen, and each one's sessions as runs |
+| GET | `/api/report?uploader=&session=` | A run benchmarked against the monster profiles, with suggestions |
+| GET | `/api/whoami` | Checks a key (`X-Token`) and says what has arrived under it (used by Set up) |
+| GET | `/api/config` | Addon download links and whether keys are required |
 | GET | `/health` | Row and rejected-packet counts |
 
 ## Optional: LAN-only UDP push
@@ -329,6 +333,38 @@ cd tools/sortielog/server
 pip install -r requirements.txt
 python -m sortielog.cli /path/to/Windower/addons/SortieLog/data/logs/*.csv --target Aminon
 ```
+
+## The site
+
+The site is built around one question: **what should I change?**
+
+- **My runs** (`/`): pick your character once (the browser remembers), then every session is a
+  run. If you're fighting right now, a live card on top shows the same advice as the in-game box.
+- **A run's report**: one card per monster you fought, with four meters: weapon skills and
+  melee against the pDIF cap, main and off hand against the hit cap. Under them, what to
+  change, in words: "Weapon skills: about 400 Attack under the cap", "Off hand: 74 more
+  Accuracy reaches the cap", "at the cap, up to 12% PDL useful", with the matching
+  `gs c set WeaponskillMode …` to copy. *Show the numbers* breaks it down by which debuffs
+  were up.
+- **Monsters**: what's known (DEF, Evasion, each debuff's measured effect, how often debuffs
+  land) and **Plan a fight**: enter the Attack and Accuracy you expect, tick the debuffs
+  you'll have, and it says whether that's a high-buff fight for you before you go in.
+- **Set up**: the install, one step at a time. It checks your key against the server and
+  watches for your first hits, so you know it works before a real run.
+- **Model details** (`/data`, linked from Monsters): every fit, segment check, anomaly and
+  spread table.
+
+### Why the report doesn't count your misses
+
+Missing 2 of 20 swings doesn't mean you're 5% under the hit cap; 20 swings can't tell 90%
+from 99%. So nothing in a report is inferred from one run's results. The server knows the
+monster's DEF and Evasion from everyone's hits over time, and the addon logs your Attack and
+Accuracy on every hit. The report is arithmetic on those two, hit by hit, with the debuffs
+that were up at that moment. Your actual hit count is shown next to it with the range it can
+prove ("hit 18 of 20: somewhere between 62% and 98%"), and only flagged when a large sample
+disagrees with the estimate.
+
+Melee below the pDIF cap is reported as a note, not a problem: that's normal for a TP set.
 
 ## Reading the results
 

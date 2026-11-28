@@ -31,7 +31,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.6.0'
+_addon.version = '0.6.1'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -65,6 +65,63 @@ local defaults = {
     only_targets = '', -- comma-separated monster names; empty logs every monster
 }
 local settings = config.load(defaults)
+
+-- Magical, hybrid and fixed-damage weapon skills: Attack and the pDIF cap don't decide them.
+local MAGIC_WS = {}
+for _, name in ipairs({
+    'Sanguine Blade',
+    'Seraph Blade',
+    'Red Lotus Blade',
+    'Burning Blade',
+    'Shining Blade',
+    'Uriel Blade',
+    'Aeolian Edge',
+    'Cyclone',
+    'Gust Slash',
+    'Energy Drain',
+    'Energy Steal',
+    'Cataclysm',
+    'Earth Crusher',
+    'Rock Crusher',
+    'Starburst',
+    'Sunburst',
+    'Shining Strike',
+    'Seraph Strike',
+    'Flash Nova',
+    'Vidohunir',
+    'Garland of Bliss',
+    'Omniscience',
+    'Myrkr',
+    'Starlight',
+    'Moonlight',
+    'Herculean Slash',
+    'Freezebite',
+    'Frostbite',
+    'Shadow of Death',
+    'Dark Harvest',
+    'Infernal Scythe',
+    'Primal Rend',
+    'Cloudsplitter',
+    'Thunder Thrust',
+    'Raiden Thrust',
+    'Blade: Ei',
+    'Blade: Yu',
+    'Blade: Teki',
+    'Blade: To',
+    'Blade: Chi',
+    'Tachi: Jinpu',
+    'Tachi: Goten',
+    'Tachi: Kagero',
+    'Tachi: Koki',
+    'Leaden Salute',
+    'Wildfire',
+    'Hot Shot',
+    'Trueflight',
+    'Flaming Arrow',
+    'Atonement',
+    'Tartarus Torpor',
+    'Dagan',
+}) do MAGIC_WS[name] = true end
 
 -- Message IDs (Windower action_messages resource).
 local MSG_MELEE_HIT, MSG_MELEE_CRIT, MSG_MELEE_MISS = 1, 67, 15
@@ -756,7 +813,7 @@ local function handle_action(act)
         end
         if is_me then
             state.pending_ws = nil
-            if state.attack then state.last_ws = { name = ws.en, attack = state.attack, t = socket.gettime() } end
+            if state.attack and not MAGIC_WS[ws.en] then state.last_ws = { name = ws.en, attack = state.attack, t = socket.gettime() } end
         end
         local remembered = {}
         for _, target in ipairs(act.targets) do
