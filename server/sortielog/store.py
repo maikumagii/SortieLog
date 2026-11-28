@@ -96,31 +96,54 @@ class Store:
         with self._lock:
             return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
+    # A run is one stretch of a session in one zone: changing zone starts a new run, so a Sortie,
+    # the walk back and an Odyssey in the same play session are three runs. Worked out from the
+    # stored rows, so it needs nothing from the addon. `part` counts the stretches from 1.
+    _PARTS = ("WITH marked AS (SELECT *, CASE WHEN zone IS NOT NULL AND LAG(zone) OVER w IS NOT NULL "
+              "AND zone <> LAG(zone) OVER w THEN 1 ELSE 0 END AS changed FROM events {where} "
+              "WINDOW w AS (PARTITION BY uploader, session ORDER BY t, id)), "
+              "parts AS (SELECT *, 1 + SUM(changed) OVER (PARTITION BY uploader, session ORDER BY t, id) AS part FROM marked) ")
+
     def players(self):
         """Each character seen uploading its own hits, most recent first."""
-        sql = ("SELECT uploader, actor AS player, COUNT(DISTINCT session) AS runs, MAX(t) AS last, COUNT(*) AS events "
+        sql = ("SELECT uploader, actor AS player, MAX(t) AS last, COUNT(*) AS events "
                "FROM events WHERE is_me = 1 AND actor IS NOT NULL GROUP BY uploader, actor ORDER BY MAX(t) DESC")
         with self._lock:
-            return [dict(r) for r in self._conn.execute(sql).fetchall()]
+            found = [dict(r) for r in self._conn.execute(sql).fetchall()]
+        runs = self.runs()
+        for player in found:
+            player["runs"] = sum(1 for r in runs if r["uploader"] == player["uploader"] and r["player"] == player["player"])
+        return found
 
     def runs(self, uploader=None):
-        """Sessions as runs: who, where, when, and what they fought."""
-        sql = ("SELECT session, uploader, MAX(CASE WHEN is_me = 1 THEN actor END) AS player, MIN(t) AS start, "
-               "MAX(t) AS last, SUM(CASE WHEN is_me = 1 AND kind = 'ws' THEN 1 ELSE 0 END) AS weapon_skills, "
+        """Runs (a session, split at zone changes): who, where, when, and what they fought.
+        `session` in the result is the run's id, "<session>~<part>"."""
+        sql = (self._PARTS.format(where="WHERE uploader = ?" if uploader else "") +
+               "SELECT session || '~' || part AS session, uploader, MAX(CASE WHEN is_me = 1 THEN actor END) AS player, "
+               "MIN(t) AS start, MAX(t) AS last, SUM(CASE WHEN is_me = 1 AND kind = 'ws' THEN 1 ELSE 0 END) AS weapon_skills, "
                "SUM(CASE WHEN is_me = 1 AND kind IN ('melee', 'melee_miss') THEN 1 ELSE 0 END) AS swings, "
                "GROUP_CONCAT(DISTINCT zone) AS zones, GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 THEN job END) AS jobs, "
                "GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 AND kind IN ('ws', 'melee', 'melee_miss', 'state') "
-               "THEN target END) AS targets FROM events")
-        params = []
-        if uploader:
-            sql += " WHERE uploader = ?"
-            params.append(uploader)
-        sql += " GROUP BY session, uploader HAVING MAX(is_me) = 1 ORDER BY MAX(t) DESC"
+               "THEN target END) AS targets FROM parts GROUP BY parts.session, uploader, part "
+               "HAVING MAX(is_me) = 1 ORDER BY MAX(t) DESC")
         with self._lock:
-            rows = [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+            rows = [dict(r) for r in self._conn.execute(sql, [uploader] if uploader else []).fetchall()]
         for row in rows:
             for column in ("zones", "jobs", "targets"):
                 row[column] = [x for x in (row[column] or "").split(",") if x]
+        return rows
+
+    def run_rows(self, kinds, uploader, run):
+        """The rows of one run. run: "<session>~<part>", or a bare session for all of it."""
+        session, _, part = run.partition("~")
+        if not part.isdigit():
+            return self.query(kinds, session=session, uploader=uploader)
+        sql = (self._PARTS.format(where="WHERE uploader = ? AND session = ?") +
+               "SELECT * FROM parts WHERE part = ? AND kind IN (%s) ORDER BY id" % ", ".join("?" for _ in kinds))
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(sql, [uploader, session, int(part)] + list(kinds)).fetchall()]
+        for row in rows:
+            del row["changed"], row["part"]
         return rows
 
     def session_count(self, uploader, session):

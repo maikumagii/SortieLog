@@ -174,3 +174,22 @@ def test_hp_starts_a_new_fight_when_the_monster_is_back_at_full():
     second = [dict(r, t=r["t"] + 2000, seq=r["seq"] + 5000) for r in _fight(schema=5, hp=1_100_000)]
     found = estimate_hp(first + second)["Locus Dire Bat"]
     assert found["hp_fights"] == 2 and found["hp_low"] < found["hp_high"]
+
+
+def test_a_zone_change_starts_a_new_run(tmp_path):
+    import sortielog.app as app_module
+    now = time.time()
+    zones = ["Outer Ra'Kaznar [U2]"] * 6 + ["Kamihr Drifts"] * 4 + ["Outer Ra'Kaznar [U2]"] * 5
+    rows = [swing(i, t=now + i, zone=zone, target="Aminon" if zone.startswith("Outer") else "Snowpelt Rabbit")
+            for i, zone in enumerate(zones)]
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "z.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        runs = client.get("/api/runs", params={"uploader": "kalali"}).json()
+        assert [(r["session"], r["swings"], r["zones"]) for r in runs] == [
+            ("s~3", 5, ["Outer Ra'Kaznar [U2]"]), ("s~2", 4, ["Kamihr Drifts"]), ("s~1", 6, ["Outer Ra'Kaznar [U2]"])]
+        assert client.get("/api/players").json()[0]["runs"] == 3
+        middle = client.get("/api/report", params={"uploader": "kalali", "session": "s~2"}).json()
+        assert middle["zones"] == ["Kamihr Drifts"] and [t["target"] for t in middle["targets"]] == ["Snowpelt Rabbit"]
+        assert middle["targets"][0]["swings"] == 4
+        whole = client.get("/api/report", params={"uploader": "kalali", "session": "s"}).json()   # old links still work
+        assert sum(t["swings"] for t in whole["targets"]) == 15

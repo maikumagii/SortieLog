@@ -383,14 +383,14 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         result = full_result(store)
         # Keyed on this run's own rows, so someone else uploading (or your next run) doesn't make
         # an old run recompute. A run still being uploaded is recomputed at most every 20 s.
-        sig = (store.session_count(uploader, session), store.revision(), result.get("computed_at") if result else None)
+        sig = (store.session_count(uploader, session.partition("~")[0]), store.revision(), result.get("computed_at") if result else None)
         cached = reports.get((uploader, session))
         fresh = cached is not None and (cached[0] == sig or time.time() - cached[2] < REPORT_TTL)
         if fresh and cached[0][2] is None and sig[2] is not None:
             fresh = False   # built before the first monster estimates existed: redo it now they do
         if not fresh:
             known = profiles_with_hp(store, result)
-            built = build_report(store.query(REPORT_KINDS, session=session, uploader=uploader), known, level_diff)
+            built = build_report(store.run_rows(REPORT_KINDS, uploader, session), known, level_diff)
             built.update(uploader=uploader, session=session)
             if len(reports) > 200:
                 reports.clear()

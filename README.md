@@ -318,7 +318,8 @@ Each player's rows are tagged with their key's name, and the analysis never mixe
 | GET | `/api/sessions`, `/api/targets`, `/api/uploaders` | Filters |
 | GET | `/api/profiles`, `/api/profiles.txt` | Target profiles (the `.txt` form is what the addon reads) |
 | GET | `/api/live?minutes=15` | Each player's latest state with advice and a suggested WeaponskillMode |
-| GET | `/api/players`, `/api/runs?uploader=` | Characters seen, and each one's sessions as runs |
+| GET | `/api/players` | Characters seen uploading their own hits |
+| GET | `/api/runs?uploader=` | A player's runs. A run is one stretch of a session in one zone (changing zone starts a new run); its id is `<session>~<part>` |
 | GET | `/api/report?uploader=&session=` | A run benchmarked against the monster profiles, with suggestions, the buffs and debuffs that were up, and group weapon skill damage |
 | GET | `/api/loadouts?uploader=&player=` | The buff states a player has been logged in, with their Attack and Accuracy in each (the fight planner's tiles) |
 | GET | `/api/whoami` | Checks a key (`X-Token`) and says what has arrived under it (used by Set up) |
