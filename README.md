@@ -34,10 +34,16 @@ Player (Windows PC or Steam Deck)              Cloudflare                     Ra
 ## 1. Install the addon (every player)
 
 ### Get the files
-1. On the GitHub repository page, click **Code → Download ZIP**, unzip it, and open
-   `addon/`. If you don't have access to the repository, ask for a zip of the
-   `SortieLog` folder.
-2. Copy the whole **`SortieLog`** folder into Windower's `addons` folder, keeping the name exactly:
+The repository itself is the addon folder: `SortieLog.lua` sits at its top level. (The `server`
+folder and this README come along too; Windower ignores them.)
+
+1. Either clone it straight into Windower's `addons` folder, which makes updating a `git pull`:
+   ```bash
+   git clone https://github.com/maikumagii/SortieLog.git SortieLog
+   ```
+   or, on the GitHub repository page, click **Code → Download ZIP**, unzip it, and rename the
+   `SortieLog-main` folder to **`SortieLog`**.
+2. The folder must end up in Windower's `addons` folder with exactly that name:
    - **Windows:** `Windower\addons\SortieLog\SortieLog.lua`
    - **Steam Deck:** in Desktop Mode, find your Windower folder inside the Proton prefix and
      copy it into `addons` there. If you're not sure where Windower is, run this in Konsole:
@@ -176,19 +182,19 @@ enough for the site's group damage chart at a small fraction of the rows.
 Replace `SortieLog.lua` with the new one and type `//lua reload sortielog`. Your settings
 (in `SortieLog/data/settings.xml`) and logs stay.
 
-**With git (handy on a Steam Deck):** clone this repository once, anywhere, and link the addon
-folder into Windower instead of copying it. In Konsole, with `<addons>` being your Windower
-`addons` folder:
+**With git (handy on a Steam Deck):** if you cloned the repository into `addons/SortieLog`,
+run `git pull` in that folder and then `//lua reload sortielog`.
+
+To switch a copied folder over to git, keep its `data` folder (your settings, key and logs; git
+ignores it). In Konsole, from your Windower `addons` folder:
 
 ```bash
-git clone https://github.com/maikumagii/SortieLog.git ~/SortieLog
-ln -s ~/SortieLog/addon/SortieLog "<addons>/SortieLog"
+mv SortieLog SortieLog-old
+git clone https://github.com/maikumagii/SortieLog.git SortieLog
+mv SortieLog-old/data SortieLog/data
 ```
 
-If a copied `SortieLog` folder is already there, move its `data` folder into
-`~/SortieLog/addon/SortieLog/` first (it holds your settings and key; git ignores it), then
-remove the old folder and make the link. After that an update is `git -C ~/SortieLog pull` and
-`//lua reload sortielog`.
+Load the addon, check with `//slog status` that it is still uploading, then delete `SortieLog-old`.
 
 ## 2. Optional: HTTPS forwarders
 

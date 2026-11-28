@@ -4,6 +4,6 @@ __pycache__/
 .pytest_cache/
 server/data/
 server/.env
-addon/SortieLog/data/
-addon/SortieLog/forwarder/forwarder.json
-addon/SortieLog/forwarder/forwarder-state.json
+/data/
+/forwarder/forwarder.json
+/forwarder/forwarder-state.json
