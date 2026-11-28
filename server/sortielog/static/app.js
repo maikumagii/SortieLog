@@ -266,38 +266,85 @@ function conditionsBlock(c) {
     <div class="side"><div class="label">On the monster</div><div class="chips">${debuffs}</div></div></div>`;
 }
 
-function damageRows(group, full) {
-  const top = Math.max(...group.players.map((p) => p.damage), 1);
-  return group.players.map((p) => {
+// What the group chart can show. Each measure says which players it applies to (value null =
+// nothing logged for them), how to print it, and which bar segments make it up.
+const SOURCE_NAMES = { magic: "magic", ability: "abilities", pet: "pet", skillchain: "skillchains", added: "added effects" };
+const perSecond = (damage, group) => damage / Math.max(group.minutes * 60, 1);
+const rate = (hits, tries) => (tries ? (hits / tries) * 100 : null);
+const MEASURES = [
+  { id: "total", group: "All damage", label: "Total", stacked: true, value: (p) => p.damage, text: (v) => num(v) },
+  { id: "dps", group: "All damage", label: "DPS", stacked: true, value: (p, g) => perSecond(p.damage, g), text: (v) => num(v) },
+  { id: "ws", group: "Weapon skills", label: "Total", kind: "ws", value: (p) => (p.weapon_skills ? p.ws_damage : null), text: (v) => num(v) },
+  { id: "ws-dps", group: "Weapon skills", label: "DPS", kind: "ws", value: (p, g) => (p.weapon_skills ? perSecond(p.ws_damage, g) : null), text: (v) => num(v) },
+  { id: "ws-avg", group: "Weapon skills", label: "Average", kind: "ws", value: (p) => (p.weapon_skills > p.missed ? p.average : null), text: (v) => num(v) },
+  { id: "ws-best", group: "Weapon skills", label: "Best", kind: "ws", value: (p) => (p.best ? p.best : null), text: (v) => num(v) },
+  { id: "ws-acc", group: "Weapon skills", label: "Accuracy", kind: "ws", percent: true, value: (p) => rate(p.weapon_skills - p.missed, p.weapon_skills), text: (v) => `${num(v, 1)}%`,
+    detail: (p) => `landed ${num(p.weapon_skills - p.missed)} of ${num(p.weapon_skills)}` },
+  { id: "melee", group: "Melee", label: "Total", kind: "melee", melee: true, value: (p) => (p.swings ? p.melee_damage : null), text: (v) => num(v) },
+  { id: "melee-dps", group: "Melee", label: "DPS", kind: "melee", melee: true, value: (p, g) => (p.swings ? perSecond(p.melee_damage, g) : null), text: (v) => num(v) },
+  { id: "melee-acc", group: "Melee", label: "Accuracy", kind: "melee", melee: true, percent: true, value: (p) => rate(p.hits, p.swings), text: (v) => `${num(v, 1)}%`,
+    detail: (p) => `hit ${num(p.hits)} of ${num(p.swings)} swings` },
+];
+let measureId = store.get("slog-measure") || "total";
+function measureFor(group) {
+  const usable = MEASURES.filter((m) => !m.melee || group.melee_logged);
+  return usable.find((m) => m.id === measureId) || usable[0];
+}
+
+function damageRows(group, top) {
+  const full = !!top.melee_logged, m = measureFor(top);
+  const rows = group.players.map((p) => ({ p, v: m.value(p, group) }));
+  rows.sort((a, b) => (b.v ?? -Infinity) - (a.v ?? -Infinity) || b.p.damage - a.p.damage);
+  const max = m.percent ? 100 : Math.max(...rows.map((r) => r.v || 0), 1e-9);
+  return rows.map(({ p, v }) => {
     const ws = `${num(p.weapon_skills)} weapon skills · ${num(p.average)} average · ${num(p.best)} best${p.missed ? ` · ${num(p.missed)} missed` : ""}`;
     const melee = full && p.swings ? ` · melee ${num(p.melee_damage)} from ${num(p.hits)} of ${num(p.swings)} swings` : "";
-    const names = { magic: "magic", ability: "abilities", pet: "pet", skillchain: "skillchains", added: "added effects" };
-    const other = full && p.other_damage ? ` · ${Object.entries(p.sources || {}).filter(([, v]) => v).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${names[k] || k} ${num(v)}`).join(", ")}` : "";
-    const bar = full
-      ? `<div class="fill ws" data-w="${(p.ws_damage / top) * 100}" title="Weapon skills: ${num(p.ws_damage)}"></div><div class="fill melee" data-w="${(p.melee_damage / top) * 100}" title="Melee: ${num(p.melee_damage)}"></div><div class="fill other" data-w="${(Math.max(p.other_damage || 0, 0) / top) * 100}" title="Magic, pets, skillchains: ${num(p.other_damage || 0)}"></div>`
-      : `<div class="fill ws" data-w="${(p.damage / top) * 100}"></div>`;
-    return `<div class="dmg-row ${p.me ? "me" : ""}" title="${esc(p.player)}: ${num(p.damage)}${full ? ` (${num(p.ws_damage)} weapon skills, ${num(p.melee_damage)} melee)` : ""}">
+    const other = full && p.other_damage ? ` · ${Object.entries(p.sources || {}).filter(([, x]) => x).sort((a, b) => b[1] - a[1]).map(([k, x]) => `${SOURCE_NAMES[k] || k} ${num(x)}`).join(", ")}` : "";
+    let bar = "";
+    if (v != null && m.stacked && full) {
+      const scale = (v / max) * 100 / Math.max(p.damage, 1e-9);
+      bar = [["ws", "Weapon skills", p.ws_damage], ["melee", "Melee", p.melee_damage], ["other", "Magic, pets, skillchains", Math.max(p.other_damage || 0, 0)]]
+        .map(([cls, name, part]) => `<div class="fill ${cls}" data-w="${part * scale}" title="${name}: ${num(part)}"></div>`).join("");
+    } else if (v != null) bar = `<div class="fill ${m.kind || "ws"}" data-w="${(v / max) * 100}"></div>`;
+    const sub = v == null ? "Nothing logged for this" : m.detail ? m.detail(p) : `${ws}${melee}${other}`;
+    const share = m.id === "total" ? `${num(p.share * 100)}%` : "";
+    return `<div class="dmg-row ${p.me ? "me" : ""} ${v == null ? "none" : ""}" title="${esc(p.player)}: ${v == null ? "nothing logged" : esc(m.text(v))}">
       <div class="who">${esc(p.player)}${p.me ? ' <span class="badge info">You</span>' : ""}</div>
       <div class="track">${bar}</div>
-      <div class="val num">${num(p.damage)}</div><div class="pct num muted">${num(p.share * 100)}%</div>
-      <div class="sub muted small">${ws}${melee}${other} · ${num(p.per_minute)} a minute</div></div>`;
+      <div class="val num">${v == null ? "–" : esc(m.text(v))}</div><div class="pct num muted">${share}</div>
+      <div class="sub muted small">${sub}</div></div>`;
   }).join("");
+}
+function measurePicker(group) {
+  const usable = MEASURES.filter((m) => !m.melee || group.melee_logged), current = measureFor(group);
+  const groups = [...new Set(usable.map((m) => m.group))];
+  return `<div class="measures">${groups.map((g) => `<div class="mgroup"><span class="mlabel">${esc(g)}</span>
+    ${usable.filter((m) => m.group === g).map((m) => `<button class="toggle ${m === current ? "on" : ""}" data-measure="${m.id}">${esc(m.label)}</button>`).join("")}</div>`).join("")}</div>`;
+}
+function groupLegend(group) {
+  const m = measureFor(group);
+  if (!m.stacked || !group.melee_logged) return "";
+  return `<div class="legend"><span><i class="sw ws"></i>Weapon skills</span><span><i class="sw melee"></i>Melee</span>${group.all_logged ? '<span><i class="sw other"></i>Magic, pets, skillchains</span>' : ""}</div>`;
+}
+function groupNote(group) {
+  const m = measureFor(group);
+  if (m.percent) return m.kind === "ws" ? "The share of each player's weapon skills that landed. With only a few used, one miss moves this a lot."
+    : "The share of each player's melee swings that hit, over the whole fight. It's what happened, not advice: the Accuracy tips above come from logged Accuracy against the monster's Evasion.";
+  const dps = m.id.endsWith("dps") ? " DPS is damage divided by the length of the fight, in seconds, including time nobody was hitting." : "";
+  if (!group.melee_logged) return `Weapon skills are the only damage logged for everyone in this run. From addon 0.6.3 the party's melee is added too.${group.my_melee ? ` Your own melee added ${num(group.my_melee)} on top.` : ""}${dps}`;
+  return (group.all_logged ? "Everything the game reports for the whole party: weapon skills, melee, magic, abilities, pets, skillchains and added effects. Damage over time (Dia, Bio, helixes) is never reported, so it isn't in here."
+    : "Weapon skills and melee for the whole party. From addon 0.6.4 magic, pets and skillchains are added too.") + dps;
 }
 function groupCard(group) {
   if (!group || !group.players.length) return "";
-  const full = !!group.melee_logged;
   const names = Object.keys(group.targets || {});
   const picker = names.length > 1 ? `<div class="chips" style="margin:.6rem 0 .2rem"><button class="toggle on" data-group="">Whole run</button>
     ${names.map((n) => `<button class="toggle" data-group="${esc(n)}">${esc(n)}</button>`).join("")}</div>` : "";
-  const legend = full ? `<div class="legend"><span><i class="sw ws"></i>Weapon skills</span><span><i class="sw melee"></i>Melee</span>${group.all_logged ? '<span><i class="sw other"></i>Magic, pets, skillchains</span>' : ""}</div>` : "";
-  const note = full
-    ? (group.all_logged ? "Everything the game reports for the whole party: weapon skills, melee, magic, abilities, pets, skillchains and added effects. Damage over time (Dia, Bio, helixes) is never reported, so it isn't in here."
-                        : "Weapon skills and melee for the whole party. From addon 0.6.4 magic, pets and skillchains are added too.")
-    : `Weapon skills are the only damage logged for everyone in this run. From addon 0.6.3 the party's melee is added too.${group.my_melee ? ` Your own melee added ${num(group.my_melee)} on top.` : ""}`;
-  return `<div class="card" id="group"><div class="monster-head"><h3>${full ? "Group damage" : "Group weapon skill damage"}</h3><span class="spacer"></span>
-      <span class="muted small" id="group-total">${num(group.total)} in ${esc(duration(group.minutes * 60))}</span></div>${picker}${legend}
-    <div class="dmg" id="group-rows">${damageRows(group, full)}</div>
-    <p class="muted small" style="margin:.8rem 0 0">${note}</p></div>`;
+  return `<div class="card" id="group"><div class="monster-head"><h3>${group.melee_logged ? "Group damage" : "Group weapon skill damage"}</h3><span class="spacer"></span>
+      <span class="muted small" id="group-total">${num(group.total)} in ${esc(duration(group.minutes * 60))}</span></div>${picker}${measurePicker(group)}
+    <div id="group-legend">${groupLegend(group)}</div>
+    <div class="dmg" id="group-rows">${damageRows(group, group)}</div>
+    <p class="muted small" style="margin:.8rem 0 0" id="group-note">${groupNote(group)}</p></div>`;
 }
 
 function monsterCard(t) {
@@ -352,12 +399,24 @@ async function runPage(token, uploader, session) {
     <p class="muted small" style="margin-top:1.5rem">Every number here is your logged Attack and Accuracy checked against the monster's DEF and Evasion with the debuffs that were up at that moment.</p>`;
   const grow = () => requestAnimationFrame(() => view.querySelectorAll(".bar .fill, .dmg .fill").forEach((f) => (f.style.width = `${f.dataset.w}%`)));
   grow();
-  view.querySelectorAll("[data-group]").forEach((b) => (b.onclick = () => {
-    const group = b.dataset.group ? report.group.targets[b.dataset.group] : report.group;
-    view.querySelectorAll("[data-group]").forEach((o) => o.classList.toggle("on", o === b));
-    $("group-rows").innerHTML = damageRows(group, !!report.group.melee_logged);
-    $("group-total").textContent = `${num(group.total)} in ${duration(group.minutes * 60)}`;
+  let shown = report.group;
+  const drawGroup = () => {
+    $("group-rows").innerHTML = damageRows(shown, report.group);
+    $("group-total").textContent = `${num(shown.total)} in ${duration(shown.minutes * 60)}`;
+    $("group-legend").innerHTML = groupLegend(report.group);
+    $("group-note").textContent = groupNote(report.group);
     grow();
+  };
+  view.querySelectorAll("[data-group]").forEach((b) => (b.onclick = () => {
+    shown = b.dataset.group ? report.group.targets[b.dataset.group] : report.group;
+    view.querySelectorAll("[data-group]").forEach((o) => o.classList.toggle("on", o === b));
+    drawGroup();
+  }));
+  view.querySelectorAll("[data-measure]").forEach((b) => (b.onclick = () => {
+    measureId = b.dataset.measure;
+    store.set("slog-measure", measureId);
+    view.querySelectorAll("[data-measure]").forEach((o) => o.classList.toggle("on", o === b));
+    drawGroup();
   }));
 }
 
