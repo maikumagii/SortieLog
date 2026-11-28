@@ -31,7 +31,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.6.1'
+_addon.version = '0.6.2'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -51,7 +51,7 @@ local COLUMNS = {
 local defaults = {
     udp = { enabled = false, host = '192.168.1.50', port = 5140 },
     -- Live upload straight from the game. Plain http only: Windower's Lua has no TLS.
-    http = { enabled = false, url = 'http://sortie.eventmoogle.com' },
+    http = { enabled = false, url = 'http://sortie.eventmoogle.com', resolved_host = '', resolved_ip = '' },
     token = '',     -- your player key (sent as X-Token)
     csv = true,
     autocheck = true,   -- run /checkparam (hidden) when buffs/gear reach an unmeasured state
@@ -229,9 +229,22 @@ end
 -- Output
 -------------------------------------------------------------------------------
 
+local function is_ip(host)
+    return host and host:match('^%d+%.%d+%.%d+%.%d+$') ~= nil
+end
+
+-- Name lookups block the whole game until they answer. Looking up an address that is already
+-- an IP is worse: it becomes a reverse lookup, which on a home network waits out a ~10 s
+-- timeout. So: never look up an IP, and never look anything up for a feature that's off.
 local function resolve_host()
-    local ip = socket.dns and socket.dns.toip and socket.dns.toip(settings.udp.host)
-    state.ip = ip or settings.udp.host
+    local host = settings.udp.host
+    if not settings.udp.enabled then
+        state.ip = nil
+    elseif is_ip(host) then
+        state.ip = host
+    else
+        state.ip = (socket.dns and socket.dns.toip and socket.dns.toip(host)) or host
+    end
 end
 
 local function close_file()
@@ -300,14 +313,29 @@ local function parse_http_url(url)
     return { host = host, port = tonumber(port) or 80, base = (path or ''):gsub('/+$', '') }
 end
 
-local function http_resolve()
+-- The server's address is remembered in the settings, so loading the addon needs no lookup at
+-- all. It is looked up again (force) only after uploads have been failing for a while, in case
+-- the address changed.
+local function http_resolve(force)
     http.last_resolve = socket.gettime()
     local target, err = parse_http_url(settings.http.url)
     if not target then
         http.target, http.status = nil, err
         return false
     end
-    target.ip = socket.dns and socket.dns.toip and socket.dns.toip(target.host)   -- blocks briefly
+    if is_ip(target.host) then
+        target.ip = target.host
+    elseif not force and settings.http.resolved_host == target.host and is_ip(settings.http.resolved_ip) then
+        target.ip = settings.http.resolved_ip
+    else
+        target.ip = socket.dns and socket.dns.toip and socket.dns.toip(target.host)   -- blocks briefly
+        if target.ip then
+            settings.http.resolved_host, settings.http.resolved_ip = target.host, target.ip
+            pcall(config.save, settings)
+        elseif settings.http.resolved_host == target.host and is_ip(settings.http.resolved_ip) then
+            target.ip = settings.http.resolved_ip   -- lookup failed: keep using the last known address
+        end
+    end
     if not target.ip then
         http.target, http.status = nil, 'cannot resolve ' .. target.host
         return false
@@ -400,7 +428,7 @@ local function http_finish(ok, detail, code, body)
         http.next_attempt = now + http.backoff
         http.backoff = math.min(http.backoff * 2, 120)
         http_note(detail, detail .. ' (retrying; rows are safe in the CSV)')
-        if now - http.last_resolve > HTTP_RESOLVE_RETRY then http_resolve() end
+        if now - http.last_resolve > HTTP_RESOLVE_RETRY then http_resolve(true) end
     end
 end
 

@@ -123,6 +123,11 @@ class Store:
                 row[column] = [x for x in (row[column] or "").split(",") if x]
         return rows
 
+    def session_count(self, uploader, session):
+        with self._lock:
+            return self._conn.execute("SELECT COUNT(*) FROM events WHERE session = ? AND uploader = ?",
+                                      [session, uploader]).fetchone()[0]
+
     def uploader_summary(self, uploader):
         sql = ("SELECT COUNT(*) AS events, MAX(t) AS last, MAX(received) AS received, "
                "MAX(CASE WHEN is_me = 1 THEN actor END) AS player FROM events WHERE uploader = ?")

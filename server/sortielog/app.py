@@ -37,6 +37,7 @@ log = logging.getLogger("sortielog")
 STATIC = Path(__file__).parent / "static"
 ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions: Dia casts
 MAX_BODY = 5_000_000
+REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/GearSwapLUAs/tree/main/tools/sortielog/addon/SortieLog"
 ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/GearSwapLUAs/main/tools/sortielog/addon/SortieLog/SortieLog.lua"
 
@@ -361,15 +362,20 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         ensure_worker(request)
         store = request.app.state.store
         result = full_result(store)
-        sig = (signature(store), result.get("computed_at") if result else None)
+        # Keyed on this run's own rows, so someone else uploading (or your next run) doesn't make
+        # an old run recompute. A run still being uploaded is recomputed at most every 20 s.
+        sig = (store.session_count(uploader, session), store.revision(), result.get("computed_at") if result else None)
         cached = reports.get((uploader, session))
-        if cached is None or cached[0] != sig:
+        fresh = cached is not None and (cached[0] == sig or time.time() - cached[2] < REPORT_TTL)
+        if fresh and cached[0][2] is None and sig[2] is not None:
+            fresh = False   # built before the first monster estimates existed: redo it now they do
+        if not fresh:
             known = build_profiles(result) if result else {}
             built = build_report(store.query(REPORT_KINDS, session=session, uploader=uploader), known, level_diff)
             built.update(uploader=uploader, session=session)
             if len(reports) > 200:
                 reports.clear()
-            cached = reports[(uploader, session)] = (sig, built)
+            cached = reports[(uploader, session)] = (sig, built, time.time())
         return dict(cached[1], status="fitting" if result is None else "ok", fitting=fit_status())
 
     @app.get("/", response_class=HTMLResponse)

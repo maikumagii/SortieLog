@@ -18,6 +18,7 @@ hit are folded into the base; rare ones are left out (with their hits) until the
 Each fight segment is checked against the fit, so data that doesn't match stands out.
 """
 
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -43,7 +44,12 @@ EVA_PATTERNS = [r"^Distract", r"^Quick Step", r"Torpor", r"Evasion Down", r"Fein
 
 
 def relevant_tags(row, patterns):
-    tags = split_list(row.get("mob_status")) + ["flag:" + f for f in split_list(row.get("flags"))]
+    return _relevant_tags(row.get("mob_status") or "", row.get("flags") or "", tuple(patterns))
+
+
+@lru_cache(maxsize=20000)   # the same few debuff strings repeat on thousands of rows
+def _relevant_tags(mob_status, flags, patterns):
+    tags = split_list(mob_status) + ["flag:" + f for f in split_list(flags)]
     return frozenset(t for t in tags if any(re.search(p, t.replace("flag:", ""), re.I) for p in patterns))
 
 
@@ -735,6 +741,7 @@ VOLATILE_BUFFS = [r"^Finishing Move", r"^Copy Image", r"Samba", r"Saber Dance", 
 FILL_WINDOW = 600
 
 
+@lru_cache(maxsize=20000)
 def accuracy_state(buffs):
     return tuple(sorted(b for b in split_list(buffs) if not any(re.search(p, b) for p in VOLATILE_BUFFS)))
 
