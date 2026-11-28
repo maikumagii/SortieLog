@@ -64,3 +64,15 @@ def test_restart_serves_saved_analysis_without_refitting(tmp_path, monkeypatch):
         time.sleep(0.3)
         assert again.get("status") != "fitting" and again["rows"] == first["rows"]
         assert calls == []                                       # served from the saved result
+
+
+def test_unfitted_filter_shows_all_data_result_meanwhile(tmp_path):
+    import sortielog.app as app_module
+    from tests.test_sortielog import wait_for_analysis
+    rows = [{"kind": "melee", "is_me": 1, "actor": "Kalali", "target": "Bat", "damage": 100, "session": "s",
+             "seq": i, "t": time.time()} for i in range(5)]
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "f.db"), udp_port=0, keys={}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows)
+        full = wait_for_analysis(client)
+        first = client.get("/api/analysis", params={"session": "s"}).json()
+        assert first.get("fallback") == "all data" and first["rows"] == full["rows"]

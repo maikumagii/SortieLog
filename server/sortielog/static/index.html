@@ -281,7 +281,7 @@ async function refresh() {
 
   const when = data.computed_at ? new Date(data.computed_at * 1000).toLocaleTimeString() : "";
   const took = data.fit_seconds != null ? ` in ${fmt(data.fit_seconds)}s` : "";
-  $("status").textContent = `${fmt(data.rows)} rows · fitted ${when}${took}${data.stale ? " · refitting…" : ""}`;
+  $("status").textContent = `${fmt(data.rows)} rows · fitted ${when}${took}${data.fallback ? ` · showing ${data.fallback} until this filter is fitted` : data.stale ? " · refitting…" : ""}`;
 }
 
 ["uploader", "session", "target", "minutes"].forEach((id) => $(id).addEventListener("change", () => { refreshFilters(); refresh(); }));

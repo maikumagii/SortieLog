@@ -220,6 +220,8 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                 except Exception:
                     log.exception("couldn't save analysis result")
 
+    FULL = repr((None, None, None, None))
+
     @app.get("/api/analysis")
     def analysis(request: Request, target: str | None = None, session: str | None = None,
                  uploader: str | None = None, minutes: float | None = None):
@@ -244,12 +246,15 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                 busy = bool(progress.get("key"))
                 fitting = {"text": "waiting for another fit to finish" if busy else "starting…",
                            "fraction": 0.0, "elapsed": 0.0}
+            if entry is None and key != FULL:
+                # Never fitted for this filter: show the all-data result (marked) until its own fit lands.
+                full = cache.get(FULL)
+                if full is not None:
+                    return dict(full[2], stale=True, fallback="all data", pending=pending, progress=fitting)
         if entry is None:
             return {"status": "fitting", "pending": pending, "progress": fitting, "targets": [], "def_fits": [],
                     "eva_fits": [], "ws": [], "melee": [], "rows": None}
         return dict(entry[2], stale=stale, pending=pending, progress=fitting)
-
-    FULL = repr((None, None, None, None))
 
     def full_result(store):
         """The all-data analysis (queued for a refit like the dashboard's), or None while fitting."""
