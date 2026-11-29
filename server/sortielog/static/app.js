@@ -508,7 +508,7 @@ const TABS = [
 ];
 const bestiary = Object.assign({ tab: "zone", sort: "name", flip: false, q: "" }, store.get("slog-bestiary") || {});
 const bestiaryTab = () => TABS.find((t) => t.id === bestiary.tab) || TABS[0];
-const bestiaryColumns = () => COLUMNS.filter((c) => c.id !== bestiaryTab().id);
+const bestiaryColumns = () => COLUMNS.filter((c) => !bestiaryTab().groups || c.id !== bestiaryTab().id);
 
 function bestiaryRows(profiles) {
   const tab = bestiaryTab(), columns = bestiaryColumns();
@@ -556,7 +556,7 @@ async function monsters(token) {
     <p class="muted small" style="margin-top:1.5rem"><a class="link" href="data">Model details</a>: every fit, segment check, anomaly and damage spread behind these numbers.</p>`;
   const draw = () => {
     store.set("slog-bestiary", bestiary);
-    if (bestiary.sort === bestiaryTab().id) bestiary.sort = "name";   // that column isn't shown on this tab
+    if (!bestiaryColumns().some((c) => c.id === bestiary.sort)) bestiary.sort = "name";   // that column isn't shown on this tab
     view.querySelectorAll("[data-tab]").forEach((b) => { const on = b.dataset.tab === bestiaryTab().id; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
     $("b-head").innerHTML = bestiaryHead();
     $("b-rows").innerHTML = bestiaryRows(list);
