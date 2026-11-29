@@ -320,3 +320,14 @@ button.letter:disabled { color: var(--muted); opacity: .45; cursor: default; }
 .nowrap { white-space: nowrap; }
 .bench .dtiles { margin-top: .7rem; }
 .steps-list { margin: .5rem 0 0; padding-left: 1.2rem; display: grid; gap: .45rem; font-size: .92rem; }
+/* run page: waves or sectors, each with its trash folded away */
+.section-head { display: flex; align-items: baseline; gap: .7rem; margin: .9rem 0 -.2rem; padding-bottom: .3rem; border-bottom: 1px solid var(--accent); }
+.section-head h3 { margin: 0; font-size: 1.05rem; white-space: nowrap; }
+details.trash { margin-top: 0; }
+details.trash > summary { list-style: none; cursor: pointer; color: inherit; font-size: inherit; }
+details.trash > summary::-webkit-details-marker { display: none; }
+details.trash > summary h3 { color: var(--muted); }
+details.trash > summary .more::after { content: "Show Monsters ▾"; }
+details.trash[open] > summary .more::after { content: "Hide ▴"; }
+details.trash[open] > summary { margin-bottom: .7rem; }
+details.trash .trash-list .card { background: var(--surface-2); }

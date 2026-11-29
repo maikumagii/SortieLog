@@ -478,15 +478,55 @@ async function runPage(token, uploader, session) {
       <div class="list" id="r-monsters"></div><div id="r-group"></div></div>
     <p class="muted small" style="margin-top:1.5rem">Every number here is your logged Attack and Accuracy checked against the monster's DEF and Evasion with the debuffs that were up at that moment.</p>`;
   const grow = () => requestAnimationFrame(() => view.querySelectorAll(".bar .fill, .damage .fill").forEach((f) => (f.style.width = `${f.dataset.w}%`)));
-  const monsters = new Map();   // monster name -> { slot, entries, text, end }
-  // Monsters are listed by when you last hit them: the latest at the top, unless reversed.
+  const monsters = new Map();   // monster name -> { name, slot, entries, text, end, role, section, damage, requested }
+  // Monsters are listed by when you last hit them: the latest at the top, unless reversed. In a
+  // Dynamis or Sortie run they're also split into waves or sectors, with each one's ordinary
+  // monsters folded into a single "Trash" block that only loads its cards when opened.
   let oldestFirst = store.get("slog-run-order") === "oldest";
+  const heads = new Map(), blocks = new Map();
+  const sectionHead = (key, members) => {
+    if (!heads.has(key)) { const el = document.createElement("div"); el.className = "section-head"; heads.set(key, el); }
+    const el = heads.get(key), bosses = members.filter((m) => m.role !== "trash").length;
+    el.innerHTML = `<h3>${esc(key)}</h3><span class="muted small nowrap">${num(members.length)} Monster${members.length === 1 ? "" : "s"}${bosses ? ` · ${num(bosses)} Boss${bosses === 1 ? "" : "es"}` : ""}</span>`;
+    return el;
+  };
+  const trashBlock = (key, trash) => {
+    if (!blocks.has(key)) {
+      const el = document.createElement("details");
+      el.className = "card trash";
+      el.innerHTML = `<summary><div class="monster-head"><h3>Trash</h3><span class="muted small nowrap" data-count></span><span class="spacer"></span><span class="muted small more"></span></div></summary><div class="list trash-list"></div>`;
+      el.addEventListener("toggle", () => { if (el.open) el.members.filter((m) => !m.requested).forEach((m) => loadMonster(m.name)); });
+      blocks.set(key, el);
+    }
+    const el = blocks.get(key), list = el.querySelector(".trash-list");
+    el.members = trash;
+    const damage = trash.reduce((total, m) => total + (m.damage || 0), 0);
+    el.querySelector("[data-count]").textContent = `${num(trash.length)} Monster${trash.length === 1 ? "" : "s"}${damage ? ` · ${compact(damage)} Damage` : ""}`;
+    trash.forEach((m, i) => { if (list.children[i] !== m.slot) list.insertBefore(m.slot, list.children[i] || null); });
+    if (el.open) trash.filter((m) => !m.requested).forEach((m) => loadMonster(m.name));
+    return el;
+  };
   const reorder = () => {
-    const items = [...monsters.values()];
+    const items = [...monsters.values()], root = $("r-monsters"), way = oldestFirst ? 1 : -1;
+    const byEnd = (a, b) => ((a.end ?? Infinity) - (b.end ?? Infinity)) * way;
     $("r-order-row").hidden = items.length < 2;
     $("r-order-text").textContent = oldestFirst ? "First Fought at the Top" : "Last Fought at the Top";
-    items.sort((a, b) => ((a.end ?? Infinity) - (b.end ?? Infinity)) * (oldestFirst ? 1 : -1));
-    items.forEach((item, i) => { if ($("r-monsters").children[i] !== item.slot) $("r-monsters").insertBefore(item.slot, $("r-monsters").children[i] || null); });
+    const want = [];
+    if (!items.some((m) => m.role)) {
+      items.sort(byEnd).forEach((m) => want.push(m.slot));
+    } else {
+      const sections = new Map();
+      items.forEach((m) => { const key = m.section || ""; if (!sections.has(key)) sections.set(key, []); sections.get(key).push(m); });
+      const latest = (key) => ({ end: Math.max(...sections.get(key).map((m) => m.end ?? 0)) });
+      [...sections.keys()].sort((x, y) => byEnd(latest(x), latest(y))).forEach((key) => {
+        const members = sections.get(key), trash = members.filter((m) => m.role === "trash").sort(byEnd);
+        if (key) want.push(sectionHead(key, members));
+        members.filter((m) => m.role !== "trash").sort(byEnd).forEach((m) => want.push(m.slot));
+        if (trash.length) want.push(trashBlock(key, trash));
+      });
+    }
+    want.forEach((el, i) => { if (root.children[i] !== el) root.insertBefore(el, root.children[i] || null); });
+    while (root.children.length > want.length) root.removeChild(root.lastChild);
   };
   $("r-order").onclick = () => { oldestFirst = !oldestFirst; store.set("slog-run-order", oldestFirst ? "oldest" : "newest"); reorder(); };
   let expected = null, lastEnd = run ? run.last : 0;
@@ -499,7 +539,7 @@ async function runPage(token, uploader, session) {
   // What to change, across the monsters that have arrived so far.
   const drawTop = () => {
     const loaded = [...monsters.values()].filter((m) => m.entries).flatMap((m) => m.entries);
-    const pending = [...monsters.values()].some((m) => !m.entries);
+    const pending = [...monsters.values()].some((m) => m.requested && !m.entries);
     const warn = loaded.flatMap((t) => t.suggestions.filter((s) => s.level === "warn").map((s) => ({ title: s.title, target: t.target }))).slice(0, 3);
     let html = "";
     if (warn.length) {
@@ -512,16 +552,20 @@ async function runPage(token, uploader, session) {
     }
     if ($("r-top").innerHTML !== html) $("r-top").innerHTML = html;
   };
-  const loadMonster = async (name) => {
+  // A monster's place on the page: a placeholder until its card is asked for and arrives.
+  const ensure = (name) => {
     if (!monsters.has(name)) {
       const slot = document.createElement("div");
       slot.className = "list";
       slot.innerHTML = `<div class="card monster pending"><div class="monster-head"><h3>${esc(name)}</h3><span class="spacer"></span><span class="muted small">Working It Out…</span></div></div>`;
       $("r-monsters").appendChild(slot);
-      monsters.set(name, { slot, entries: null, text: "", end: null });
-      reorder();
+      monsters.set(name, { name, slot, entries: null, text: "", end: null, role: null, section: null, damage: 0, requested: false });
     }
-    const item = monsters.get(name);
+    return monsters.get(name);
+  };
+  const loadMonster = async (name) => {
+    const item = ensure(name);
+    item.requested = true;
     let data;
     try { data = await api(`api/report/monster?${query}&target=${encodeURIComponent(name)}`); }
     catch (e) { if (!item.entries && token === renderToken) item.slot.querySelector(".muted").textContent = "Couldn't load this one."; return; }
@@ -562,15 +606,25 @@ async function runPage(token, uploader, session) {
     const food = foodLine(overview.food);
     if ($("r-food").innerHTML !== food) $("r-food").innerHTML = food;
     drawGroupCard(overview.group);
-    expected.filter((name) => !monsters.has(name)).forEach(loadMonster);   // one the run list didn't know about yet
-    overview.monsters.forEach((m) => { const item = monsters.get(m.name); if (item) item.end = Math.max(item.end ?? 0, m.end); });
+    monsters.forEach((item) => (item.damage = 0));
+    overview.monsters.forEach((m) => {
+      const item = ensure(m.name);
+      item.end = Math.max(item.end ?? 0, m.end);
+      item.role = m.role || null; item.section = m.section || null;
+      item.damage += ((overview.group && overview.group.targets[m.target]) || {}).total || 0;
+    });
+    // Bosses, and everything in a run that isn't grouped, load now; trash waits until its block is opened.
+    monsters.forEach((item) => { if (!item.requested && item.role !== "trash") loadMonster(item.name); });
     reorder();
     drawTop();
   };
 
   if (run) {
     head(run.zones, run.player, run.jobs.join(", "), run.start, run.last);
-    run.targets.forEach(loadMonster);
+    // An event run waits for the overview to say which monsters are trash; any other run asks for every card at once.
+    const event = run.zones.some((zone) => /^Dynamis - .*\[D\]$|^Outer Ra'Kaznar \[U\d\]$/.test(zone));
+    run.targets.forEach(event ? ensure : loadMonster);
+    reorder();
   }
   loadOverview();
   // A run that's still being fought: ask again every 20 s. Each piece comes straight back
@@ -578,7 +632,7 @@ async function runPage(token, uploader, session) {
   every(20000, () => {
     if (token !== renderToken || Date.now() / 1000 - lastEnd > 900) return;
     loadOverview();
-    [...monsters.keys()].forEach(loadMonster);
+    monsters.forEach((item) => { if (item.requested) loadMonster(item.name); });
   });
 }
 

@@ -608,6 +608,13 @@ to fill up.
   back exactly the rows the CSV upload did; `tests/test_replay.py` replays a simulated fight
   through the real addon and checks that row for row. A few hundred swings come to about a
   third of the CSV. The local log file is still the readable CSV.
+- **Trash and waves.** In a Dynamis - Divergence or Sortie run the page is split up: Dynamis
+  into Wave 1, 2 and 3, Sortie into its sectors. Bosses and named monsters keep a card each;
+  everything else in a wave or sector is folded into one "Trash" block showing how many there
+  were and their combined damage, and its cards are only fetched when you open it. Which
+  monster is which comes from name lists in `server/sortielog/events.py`, checked against
+  BG-Wiki; a monster whose name doesn't say (a statue, Aurix, a mini-Naakual) goes with what
+  was being fought around it. Zones not listed there aren't grouped.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
 

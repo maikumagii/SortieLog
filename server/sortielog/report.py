@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from statistics import median
 
 from .advice import CAP_MARGIN, DEFAULT_MODES, MAGIC_WS, _matches
+from .events import classify
 from .foods import foods_eaten
 from .conditions import conditions, group_damage
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS
@@ -279,6 +280,8 @@ def run_overview(prep):
     if prep["mine"]:
         out["food"] = prep["food"]
         out.update(prep["head"])
+        # In a Dynamis or Sortie run, which monsters are bosses, which are trash, and which wave each was in.
+        out["event"] = classify((prep["head"].get("zones") or [None])[0], out["monsters"])
     return out
 
 

@@ -412,3 +412,31 @@ def test_other_damage_is_named_and_melee_knows_its_rounds():
     assert (other["rounds"], other["round_swings"], other["multi_rounds"]) == (40, 60, None) and other["average_tp"] == 2100
     assert [(n["source"], n["name"], n["damage"], n["times"]) for n in other["named"]] == [
         ("skillchain", "Light", 30000, 2), ("magic", "Thunder VI", 21000, 3), ("added", "Unclassified", 600, 9)]
+
+
+def test_dynamis_runs_are_split_into_waves_with_trash_apart_from_bosses():
+    from sortielog.events import classify
+    names = ["Squadron Vandal", "Berserker Leader", "Impish Statue", "Impish Golem", "Regiment Flautist", "Aurix", "Obstatrix",
+             "Volte Monk", "Air Circle", "Disjoined's Odin", "Disjoined Mithra"]
+    monsters = [{"name": name, "start": 100.0 * i} for i, name in enumerate(names)]
+    assert classify("Dynamis - Jeuno [D]", monsters) == "Dynamis - Divergence"
+    found = {m["name"]: (m["section"], m["role"]) for m in monsters}
+    assert found["Squadron Vandal"] == ("Wave 1", "trash") and found["Impish Golem"] == ("Wave 1", "boss")
+    assert found["Impish Statue"] == ("Wave 1", "trash")              # the name doesn't say: it goes with its neighbours
+    assert found["Regiment Flautist"] == ("Wave 2", "trash") and found["Obstatrix"] == ("Wave 2", "boss")
+    assert found["Aurix"] == ("Wave 2", "boss")                      # one per wave, placed by when it was fought
+    assert found["Volte Monk"] == found["Air Circle"] == found["Disjoined's Odin"] == ("Wave 3", "trash")
+    assert found["Disjoined Mithra"] == ("Wave 3", "boss")
+    sortie = [{"name": name, "start": 100.0 * i} for i, name in enumerate(
+        ("Demisang Thief", "Demisang Deleterious", "Degei", "Cachaemic Bhoot", "Triboulex", "Gabbrath"))]
+    assert classify("Outer Ra'Kaznar [U2]", sortie) == "Sortie"
+    assert [(m["section"], m["role"]) for m in sortie] == [("Sector D", "trash"), ("Sector D", "boss"), ("Sector D", "boss"),
+                                                          ("Sector C", "boss"), ("Sector G", "boss"), ("Sector G", "trash")]
+    plain = [{"name": "Locus Dire Bat", "start": 0}]
+    assert classify("King Ranperre's Tomb", plain) is None and "role" not in plain[0]
+    rows = [swing(i, zone="Dynamis - Jeuno [D]", target="Volte Monk") for i in range(4)] + \
+           [swing(i, zone="Dynamis - Jeuno [D]", target="Disjoined Mithra", target_id=2) for i in range(4, 9)]
+    from sortielog.report import prepare_run, run_overview
+    overview = run_overview(prepare_run(rows, {}))
+    assert overview["event"] == "Dynamis - Divergence"
+    assert {m["name"]: m["role"] for m in overview["monsters"]} == {"Volte Monk": "trash", "Disjoined Mithra": "boss"}
