@@ -67,19 +67,18 @@ def test_live_endpoint_advises_each_player(tmp_path):
         assert player["advice"]["ws_command"].startswith("gs c set WeaponskillMode ")
 
 
-def test_dia_and_light_shot_use_fixed_values_until_measured():
+def test_dia_and_light_shot_use_their_fixed_values():
     profile = dict(PROFILE, **{"def": 1150.0, "def_effects": {}})
     state = {"attack": 1777, "weapon": "Dagger", "mob_status": "Dia III;Light Shot"}
     a = advise(profile, state)
     assert round(a["def_now"], 1) == round(1150 * (1 - 236 / 1024), 1)   # 208/1024 + 28/1024, added together
-    assert a["assumed"] == ["Dia III", "Light Shot"] and a["unmeasured"] == []
-    assert any("bg-wiki" in m for m in a["messages"])
+    assert a["unmeasured"] == [] and not any("bg-wiki" in m for m in a["messages"])
 
 
 def test_a_measurement_wins_over_the_fixed_value_and_light_shot_needs_dia():
     measured = advise(PROFILE, {"attack": 1667, "weapon": "Dagger", "mob_status": "Dia II"})
-    assert round(measured["def_now"], 1) == round(1322.5 * (1 - 0.158), 1) and measured["assumed"] == []
+    assert round(measured["def_now"], 1) == round(1322.5 * (1 - 0.158), 1)
     alone = advise(PROFILE, {"attack": 1667, "weapon": "Dagger", "mob_status": "Light Shot"})
-    assert alone["def_now"] == 1322.5 and alone["assumed"] == []
+    assert alone["def_now"] == 1322.5
     folded = advise(dict(PROFILE, def_effects={}, base_includes=["Dia III"]), {"attack": 1667, "weapon": "Dagger", "mob_status": "Dia III"})
     assert folded["def_now"] == 1322.5   # already part of the base DEF

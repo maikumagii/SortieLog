@@ -554,7 +554,7 @@ def test_light_shot_shows_as_an_upgraded_dia_and_def_debuffs_are_grouped():
     found = {d["name"]: d for d in conditions(rows, dict(PROFILE, def_effects={}))["debuffs"]}
     assert set(found) == {"Dia III+", "Dia III", "Box Step lv6", "Indi-Frailty+Entrust", "Distract II"}
     upgraded = found["Dia III+"]
-    assert upgraded["group"] == "dia" and upgraded["share"] == 0.75 and upgraded["def_assumed"]
+    assert upgraded["group"] == "dia" and upgraded["share"] == 0.75
     assert upgraded["def"] == round((1 - 236 / 1024) * 100 - 100, 2)   # 208/1024 + 28/1024
     assert found["Box Step lv6"]["group"] == "step" and found["Box Step lv6"]["kind"] == "def"
     assert found["Indi-Frailty+Entrust"]["group"] == "frailty" and found["Distract II"]["kind"] == "eva"

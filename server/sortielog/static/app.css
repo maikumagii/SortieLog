@@ -399,4 +399,4 @@ form[aria-busy="true"] { cursor: progress; }
 .live-tile.good .value { color: var(--good); } .live-tile.warn .value { color: var(--warn); }
 .live-tile .cmd { display: flex; align-items: center; gap: .4rem; margin-top: .45rem; padding: .15rem .2rem .15rem .5rem; border-radius: 6px;
   background: var(--surface); max-width: 100%; }
-.live-tile .cmd code { font-size: .78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.live-tile .cmd code { font-size: .78rem; overflow-wrap: anywhere; min-width: 0; }
