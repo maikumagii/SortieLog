@@ -37,6 +37,7 @@ from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy, infer_cast_debuffs
 from .report import REPORT_KINDS, build_target, prepare_run, run_overview
 from .variants import target_label
+from .rules import RULES_TEXT, decode
 from .schema import normalize
 from .store import Store
 
@@ -246,6 +247,22 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         text = body.decode("utf-8", errors="replace")
         rows = [normalize(row) for row in csv.DictReader(io.StringIO(text))]
         return {"received": len(rows), "accepted": request.app.state.store.insert(rows, name)}
+
+    @app.post("/ingest/v2")
+    async def ingest_v2(request: Request):
+        """The addon's compact upload (see rules.py). It decodes to the same rows as the CSV."""
+        body = await read_body(request)   # read fully before checking the key, as for CSV
+        name = auth.from_request(request)
+        try:
+            rows = [normalize(row) for row in decode(body.decode("utf-8", errors="replace"))]
+        except (ValueError, IndexError) as problem:
+            raise HTTPException(status_code=400, detail=f"couldn't read the upload: {problem}")
+        return {"received": len(rows), "accepted": request.app.state.store.insert(rows, name)}
+
+    @app.get("/api/rules.txt", response_class=PlainTextResponse)
+    def rules_txt():
+        """The ruleset the addon captures and uploads by, and the addon version this server wants."""
+        return RULES_TEXT
 
     @app.get("/api/sessions")
     def sessions(request: Request, uploader: str | None = None):

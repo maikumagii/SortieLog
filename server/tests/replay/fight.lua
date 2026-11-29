@@ -1,0 +1,336 @@
+-- Simulated fight timeline for SortieLog: auto-checkparam memory and debuff tags.
+local addon_file, out_dir = arg[1], arg[2]
+local handlers, chat, inputs = {}, {}, {}
+requests = {}
+rules_reply = io.open(arg[3]):read('*a'):gsub('^rules\t%d+', 'rules\t2'):gsub('addon\t[%d%.]+\t[%d%.]+', 'addon\t0.8.0\t0.7.0')
+local now = 1800000000.0
+local buffs = { 33 }                  -- Haste
+local luopan = nil                    -- mob table for the GEO's luopan
+local function check(cond, msg) if not cond then error('FAILED: ' .. msg, 2) end print('ok  ' .. msg) end
+
+package.preload['texts'] = function() return { new = function() return { text = function() end, show = function() end, hide = function() end } end } end
+package.preload['config'] = function()
+    return { load = function(d) d.http.enabled = true; d.http.url = 'http://sortie.example.test:18085'; d.token = 'goodkey'; return d end, save = function() end }
+end
+package.preload['resources'] = function()
+    return {
+        buffs = { [96] = { en = 'Enthunder' }, [251] = { en = 'Food' }, [33] = { en = 'Haste' }, [214] = { en = 'March' }, [134] = { en = 'Dia' },
+                  [148] = { en = 'Evasion Down' }, [386] = { en = 'Sluggish Daze 3' } },
+        weapon_skills = { [36] = { en = 'Black Halo' } },
+        spells = { [164] = { en = 'Thunder VI' }, [25] = { en = 'Dia III' }, [24] = { en = 'Dia II' }, [843] = { en = 'Distract III' }, [799] = { en = 'Geo-Frailty' } },
+        job_abilities = { [36] = { en = 'Saboteur' }, [202] = { en = 'Box Step' }, [244] = { en = 'Bolster' },
+                          [132] = { en = 'Light Shot' } },
+        zones = { [133] = { en = 'Outer Ra\'Kaznar [U2]' } },
+        item_descriptions = { [6343] = { en = 'A soft grape rice cake.\nHP+20 STR+2 VIT+3\nAcc.+10% (Max. 80)\nAtk.+10% (Max. 50)\nPet: HP+20\nAcc.+10% (Max. 105)' } },
+        items = { [6343] = { en = 'Grape Daifuku' }, [4112] = { en = 'Potion' }, [21000] = { en = 'Mandau', skill = 2, damage = 130 }, [25000] = { en = 'Centovente', skill = 2, damage = 38 } },
+        skills = { [2] = { en = 'Dagger' } },
+        action_messages = {
+            [236] = { en = '${target} is afflicted with ${status}.' },
+            [206] = { en = '${target}\'s ${status} effect wears off.' },
+            [100] = { en = '${actor} uses ${ability}.' },
+            [712] = { en = '${actor}: Accuracy ${number} / Attack ${number}' },
+            [713] = { en = '${actor}: Sub-weapon Accuracy ${number} / Attack ${number}' },
+            [714] = { en = '${actor}: Ranged Accuracy ${number} / Ranged Attack ${number}' },
+            [731] = { en = '${actor}: Evasion ${number} / Defense ${number}' },
+        },
+    }
+end
+package.preload['packets'] = function()
+    return { parse = function(dir, data)
+        if dir == 'incoming' and type(data) == 'table' then return data end
+        if dir == 'incoming' then return { Attack = 3456 } end
+        return { Category = 7, Param = 36 }
+    end }
+end
+package.preload['socket'] = function()
+    return { gettime = function() return now end, dns = { toip = function(h) return '127.0.0.1' end },
+             select = function(_, w) return nil, w end,
+             tcp = function()
+                 local conn = { wire = '', reads = 0 }
+                 requests[#requests + 1] = conn
+                 function conn:settimeout() end
+                 function conn:connect() return nil, 'timeout' end
+                 function conn:send(data, i) conn.wire = conn.wire .. data:sub(i); return #data end
+                 function conn:receive()
+                     conn.reads = conn.reads + 1
+                     if conn.reads < 2 then return nil, 'timeout', '' end
+                     if conn.wire:find('^GET [^ ]*/api/rules.txt') then return nil, 'closed', 'HTTP/1.1 200 OK\r\n\r\n' .. rules_reply end
+                     return nil, 'closed', 'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{}'
+                 end
+                 function conn:close() end
+                 return conn
+             end,
+             udp = function() return { settimeout = function() end, sendto = function() return 1 end } end }
+end
+
+local tps = {}
+local mobs = {
+    [1] = { id = 1, name = 'Kalali', is_npc = false, spawn_type = 13 },
+    [2] = { id = 2, name = 'Rdm', is_npc = false, spawn_type = 13 },
+    [3] = { id = 3, name = 'Geo', is_npc = false, spawn_type = 13, pet_index = 777 },
+    [4] = { id = 4, name = 'Dnc', is_npc = false, spawn_type = 13 },
+    [5] = { id = 5, name = 'Cor', is_npc = false, spawn_type = 13 },
+    [500] = { id = 500, name = 'Aminon', is_npc = true, spawn_type = 16, hpp = 90 },
+}
+windower = {
+    addon_path = out_dir .. '/',
+    register_event = function(...) local a = { ... }; for i = 1, #a - 1 do handlers[a[i]] = a[#a] end end,
+    add_to_chat = function(_, text) chat[#chat + 1] = text end,
+    dir_exists = function(p) local f = io.open(p .. '.probe', 'w'); if f then f:close(); os.remove(p .. '.probe'); return true end; return false end,
+    create_dir = function(p) os.execute('mkdir -p "' .. p .. '"') end,
+    chat = { input = function(text) inputs[#inputs + 1] = text; handlers['outgoing text'](text) end },
+    ffxi = {
+        get_player = function() return { id = 1, name = 'Kalali', main_job = 'RDM', sub_job = 'NIN', status = 1,
+                                         vitals = { tp = 1000 }, buffs = buffs } end,
+        get_party = function() return { p0 = { mob = mobs[1], tp = 500 }, p1 = { mob = mobs[2], tp = tps[2] or 0 }, p2 = { mob = mobs[3], tp = 0 },
+                                        p3 = { mob = mobs[4], tp = tps[4] or 0 }, p4 = { mob = mobs[5], tp = 0 } } end,
+        get_mob_by_id = function(id) return mobs[id] end,
+        get_mob_by_index = function(index) return index == 777 and luopan or nil end,
+        get_mob_by_target = function() return mobs[500] end,
+        get_info = function() return { zone = 133 } end,
+        get_items = function(a, b) if a == 'equipment' then return { main = 3, main_bag = 8, sub = 5, sub_bag = 8, head = 4, head_bag = 8 } end
+                                   return { id = b == 3 and 21000 or (b == 5 and 25000) or 26000 } end,
+    },
+}
+_addon = {}
+dofile(addon_file)
+handlers['load']()
+local function frames(seconds) local steps = math.floor(seconds / 0.25)
+    for _ = 1, steps do now = now + 0.25; handlers['prerender']() end end
+local function act(t) handlers['action'](t) end
+local function melee(dmg) act({ actor_id = 1, category = 1, param = 0, targets = { { id = 500,
+    actions = { { message = 1, param = dmg, animation = 0 } } } } }) end
+local function checkparam_reply(main, sub)
+    local b1 = handlers['incoming chunk'](0x029, { Message = 712, Actor = 1, ['Param 1'] = main, ['Param 2'] = 3456 })
+    local b2 = handlers['incoming chunk'](0x029, { Message = 713, Actor = 1, ['Param 1'] = sub, ['Param 2'] = 3300 })
+    local b3 = handlers['incoming chunk'](0x029, { Message = 731, Actor = 1, ['Param 1'] = 1200, ['Param 2'] = 1500 })
+    return b1, b2, b3
+end
+local function last_row() local f = io.open(state_csv()); local last; for l in f:lines() do last = l end; f:close(); return last end
+function state_csv() local p = io.popen('ls ' .. out_dir .. '/data/logs/*.csv'); local n = p:read('*l'); p:close(); return n end
+local function field(line, name)
+    local header = io.open(state_csv()):read('*l')
+    local cols, vals = {}, {}
+    for c in header:gmatch('[^,]+') do cols[#cols + 1] = c end
+    local i, pos = 1, 1
+    while pos <= #line + 1 do
+        local value
+        if line:sub(pos, pos) == '"' then
+            local close = pos + 1
+            while true do local q = line:find('"', close, true); if line:sub(q + 1, q + 1) == '"' then close = q + 2 else close = q; break end end
+            value = line:sub(pos + 1, close - 1):gsub('""', '"'); pos = close + 2
+        else
+            local comma = line:find(',', pos, true) or (#line + 1)
+            value = line:sub(pos, comma - 1); pos = comma + 1
+        end
+        vals[i] = value; i = i + 1
+    end
+    for k, c in ipairs(cols) do if c == name then return vals[k] end end
+end
+
+-- 1. Engaged in a new buff/gear state: autocheck runs once it has settled, output hidden
+frames(1)
+check(#inputs == 0, 'no /checkparam before the state settles')
+frames(3)
+check(inputs[1] == '/checkparam <me>', 'autocheck sends /checkparam after settling')
+local b1, b2, b3 = checkparam_reply(1612, 1588)
+check(b1 and b2 and b3, 'checkparam result packets are hidden from chat')
+melee(812)
+check(field(last_row(), 'accuracy') == '1612' and field(last_row(), 'acc_sub') == '1588', 'melee row carries measured accuracy')
+frames(30)
+check(#inputs == 1, 'no repeat /checkparam while the state is unchanged')
+
+-- 2. March lands: unknown state, rows get no accuracy until measured
+buffs = { 33, 214 }
+frames(1)
+melee(820)
+check(field(last_row(), 'accuracy') == '', 'new buff state: accuracy blank, not stale')
+frames(4)
+check(inputs[2] == '/checkparam <me>', 'autocheck measures the new state')
+checkparam_reply(1650, 1626)
+melee(825)
+check(field(last_row(), 'accuracy') == '1650', 'new state measured')
+
+-- 3. March drops: previous state restored from memory without a new check
+buffs = { 33 }
+frames(1)
+melee(830)
+check(field(last_row(), 'accuracy') == '1612', 'returning to a known state reuses its accuracy')
+frames(30)
+check(#inputs == 2, 'no /checkparam for a remembered state')
+
+-- 4. Manual /checkparam typed by the player: chat text parsed, shown (not hidden)
+buffs = { 33, 214, 214 }
+frames(1)
+handlers['outgoing text']('/checkparam <me>')
+local hidden = handlers['incoming text']('Kalali: Accuracy 1,701 / Attack 3,456  Sub-weapon Accuracy 1,677')
+check(not hidden, 'manual check output stays visible')
+melee(835)
+check(field(last_row(), 'accuracy') == '1701' and field(last_row(), 'acc_sub') == '1677', 'chat text fallback parsed')
+
+-- 5. Saboteur then Distract III
+act({ actor_id = 2, category = 6, param = 36, targets = { { id = 2, actions = { { message = 100, param = 0 } } } } })
+act({ actor_id = 2, category = 4, param = 843, targets = { { id = 500, actions = { { message = 236, param = 148 } } } } })
+melee(840)
+check(field(last_row(), 'mob_status'):find('Distract III+Saboteur', 1, true), 'Distract III tagged with Saboteur')
+
+-- 6. Box Step: status message with a daze level, then a step without a status message
+act({ actor_id = 4, category = 14, param = 202, targets = { { id = 500, actions = { { message = 236, param = 386 } } } } })
+melee(845)
+check(field(last_row(), 'mob_status'):find('Box Step lv3', 1, true), 'daze level read from status name')
+act({ actor_id = 4, category = 14, param = 202, targets = { { id = 500, actions = { { message = 100, param = 4 } } } } })
+melee(846)
+check(field(last_row(), 'mob_status'):find('Box Step lv4', 1, true), 'daze level read from step param')
+frames(61)
+melee(847)
+check(not field(last_row(), 'mob_status'):find('Box Step', 1, true), 'daze expires after a minute without a step')
+
+-- 7. Bolster then Geo-Frailty: tag lives with the luopan
+act({ actor_id = 3, category = 6, param = 244, targets = { { id = 3, actions = { { message = 100, param = 0 } } } } })
+act({ actor_id = 3, category = 4, param = 799, targets = { { id = 500, actions = { { message = 100, param = 0 } } } } })
+luopan = { name = 'Luopan', hpp = 100 }
+frames(2)
+melee(850)
+check(field(last_row(), 'mob_status'):find('Geo-Frailty+Bolster', 1, true), 'Geo-Frailty tagged with Bolster')
+luopan = { name = 'Luopan', hpp = 0 }
+frames(2)
+melee(851)
+check(not field(last_row(), 'mob_status'):find('Geo-Frailty', 1, true), 'bubble removed when the luopan dies')
+
+-- 8. Dia III then Light Shot; Dia wearing off clears both
+act({ actor_id = 2, category = 4, param = 25, targets = { { id = 500, actions = { { message = 236, param = 134 } } } } })
+act({ actor_id = 5, category = 6, param = 132, targets = { { id = 500, actions = { { message = 100, param = 0 } } } } })
+melee(860)
+local tags = field(last_row(), 'mob_status')
+check(tags:find('Dia III', 1, true) and tags:find('Light Shot', 1, true), 'Dia III and Light Shot tagged')
+handlers['action message'](0, 500, 0, 0, 206, 134)
+melee(861)
+check(field(last_row(), 'mob_status') == 'Distract III+Saboteur', 'Dia wear-off clears Dia and Light Shot')
+
+-- 9. Dia II reported as damage (message 2) is still tagged, and expires after 120 s
+act({ actor_id = 2, category = 4, param = 24, targets = { { id = 500, actions = { { message = 2, param = 31 } } } } })
+melee(865)
+check(field(last_row(), 'mob_status'):find('Dia II', 1, true), 'Dia II tagged from its damage message')
+frames(121)
+melee(866)
+check(not field(last_row(), 'mob_status'):find('Dia', 1, true), 'Dia II expires after 120 s')
+handlers['incoming chunk'](0x061, { Attack = 3456 })
+melee(870)
+check(field(last_row(), 'main_weapon') == 'Mandau' and field(last_row(), 'main_dmg') == '130', 'main weapon and DMG logged')
+check(field(last_row(), 'sub_weapon') == 'Centovente' and field(last_row(), 'sub_dmg') == '38', 'sub weapon and DMG logged')
+
+-- 10. Party melee is totalled, not logged per swing
+local function count_rows() local n = 0; for _ in io.lines(state_csv()) do n = n + 1 end; return n end
+frames(31)
+local before = count_rows()
+for i = 1, 20 do act({ actor_id = 4, category = 1, param = 0, targets = { { id = 500,
+    actions = { { message = (i % 5 == 0) and 15 or ((i % 4 == 0) and 67 or 1), param = (i % 5 == 0) and 0 or 100 + i, animation = 0 } } } } }) end
+check(count_rows() == before, 'party swings write no rows as they happen')
+frames(31)
+check(count_rows() == before + 1, 'one total row is written after 30 s')
+local row = last_row()
+check(field(row, 'kind') == 'party_melee' and field(row, 'actor') == 'Dnc' and field(row, 'is_me') == '0', 'total row names the party member')
+check(field(row, 'damage') == '1760' and field(row, 'crit') == '4', 'total row carries summed damage and crits')
+check(field(row, 'detail'):find('swings=20;hits=16;best=119', 1, true), 'total row carries swings, hits and best hit')
+frames(31)
+check(count_rows() == before + 1, 'nothing more is written when nobody swings')
+
+-- 11. Magic, skillchains, added effects and pets are totalled by source
+local function rows_since(n) local out, i = {}, 0; for l in io.lines(state_csv()) do i = i + 1; if i > n then out[#out + 1] = l end end; return out end
+local function find_row(list, actor, source) for _, l in ipairs(list) do
+    if field(l, 'actor') == actor and field(l, 'detail'):find('source=' .. source, 1, true) then return l end end end
+luopan = { id = 900, name = 'Luopan', is_npc = true, spawn_type = 14 }
+mobs[900] = luopan
+handlers['zone change']()
+frames(31)
+before = count_rows()
+act({ actor_id = 2, category = 4, param = 25, targets = { { id = 500, actions = { { message = 2, param = 5000 } } } } })
+act({ actor_id = 2, category = 4, param = 25, targets = { { id = 500, actions = { { message = 252, param = 7000 } } } } })
+act({ actor_id = 4, category = 3, param = 36, targets = { { id = 500, actions = { { message = 185, param = 20000,
+    has_add_effect = true, add_effect_message = 288, add_effect_param = 9000 } } } } })
+act({ actor_id = 1, category = 1, param = 0, targets = { { id = 500, actions = { { message = 1, param = 300, animation = 0,
+    has_add_effect = true, add_effect_message = 163, add_effect_param = 30 } } } } })
+act({ actor_id = 900, category = 1, param = 0, targets = { { id = 500, actions = { { message = 1, param = 55 } } } } })
+act({ actor_id = 2, category = 4, param = 843, targets = { { id = 500, actions = { { message = 236, param = 148 } } } } })
+frames(31)
+local new = rows_since(before)
+local magic, sc, added, pet = find_row(new, 'Rdm', 'magic'), find_row(new, 'Dnc', 'skillchain'), find_row(new, 'Kalali', 'added'), find_row(new, 'Geo', 'pet')
+check(magic and field(magic, 'kind') == 'party_damage' and field(magic, 'damage') == '12000', 'spell damage is totalled (a debuff spell adds nothing)')
+check(field(magic, 'target_hpp') == '90' and field(magic, 'v') == '6', 'total rows carry the monster HP% and the schema version')
+check(sc and field(sc, 'damage') == '9000', 'skillchain damage is credited to whoever closed it')
+check(added and field(added, 'damage') == '30' and field(added, 'is_me') == '1', 'my enspell damage is totalled')
+check(pet and field(pet, 'damage') == '55', 'pet damage goes under its owner')
+
+-- food
+before = count_rows()
+act({ actor_id = 1, category = 5, param = 4112, targets = { { id = 1, actions = { { message = 0, param = 0 } } } } })
+frames(8)
+check(#rows_since(before) == 0 or not rows_since(before)[1]:find('food', 1, true), 'a potion is not logged as food')
+act({ actor_id = 1, category = 5, param = 6343, targets = { { id = 1, actions = { { message = 0, param = 0 } } } } })
+buffs = { 33, 251 }
+frames(8)
+local food
+for _, l in ipairs(rows_since(before)) do if field(l, 'kind') == 'food' then food = l end end
+check(food and field(food, 'detail'):find('^Grape Daifuku|A soft grape rice cake. / HP%+20 STR%+2 VIT%+3 / Acc.%+10%% %(Max. 80%)'), 'eating logs the food with its stats text')
+check(field(food, 'is_me') == '1' and field(food, 'buffs'):find('Food', 1, true), 'the food row is mine and has the Food status')
+before = count_rows(); frames(40)
+local again = 0
+for _, l in ipairs(rows_since(before)) do if field(l, 'kind') == 'food' then again = again + 1 end end
+check(again == 0, 'it is logged once, not every tick')
+handlers['zone change'](); frames(8)
+again = 0
+for _, l in ipairs(rows_since(before)) do if field(l, 'kind') == 'food' then again = again + 1 end end
+check(again <= 1, 'at most once more after a zone change')
+buffs = { 33 }; frames(8)
+
+-- names on totals, attack rounds, party TP
+frames(31); before = count_rows()
+tps[2] = 1450; frames(2); tps[2] = 2100; frames(2)
+act({ actor_id = 2, category = 3, param = 36, targets = { { id = 500, actions = { { message = 185, param = 30000 } } } } })
+frames(1); tps[2] = 150; frames(4)
+act({ actor_id = 2, category = 3, param = 36, targets = { { id = 500, actions = { { message = 185, param = 20000 } } } } })
+act({ actor_id = 2, category = 4, param = 164, targets = { { id = 500, actions = { { message = 2, param = 21000 } } } } })
+act({ actor_id = 4, category = 3, param = 36, targets = { { id = 500, actions = { { message = 185, param = 20000,
+    has_add_effect = true, add_effect_message = 288, add_effect_param = 9000 } } } } })
+for i = 1, 3 do act({ actor_id = 4, category = 1, param = 0, targets = { { id = 500, actions = {
+    { message = 1, param = 200, animation = 0 }, { message = 1, param = 210, animation = 0,
+      has_add_effect = (i == 1), add_effect_message = 163, add_effect_param = 44 } } } } }) end
+buffs = { 33, 96 }
+act({ actor_id = 1, category = 1, param = 0, targets = { { id = 500, actions = { { message = 1, param = 300, animation = 0,
+    has_add_effect = true, add_effect_message = 163, add_effect_param = 77 } } } } })
+frames(31)
+local got = rows_since(before)
+local function has(actor, pattern) for _, l in ipairs(got) do
+    if field(l, 'actor') == actor and field(l, 'detail'):find(pattern, 1, true) then return l end end end
+local ws_tp = {}
+for _, l in ipairs(got) do if field(l, 'kind') == 'ws' and field(l, 'actor') == 'Rdm' then ws_tp[#ws_tp + 1] = field(l, 'tp') end end
+check(ws_tp[1] == '2100' and ws_tp[2] == '', "a party member's weapon skill carries the highest TP seen before it, and not the TP still showing after one")
+check(has('Rdm', 'source=magic') and has('Rdm', 'name=Thunder VI'), 'spell damage is totalled under the spell name')
+check(has('Dnc', 'source=skillchain') and has('Dnc', 'name=Light'), 'skillchain damage carries the skillchain name')
+local swings = has('Dnc', 'source=melee')
+check(swings and field(swings, 'detail'):find('swings=6;hits=6', 1, true) and field(swings, 'detail'):find('rounds=3', 1, true), 'melee totals count attack rounds as well as swings')
+check(has('Kalali', 'name=Enthunder') and field(has('Kalali', 'name=Enthunder'), 'damage') == '77', 'my enspell damage is named after the enspell')
+check(has('Dnc', 'name=Unclassified') and field(has('Dnc', 'name=Unclassified'), 'damage') == '44', "someone else's added effect is kept as unclassified")
+check(field(swings, 'v') == '6', 'rows are schema 6')
+buffs = { 33 }
+local mine
+for l in io.lines(state_csv()) do if field(l, 'kind') == 'melee' and field(l, 'actor') == 'Kalali' then mine = l end end
+check(mine and field(mine, 'tp') == '1000', 'my own swings carry my TP')
+frames(40)
+local posts = 0
+for _, conn in ipairs(requests) do
+    local body = conn.wire:match('^POST [^ ]*/ingest/v2 .-\r\n\r\n(.*)$')
+    if body then
+        posts = posts + 1
+        local f = io.open(('%s/post_%04d.txt'):format(out_dir, posts), 'wb'); f:write(body); f:close()
+    end
+end
+check(posts >= 3, 'rows were uploaded in the compact format')
+local said = table.concat(chat, '\n')
+check(said:find('rules updated to version 2', 1, true), 'a newer ruleset from the server is taken up')
+check(said:find('SortieLog 0.8.0 is available', 1, true), 'and it says when a newer addon is out')
+local saved = io.open(out_dir .. '/data/rules.txt')
+check(saved and saved:read('*l') == 'rules\t2', 'the ruleset is kept for next time')
+handlers['addon command']('status')
+for _, line in ipairs(chat) do print('[chat] ' .. line) end
+print('ALL CHECKS PASSED')

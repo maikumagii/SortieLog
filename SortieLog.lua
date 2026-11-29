@@ -4,7 +4,7 @@ debuffs/buffs around each hit, so pDIF-cap status can be judged from damage spre
 
 Output:
   * CSV per session in <addon>/data/logs/<session>.csv
-  * Optional live upload: batched HTTP POSTs to <url>/ingest/csv (//slog http on), or
+  * Optional live upload: batched HTTP POSTs to <url>/ingest/v2 (//slog http on), or
     one JSON object per UDP datagram on a LAN.
 
 Commands (//slog ...):
@@ -32,7 +32,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.6.6'
+_addon.version = '0.7.0'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -151,6 +151,165 @@ local SKILLCHAIN_NAMES = {
     [395] = 'Transfixion', [396] = 'Scission', [397] = 'Detonation', [398] = 'Impaction', [769] = 'Radiance', [770] = 'Umbra',
 }
 local WALL_WINDOW = 6
+
+-------------------------------------------------------------------------------
+-- Ruleset
+--
+-- What counts as what (which messages are damage, which weapon skills are magical, how long a
+-- debuff lasts) and what an uploaded row carries are data, not code. The server hands out the
+-- current ruleset (/api/rules.txt) and this file carries the one it was written with, so a new
+-- message id or a leaner upload needs no new addon. A fetched ruleset is kept in
+-- data/rules.txt and used from the next load on. The same answer says which addon version the
+-- server wants, which is how you hear that this file itself is out of date.
+-------------------------------------------------------------------------------
+
+local DEFAULT_RULES = [==[
+rules	1
+addon	0.7.0	0.7.0
+num	tally_seconds	30
+set	damage	1,2,67,77,110,157,185,187,197,227,252,264,265,274,281,317,352,353,379,413,522,576,577,648,650,736,747,748,749,802,803
+set	added_damage	161,163,229
+set	skillchain	196,223,288,289,290,291,292,293,294,295,296,297,298,299,300,301,302,732,767,768
+set	skillchain_heal	385,386,387,388,389,390,391,392,393,394,395,396,397,398,769,770
+map	skillchain_name	288=Light;289=Darkness;290=Gravitation;291=Fragmentation;292=Distortion;293=Fusion;294=Compression;295=Liquefaction;296=Induration;297=Reverberation;298=Transfixion;299=Scission;300=Detonation;301=Impaction;302=Cosmic Elucidation;732=Universal Enlightenment;767=Radiance;768=Umbra;385=Light;386=Darkness;387=Gravitation;388=Fragmentation;389=Distortion;390=Fusion;391=Compression;392=Liquefaction;393=Induration;394=Reverberation;395=Transfixion;396=Scission;397=Detonation;398=Impaction;769=Radiance;770=Umbra
+names	magic_ws	Sanguine Blade;Seraph Blade;Red Lotus Blade;Burning Blade;Shining Blade;Uriel Blade;Aeolian Edge;Cyclone;Gust Slash;Energy Drain;Energy Steal;Cataclysm;Earth Crusher;Rock Crusher;Starburst;Sunburst;Shining Strike;Seraph Strike;Flash Nova;Vidohunir;Garland of Bliss;Omniscience;Myrkr;Starlight;Moonlight;Herculean Slash;Freezebite;Frostbite;Shadow of Death;Dark Harvest;Infernal Scythe;Primal Rend;Cloudsplitter;Thunder Thrust;Raiden Thrust;Blade: Ei;Blade: Yu;Blade: Teki;Blade: To;Blade: Chi;Tachi: Jinpu;Tachi: Goten;Tachi: Kagero;Tachi: Koki;Leaden Salute;Wildfire;Hot Shot;Trueflight;Flaming Arrow;Atonement;Tartarus Torpor;Dagan
+map	ja_seconds	Saboteur=60;Bolster=180;Blaze of Glory=60;Entrust=60;Ecliptic Attrition=60
+map	dot_seconds	Dia=60;Dia II=120;Dia III=180;Diaga=60
+context	zone	flags	job	buffs	attack	accuracy	acc_sub	weapon	main_weapon	main_dmg	sub_weapon	sub_dmg
+record	1	melee	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
+record	2	melee_miss	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
+record	3	ws	t	seq	actor_id	target_id	target_hpp	ws	damage	msg	tp	wall_same	wall_distinct	mob_status
+record	4	ws_miss	t	seq	actor_id	target_id	target_hpp	ws	damage	msg	tp	wall_same	wall_distinct	mob_status
+record	5	ws_other	t	seq	actor_id	target_id	target_hpp	ws	damage	msg	tp	wall_same	wall_distinct	mob_status
+record	6	party_melee	t	seq	actor_id	target_id	target_hpp	damage	crit	detail
+record	7	party_damage	t	seq	actor_id	target_id	target_hpp	damage	crit	detail
+record	8	party_action	t	seq	actor_id	target_id	target_hpp	damage	msg	detail	mob_status
+record	9	status_on	t	seq	actor_id	target_id	target_hpp	detail	mob_status
+record	10	status_off	t	seq	actor_id	target_id	target_hpp	detail	mob_status
+record	11	state	t	seq	actor_id	target_id	target_hpp	mob_status
+record	12	ranged	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
+record	13	ranged_miss	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
+record	14	food	t	seq	actor_id	detail
+]==]
+
+local rules = { version = 0, nums = {}, sets = {}, maps = {}, names = {}, context = {}, layouts = {},
+                bound = {}, source = 'built in', addon_latest = nil, addon_minimum = nil, notified = nil }
+local rules_meta = { next = 0, status = 'not fetched' }
+local RULES_SECONDS = 1800
+
+local function parse_rules(text)
+    local out = { version = 0, nums = {}, sets = {}, maps = {}, names = {}, context = {}, layouts = {} }
+    for line in (text or ''):gmatch('[^\r\n]+') do
+        local parts = {}
+        for part in (line .. '\t'):gmatch('(.-)\t') do parts[#parts + 1] = part end
+        local what = parts[1]
+        if what == 'rules' then
+            out.version = tonumber(parts[2]) or 0
+        elseif what == 'addon' then
+            out.addon_latest, out.addon_minimum = parts[2], parts[3]
+        elseif what == 'num' then
+            out.nums[parts[2]] = tonumber(parts[3])
+        elseif what == 'set' then
+            local set = {}
+            for id in (parts[3] or ''):gmatch('%d+') do set[tonumber(id)] = true end
+            out.sets[parts[2]] = set
+        elseif what == 'map' then
+            local map = {}
+            for pair in (parts[3] or ''):gmatch('[^;]+') do
+                local k, v = pair:match('^(.-)=(.*)$')
+                if k then map[tonumber(k) or k] = tonumber(v) or v end
+            end
+            out.maps[parts[2]] = map
+        elseif what == 'names' then
+            local set = {}
+            for name in (parts[3] or ''):gmatch('[^;]+') do set[name] = true end
+            out.names[parts[2]] = set
+        elseif what == 'context' then
+            for i = 2, #parts do out.context[#out.context + 1] = parts[i] end
+        elseif what == 'record' then
+            local columns, set = {}, {}
+            for i = 4, #parts do columns[#columns + 1] = parts[i]; set[parts[i]] = true end
+            out.layouts[parts[3]] = { code = parts[2], columns = columns, set = set }
+        end
+    end
+    return out
+end
+
+local function refill(target, source)
+    for k in pairs(target) do target[k] = nil end
+    for k, v in pairs(source) do target[k] = v end
+end
+
+-- Ties one of this file's tables to a ruleset entry ('sets:damage'), so the table always holds
+-- what the current ruleset says.
+local function bind_rule(key, target)
+    rules.bound[key] = target
+    local kind, name = key:match('^(%a+):(.+)$')
+    local from = rules[kind] and rules[kind][name]
+    if from then refill(target, from) end
+    return target
+end
+
+local function apply_rules(parsed, source)
+    if not parsed or parsed.version < 1 or not next(parsed.layouts) or #parsed.context == 0 then return false end
+    rules.version, rules.source = parsed.version, source
+    rules.nums, rules.sets, rules.maps, rules.names = parsed.nums, parsed.sets, parsed.maps, parsed.names
+    rules.context, rules.layouts = parsed.context, parsed.layouts
+    rules.context_set = {}
+    for _, column in ipairs(rules.context) do rules.context_set[column] = true end
+    if parsed.addon_latest then rules.addon_latest, rules.addon_minimum = parsed.addon_latest, parsed.addon_minimum end
+    for key, target in pairs(rules.bound) do
+        local kind, name = key:match('^(%a+):(.+)$')
+        local from = rules[kind] and rules[kind][name]
+        if from then refill(target, from) end
+    end
+    return true
+end
+
+local function version_number(text)
+    local a, b, c = tostring(text or ''):match('^(%d+)%.(%d+)%.?(%d*)')
+    return (tonumber(a) or 0) * 1e6 + (tonumber(b) or 0) * 1e3 + (tonumber(c) or 0)
+end
+
+-- What to say about this addon's own version, or nil if it's current.
+local function upgrade_notice()
+    local mine = version_number(_addon.version)
+    if rules.addon_minimum and mine < version_number(rules.addon_minimum) then
+        return ('SortieLog %s or newer is needed by the server (this is %s). Update the addon, then //lua reload sortielog.')
+            :format(rules.addon_minimum, _addon.version), true
+    end
+    if rules.addon_latest and mine < version_number(rules.addon_latest) then
+        return ('SortieLog %s is available (this is %s). Update the addon when you can.'):format(rules.addon_latest, _addon.version), false
+    end
+end
+
+local function announce_upgrade()
+    local text, needed = upgrade_notice()
+    if text and rules.notified ~= text then
+        rules.notified = text
+        windower.add_to_chat(needed and 167 or 207, text)
+    end
+end
+
+local function rules_path()
+    return windower.addon_path .. 'data/rules.txt'
+end
+
+apply_rules(parse_rules(DEFAULT_RULES), 'built in')
+do   -- a newer ruleset saved from an earlier session wins over the built-in one
+    local file = io.open(rules_path(), 'r')
+    if file then
+        local saved = parse_rules(file:read('*a'))
+        file:close()
+        if saved.version > rules.version then apply_rules(saved, 'saved') end
+    end
+end
+bind_rule('sets:damage', MSG_DAMAGE)
+bind_rule('sets:added_damage', MSG_ADDED_DAMAGE)
+bind_rule('sets:skillchain', MSG_SKILLCHAIN)
+bind_rule('sets:skillchain_heal', MSG_SKILLCHAIN_HEAL)
+bind_rule('maps:skillchain_name', SKILLCHAIN_NAMES)
+bind_rule('names:magic_ws', MAGIC_WS)
 
 local state = {
     me_id = nil,
@@ -304,7 +463,7 @@ end
 -------------------------------------------------------------------------------
 -- Live HTTP upload (non-blocking)
 --
--- Rows are queued and POSTed as CSV to <url>/ingest/csv every few seconds. The socket is
+-- Rows are queued and POSTed to <url>/ingest/v2 every few seconds, in the compact format below. The socket is
 -- non-blocking and advanced a little on every rendered frame, so the game never waits on
 -- the network. Rows leave the queue only after the server answers 2xx; on failure they're
 -- retried with backoff. Everything is also in the CSV, and the server ignores duplicates.
@@ -317,7 +476,7 @@ local HTTP_TIMEOUT = 15
 local HTTP_RESOLVE_RETRY = 300
 
 local http = {
-    queue = {},        -- CSV lines waiting for upload, oldest first
+    queue = {},        -- rows waiting for upload, oldest first
     request = nil,     -- in-flight request state
     target = nil,      -- { host, port, base, ip }
     next_attempt = 0,
@@ -431,6 +590,24 @@ local function http_finish(ok, detail, code, body)
     http.request = nil
     if request and request.tcp then pcall(request.tcp.close, request.tcp) end
     local now = socket.gettime()
+    if request and request.kind == 'rules' then
+        local parsed = ok and parse_rules(body or '') or nil
+        if parsed and parsed.version >= 1 then
+            if parsed.version ~= rules.version and apply_rules(parsed, 'server') then
+                local file = io.open(rules_path(), 'w')
+                if file then file:write(body); file:close() end
+                windower.add_to_chat(207, ('SortieLog: rules updated to version %d'):format(parsed.version))
+            elseif parsed.addon_latest then
+                rules.addon_latest, rules.addon_minimum = parsed.addon_latest, parsed.addon_minimum
+            end
+            rules_meta.status, rules_meta.next = 'current', now + RULES_SECONDS
+            announce_upgrade()
+        else
+            rules_meta.status = 'fetch failed: ' .. tostring(detail or 'unreadable')
+            rules_meta.next = now + 300
+        end
+        return
+    end
     if request and request.kind == 'profiles' then
         if ok then
             local parsed, count = parse_profiles(body or '')
@@ -481,16 +658,103 @@ local function key()
     return (settings.token:gsub('^%s+', ''):gsub('%s+$', ''))
 end
 
+-- The upload format: typed records laid out by the ruleset, with whatever rarely changes
+-- (zone, job, buffs, Attack, weapon...) sent only when it does. Each upload describes itself:
+-- the layouts it uses are in it, so the server needs no memory of which ruleset this addon had.
+-- A row that fits no layout is written out in full, so nothing is ever lost to a stale ruleset.
+local WIRE_ESCAPES = { ['\\'] = '\\\\', ['\t'] = '\\t', ['\n'] = '\\n', ['\r'] = '\\r' }
+local WIRE_SPECIAL = { v = true, session = true, kind = true, actor = true, is_me = true, target = true }
+
+local function wire_value(value)
+    if value == nil then return '' end
+    if type(value) == 'number' then
+        return (value == math.floor(value) and math.abs(value) < 1e15)
+            and string.format('%d', value) or string.format('%.3f', value)
+    end
+    return (tostring(value):gsub('[\\\t\n\r]', WIRE_ESCAPES))
+end
+
+local function present(value)
+    return value ~= nil and value ~= ''
+end
+
+local function encode_batch(rows, count)
+    local first = rows[1]
+    local base = math.floor(first.t or 0)
+    local out = { table.concat({ 'SLOG2', wire_value(first.v), wire_value(first.session), string.format('%d', base) }, '\t'),
+                  'K\t' .. table.concat(rules.context, '\t') }
+    local sent_layouts, actors, targets, current = {}, {}, {}, {}
+    for index = 1, count do
+        local row = rows[index]
+        local layout = rules.layouts[row.kind]
+        local fits = layout and present(row.actor_id) and (present(row.target_id) or not present(row.target))
+            and row.v == first.v and row.session == first.session
+        if fits then
+            for _, column in ipairs(COLUMNS) do
+                if present(row[column]) and not (layout.set[column] or rules.context_set[column] or WIRE_SPECIAL[column]) then
+                    fits = false
+                    break
+                end
+            end
+        end
+        if not fits then
+            local cells = { 'G' }
+            for _, column in ipairs(COLUMNS) do
+                if present(row[column]) then cells[#cells + 1] = column .. '=' .. wire_value(row[column]) end
+            end
+            out[#out + 1] = table.concat(cells, '\t')
+        else
+            local slot = row.is_me == 1 and 1 or 0
+            local cells = {}
+            for i, column in ipairs(rules.context) do cells[i] = wire_value(row[column]) end
+            local values = table.concat(cells, '\t')
+            if current[slot] ~= values then
+                current[slot] = values
+                out[#out + 1] = 'C' .. slot .. '\t' .. values
+            end
+            local who = slot .. '\t' .. wire_value(row.actor)
+            if actors[row.actor_id] ~= who then
+                actors[row.actor_id] = who
+                out[#out + 1] = 'A\t' .. wire_value(row.actor_id) .. '\t' .. who
+            end
+            if present(row.target_id) and targets[row.target_id] ~= wire_value(row.target) then
+                targets[row.target_id] = wire_value(row.target)
+                out[#out + 1] = 'T\t' .. wire_value(row.target_id) .. '\t' .. wire_value(row.target)
+            end
+            if not sent_layouts[layout.code] then
+                sent_layouts[layout.code] = true
+                out[#out + 1] = 'L\t' .. layout.code .. '\t' .. row.kind .. '\t' .. table.concat(layout.columns, '\t')
+            end
+            cells = { 'R' .. layout.code }
+            for _, column in ipairs(layout.columns) do
+                local value = row[column]
+                if column == 't' and value ~= nil then
+                    cells[#cells + 1] = string.format('%d', math.floor((value - base) * 1000 + 0.5))
+                else
+                    cells[#cells + 1] = wire_value(value)
+                end
+            end
+            out[#out + 1] = table.concat(cells, '\t')
+        end
+    end
+    return table.concat(out, '\n') .. '\n'
+end
+
 local function http_start()
     local count = math.min(#http.queue, HTTP_MAX_BATCH)
-    local lines = {}
-    for i = 1, count do lines[i] = http.queue[i] end
-    local body = table.concat(COLUMNS, ',') .. '\n' .. table.concat(lines, '\n') .. '\n'
-    local data = ('POST %s/ingest/csv HTTP/1.1\r\nHost: %s\r\nContent-Type: text/csv; charset=utf-8\r\n'
+    local body = encode_batch(http.queue, count)
+    local data = ('POST %s/ingest/v2 HTTP/1.1\r\nHost: %s\r\nContent-Type: text/plain; charset=utf-8\r\n'
         .. 'X-Token: %s\r\nUser-Agent: SortieLog/%s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'):format(
         http.target.base, host_header(), key(), _addon.version, #body) .. body
     http.last_send = socket.gettime()
     http_open('upload', data, count)
+end
+
+local function rules_start()
+    rules_meta.next = socket.gettime() + 60   -- guard; set properly when it finishes
+    local data = ('GET %s/api/rules.txt HTTP/1.1\r\nHost: %s\r\nUser-Agent: SortieLog/%s\r\n'
+        .. 'Connection: close\r\n\r\n'):format(http.target.base, host_header(), _addon.version)
+    http_open('rules', data)
 end
 
 local function profiles_start()
@@ -527,7 +791,7 @@ local function http_step()
     request.buffer = request.buffer .. (chunk or partial or '')
     local code = tonumber(request.buffer:match('^HTTP/%d%.%d (%d%d%d)'))
     local closed = err and err ~= 'timeout'
-    if request.kind == 'profiles' then
+    if request.kind == 'profiles' or request.kind == 'rules' then
         -- Needs the whole body: read until the server closes (Connection: close).
         if not closed then return end
         if not code or code < 200 or code >= 300 then
@@ -560,6 +824,9 @@ local function http_poll()
         http.next_attempt = math.max(http.next_attempt, now + 30)
         return
     end
+    if now >= rules_meta.next then
+        return rules_start()
+    end
     if (settings.hud.enabled or settings.lean or settings.automode) and now >= profiles_meta.next then
         return profiles_start()
     end
@@ -573,9 +840,9 @@ local function http_poll()
     http_start()
 end
 
-local function http_enqueue(line)
+local function http_enqueue(row)
     local queue = http.queue
-    queue[#queue + 1] = line
+    queue[#queue + 1] = row
     if #queue > HTTP_MAX_QUEUE then
         local rest = {}
         for i = #queue - HTTP_MAX_QUEUE + 1, #queue do rest[#rest + 1] = queue[i] end
@@ -601,7 +868,7 @@ local function emit(row)
     local known_profile = row.target and profile_for and profile_for(row.target)
     local known = known_profile and known_profile.confident
     if settings.http.enabled and not (settings.lean and known and LEAN_KINDS[row.kind]) then
-        http_enqueue(line)
+        http_enqueue(row)
     end
     if settings.udp.enabled and state.ip then
         pcall(udp.sendto, udp, json_encode(row), state.ip, settings.udp.port)
@@ -736,7 +1003,7 @@ end
 tally_flush = function(force)
     local now = socket.gettime()
     if not force and now < (state.tally_next or 0) then return end
-    state.tally_next = now + TALLY_SECONDS
+    state.tally_next = now + (rules.nums.tally_seconds or TALLY_SECONDS)
     for key, t in pairs(state.tally) do
         state.tally[key] = nil
         local mob = windower.ffxi.get_mob_by_id(t.target_id)
@@ -772,6 +1039,8 @@ local DOT_SECONDS = { ['Dia'] = 60, ['Dia II'] = 120, ['Dia III'] = 180, ['Diaga
 local DAMAGE_MESSAGES = { [2] = true, [252] = true, [264] = true }
 local TRACKED_JA = { Saboteur = 60, Bolster = 180, ['Blaze of Glory'] = 60, Entrust = 60,
                      ['Ecliptic Attrition'] = 60 }
+bind_rule('maps:dot_seconds', DOT_SECONDS)
+bind_rule('maps:ja_seconds', TRACKED_JA)
 
 local function recent(actor_id, ability)
     local used = state.recent_ja[actor_id] and state.recent_ja[actor_id][ability]
@@ -1749,6 +2018,9 @@ local function show_status()
     say(('attack %s | accuracy %s / %s | weapon %s | autocheck %s | %d states measured'):format(
         tostring(state.attack), tostring(state.accuracy or 'unknown for this state'), tostring(state.acc_sub),
         tostring(state.weapon), settings.autocheck and 'on' or 'off', cached))
+    say(('rules version %d (%s, %s)'):format(rules.version, rules.source, rules_meta.status))
+    local notice = upgrade_notice()
+    if notice then say(notice) end
     say(('profiles %s | hud %s | lean %s | automode %s'):format(profiles_meta.status,
         settings.hud.enabled and 'on' or 'off', settings.lean and 'on' or 'off', settings.automode and 'on' or 'off'))
     say(('main %s (DMG %s) | sub %s (DMG %s)'):format(tostring(state.main_weapon), tostring(state.main_dmg),

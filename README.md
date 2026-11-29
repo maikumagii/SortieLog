@@ -342,6 +342,8 @@ Each player's rows are tagged with their key's name, and the analysis never mixe
 | GET | `/api/live?minutes=15` | Each player's latest state with advice and a suggested WeaponskillMode |
 | GET | `/api/report/overview?uploader=&session=` | A run without its monster cards: who, when, food, group damage, and the monsters in it |
 | GET | `/api/report/monster?uploader=&session=&target=` | One monster's cards in a run |
+| POST | `/ingest/v2` | The addon's compact upload (see `rules.py`) |
+| GET | `/api/rules.txt` | The ruleset, with the addon version the server wants |
 | GET | `/api/timings` | Recent slow requests and what the last fits spent their time on |
 | GET | `/api/players` | Characters seen uploading their own hits |
 | GET | `/api/runs?uploader=` | A player's runs. A run is one stretch of a session in one zone (changing zone starts a new run); its id is `<session>~<part>` |
@@ -588,6 +590,24 @@ to fill up.
   TP per hit (addon 0.6.6 logs your TP on each swing), and for each weapon skill whether its
   damage shows the steps an extra hit adds. Flagged fights stay out of the bestiary.
   `/api/benchmark?uploader=&player=` returns the same.
+- **Rules come from the server.** What the addon treats as what (which message numbers are
+  damage, a skillchain or an added effect, which weapon skills are magical, how long a debuff
+  lasts) and what each uploaded row carries live in a ruleset, `server/sortielog/rules.txt`.
+  The addon fetches it from `/api/rules.txt` on load and every 30 minutes, keeps a copy in
+  `data/rules.txt`, and has one built in for when the server can't be reached. Changing a
+  rule is a server change: edit the file, raise its `rules` number, deploy. `//slog status`
+  shows the ruleset in use.
+- **It says when the addon itself is out of date.** The ruleset carries the newest addon
+  version and the oldest the server accepts. The addon tells you in chat, once, when a newer
+  one is out, and in red when the server needs it. When releasing a new addon, raise the
+  `addon` line in `rules.txt`.
+- **Compact uploads.** The addon (0.7.0) uploads to `/ingest/v2`: one short line per row,
+  laid out by the ruleset, with zone, job, buffs, Attack and weapon sent only when they
+  change. Each upload carries the layouts it used, so the server needs no memory of which
+  ruleset the addon had, and a row that fits no layout is written out in full. Decoding gives
+  back exactly the rows the CSV upload did; `tests/test_replay.py` replays a simulated fight
+  through the real addon and checks that row for row. A few hundred swings come to about a
+  third of the CSV. The local log file is still the readable CSV.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
 
