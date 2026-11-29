@@ -24,6 +24,9 @@ def test_a_job_is_asked_for_once_and_a_waiting_page_moves_it_up(tmp_path):
     assert requeued["state"] == "queued" and requeued["fraction"] == 0 and requeued["stage"] is None   # once more, from the start
     store.job_finish(store.job_claim("now")["id"])
     assert store.job_get("monster", "k")["state"] == "done"
+    # Asked again for what it just made (the asker looked before it was saved): it stays done.
+    assert store.job_request("monster", "k", ["a"], lane="now", sig="2")["state"] == "done"
+    assert store.job_request("monster", "k", ["a"], lane="now", sig="3")["state"] == "queued"
     store.close()
 
 

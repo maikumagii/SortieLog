@@ -29,7 +29,7 @@ from .accounts import (COOKIE, MIN_PASSWORD, SESSION_DAYS, check_password, clean
                        new_session, new_slug)
 from .advice import advise, profiles_text
 from .engine import (FULL, REPORT_TTL, Inline, Results, Settings, bench_sig, monster_key, monster_sig, overview_key,
-                     overview_sig, profile_hash, Profiles, runs_list, signature)
+                     overview_sig, Profiles, runs_list, signature)
 from .families import DAMAGE_TYPES, damage_type
 from .gearsets import gear_sets
 from .model import infer_cast_debuffs
@@ -681,8 +681,10 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         saved = store.saved_get("piece", key)
         if fresh(saved):
             return saved[1]["entries"], None
-        job = wait_for(store, ask(store, "monster", key, [uploader, session, name], units=counts.get(name),
-                                  sig=f"{counts.get(name, 0)}:{revision}:{profile_hash(known, [])}"))
+        # Asked for with what a current piece's signature would be: the old piece's monsters with
+        # today's profiles (or "new" when there's none), so a finished job isn't run again for nothing.
+        wanted = monster_sig(known, counts, revision, name, saved[1]) if saved else f"new:{counts.get(name, 0)}:{revision}"
+        job = wait_for(store, ask(store, "monster", key, [uploader, session, name], units=counts.get(name), sig=wanted))
         again = store.saved_get("piece", key)
         if fresh(again):
             return again[1]["entries"], None

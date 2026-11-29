@@ -545,6 +545,8 @@ class Store:
                         conn.execute("UPDATE jobs SET again = 1, args = ?, sig = ? WHERE id = ?", [json.dumps(args), sig, found["id"]])
                 elif found["state"] == "error" and now - (found["finished"] or 0) < 30:
                     pass   # it just failed: don't ask again in a loop
+                elif found["state"] == "done" and sig is not None and sig == found["sig"]:
+                    pass   # it already ran for this; the asker looked just before its result was saved
                 else:   # done (or failed a while ago): run it again
                     conn.execute("UPDATE jobs SET state = 'queued', lane = ?, args = ?, units = COALESCE(?, units), sig = ?, "
                                  "requested = ?, updated = ?, stage = NULL, fraction = 0, eta = NULL, error = NULL "
