@@ -35,7 +35,7 @@ from .advice import advise, build_profiles, profiles_text
 from .analysis import analyze, collect_digests, parse_tp_bonus
 from .benchmark import benchmarks
 from .conditions import loadouts
-from .families import DAMAGE_TYPES, base_name, damage_type, family_of, look_up, look_up_abilities
+from .families import DAMAGE_TYPES, base_name, damage_type, family_of, family_page, look_up, look_up_abilities, short_list, weaknesses
 from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy, infer_cast_debuffs
 from .report import REPORT_KINDS, build_target, prepare_run, run_overview
@@ -572,7 +572,11 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             try:
                 entry = cache.get(FULL)
                 names = [row["target"] for row in (entry[2].get("targets", []) if entry else [])]
-                asked, left, error = look_up(store_getter(), names)
+                # A monster whose own page lists no resistances takes its family's, from the family's page.
+                overrides = {name: family for name, (_, family) in store_getter().saved_all("family").items()}
+                wiki = {name: found for name, (_, found) in store_getter().saved_all("wiki").items()}
+                pages = {family_page(family_of(name, overrides, wiki)) for name in names if base_name(name) in wiki and not wiki[base_name(name)].get("resist")}
+                asked, left, error = look_up(store_getter(), names + sorted(pages - {None}))
                 if not error and not left and ability_names:   # then the abilities monsters used on the party
                     asked, left, error = look_up_abilities(store_getter(), list(ability_names))
                 wiki_state.update(asked=wiki_state["asked"] + asked, left=left, error=error, checked=time.time())
@@ -580,7 +584,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                     log.info("wiki: looked up %d monster famil%s, %d to go", asked, "y" if asked == 1 else "ies", left)
                 if error:
                     log.warning("wiki: couldn't look up monster families (%s); trying again in 10 minutes", error)
-                elif left or not names:
+                elif left or asked or not names:   # after asking, look again soon: the answers may name family pages to ask for
                     wait = 20
             except Exception:
                 log.exception("wiki: lookup failed")
@@ -656,11 +660,19 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         for name, values in (found or {}).items():
             if name in known:
                 known[name].update(values)
+        return with_wiki(store, known)
+
+    def with_wiki(store, known):
+        """Adds what BG-Wiki lists for each monster: family, type, and what it's weak and strong against."""
         overrides = {name: family for name, (_, family) in store.saved_all("family").items()}
         wiki = {name: found for name, (_, found) in store.saved_all("wiki").items()}
         for name, profile in known.items():
             profile["family"] = family_of(name, overrides, wiki)
             profile["type"] = (wiki.get(base_name(name)) or {}).get("type")
+            found = weaknesses(name, overrides, wiki)
+            profile["resist"] = found
+            if found:   # the short lines the in-game box prints as they are
+                profile["weak_text"], profile["strong_text"] = short_list(found["weak"]) or "None Listed", short_list(found["strong"]) or "None Listed"
         return known
 
     @app.get("/api/profiles")
@@ -677,7 +689,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         """Compact profiles for the addon's in-game display."""
         ensure_worker(request)
         result = full_result(request.app.state.store)
-        return profiles_text(build_profiles(result)) if result else ""
+        return profiles_text(with_wiki(request.app.state.store, build_profiles(result))) if result else ""
 
     @app.get("/api/live")
     def live(request: Request, minutes: float = 15):

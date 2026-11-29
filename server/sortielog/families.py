@@ -46,7 +46,7 @@ def family_of(label, overrides=None, wiki=None):
 
 WIKI_API = "https://www.bg-wiki.com/api.php"
 WIKI_AGENT = "SortieLog bestiary (one lookup per monster)"
-WIKI_VERSION = 2              # bump when what's read from a page changes, so every monster is asked about again
+WIKI_VERSION = 3              # bump when what's read from a page changes, so every monster is asked about again
 RETRY_MISSING = 7 * 86400     # a monster with no page is tried again after this long
 PER_PASS = 8                  # lookups per pass, a couple of seconds apart
 FIELDS = {"family": "Family", "type": "Type", "group": "Class"}
@@ -64,7 +64,129 @@ def parse_wiki(wikitext, title=""):
                 out[key] = value
     if "family" not in out and title.startswith("Category:"):
         out["family"] = title[len("Category:"):].strip()
+    rows = parse_resist(wikitext)
+    if rows:
+        out["resist"] = rows
     return out
+
+
+# ---------------------------------------------------------------- weaknesses and strengths
+
+# A monster's page (and a family's) carries one "Adversary Description 2 Row" per variation: the
+# share of damage it takes from each weapon type, kind of damage and element. 100 is normal,
+# more is a weakness, less is a resistance; A is absorbs, S weak and R resistant with no number.
+WEAPON_TYPES = ("Slashing", "Piercing", "Blunt", "H2H", "Ranged")
+DAMAGE_KINDS = ("Physical", "Magical", "Breath")
+ELEMENTS = ("Fire", "Ice", "Wind", "Earth", "Thunder", "Water", "Light", "Dark")
+RESIST_KEYS = WEAPON_TYPES + DAMAGE_KINDS + ELEMENTS
+RESIST_ROW = re.compile(r"\{\{\s*Adversary Description 2 Row\s*\|(.*?)\}\}", re.S | re.I)
+
+
+def parse_resist(wikitext):
+    """The resistance rows on a page, as written: [{"variation": "Shadows", "values": {"Fire": "150", ...}}]."""
+    rows = []
+    for block in RESIST_ROW.findall(wikitext):
+        fields = dict((key.strip(), value.strip()) for key, value in re.findall(r"(?:^|\|)\s*([A-Za-z0-9 ]+?)\s*=([^|\n]*)", block))
+        values = {key: fields[key] for key in RESIST_KEYS if fields.get(key)}
+        if values:
+            rows.append({"variation": fields.get("Variation", ""), "values": values})
+    return rows
+
+
+def _reading(raw):
+    """One cell as (direction, low, high): direction is "weak", "strong", "normal" or None when it
+    can't be read or swings both ways. low and high are the change from normal in percent (a cell
+    like "5/70" is a monster with two states); None for a letter with no number."""
+    text = (raw or "").strip().lower()
+    numbers = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", text)]
+    if not numbers:
+        return {"a": ("strong", "absorbs", "absorbs"), "s": ("weak", None, None), "r": ("strong", None, None)}.get(text, (None, None, None))
+    low, high = min(numbers) - 100, max(numbers) - 100
+    if low > 0:
+        return "weak", low, high
+    if high < 0:
+        return "strong", low, high
+    return ("normal", 0, 0) if low == high == 0 else (None, None, None)
+
+
+def _amount(direction, low, high):
+    if low == "absorbs":
+        return "Absorbs"
+    if low is None:
+        return ""
+    near, far = (low, high) if direction == "weak" else (high, low)     # the smaller change first
+    sign = "+" if direction == "weak" else "-"
+    if near == far:
+        return f"{sign}{abs(near):g}%"
+    return f"{sign}{abs(near):g} to {sign}{abs(far):g}%"
+
+
+def standing(rows):
+    """What a monster is weak and strong against, from its resistance rows:
+    {"weak": [{"name", "amount", "group"}], "strong": [...], "variations": n}.
+    With several variations (a family page lists each kind of Fomor, say) nobody knows which one
+    this monster is, so only what every variation agrees on is kept, as a range."""
+    out = {"weak": [], "strong": [], "variations": len(rows)}
+    for key in RESIST_KEYS:
+        seen = [_reading(row["values"].get(key)) for row in rows]
+        directions = {direction for direction, _, _ in seen}
+        if len(directions) != 1 or not directions & {"weak", "strong"}:
+            continue
+        direction = directions.pop()
+        absorbs = [1 for _, low, _ in seen if low == "absorbs"]
+        numbers = [(low, high) for _, low, high in seen if low not in (None, "absorbs")]
+        if absorbs and len(absorbs) == len(seen):
+            low = high = "absorbs"
+        elif numbers and len(numbers) == len(seen):
+            low, high = min(n[0] for n in numbers), max(n[1] for n in numbers)
+        else:
+            low = high = None
+        size = 1000 if low == "absorbs" else 0 if low is None else max(abs(low), abs(high))
+        out[direction].append({"name": key, "amount": _amount(direction, low, high), "size": size,
+                               "span": None if low in (None, "absorbs") else sorted((abs(low), abs(high))),
+                               "group": "weapon" if key in WEAPON_TYPES else "kind" if key in DAMAGE_KINDS else "element"})
+    for items in (out["weak"], out["strong"]):   # weapon types first, then kinds, then elements; the biggest first in each
+        items.sort(key=lambda item: (("weapon", "kind", "element").index(item["group"]), -item["size"], RESIST_KEYS.index(item["name"])))
+    return out
+
+
+def short_list(items, limit=4):
+    """A line short enough for the in-game box: "Piercing +25%, Wind +50%, +3 More". When every
+    element is in the list they are said once, as "All Elements"."""
+    elements = [item for item in items if item["group"] == "element"]
+    parts = [item for item in items if item["group"] != "element"]
+    if len(elements) == len(ELEMENTS):
+        spans = [item["span"] for item in elements if item["span"]]
+        apart = [item for item in elements if not item["span"]]          # one it absorbs is said by name
+        near, far = (min(s[0] for s in spans), max(s[1] for s in spans)) if spans else (None, None)
+        sign = next((item["amount"][:1] for item in elements if item["span"]), "")
+        amount = "" if near is None else f"{sign}{near:g}%" if near == far else f"{sign}{near:g} to {sign}{far:g}%"
+        parts += apart + [{"name": "Other Elements" if apart else "All Elements", "amount": amount}]
+    else:
+        parts += elements
+    words = [f"{item['name']} {item['amount']}".strip() for item in parts]
+    return ", ".join(words[:limit] + ([f"+{len(words) - limit} More"] if len(words) > limit else []))
+
+
+def family_page(family):
+    """Where BG-Wiki keeps a family's own resistances, or None for a group it has no page for."""
+    if not family or family == UNSORTED or family in {name for _, name in GROUPS}:
+        return None
+    return f"Category:{family}"
+
+
+def weaknesses(label, overrides=None, wiki=None):
+    """A monster's weaknesses and strengths: from its own page, else from its family's page.
+    None when the wiki lists neither."""
+    wiki = wiki or {}
+    own = (wiki.get(base_name(label)) or {}).get("resist")
+    page = family_page(family_of(label, overrides, wiki))
+    rows, source = (own, "monster") if own else ((wiki.get(page) or {}).get("resist"), "family") if page else (None, None)
+    if not rows:
+        return None
+    found = standing(rows)
+    found["from"] = source
+    return found
 
 
 def fetch_wiki(name, timeout=15):

@@ -133,7 +133,8 @@ def build_profiles(result):
 
 def profiles_text(profiles):
     """Tab-separated lines for the addon (no JSON parser needed in Lua):
-    target, DEF, EVA, EVA max, level diff, confident, DEF effects, EVA effects, base includes."""
+    target, DEF, EVA, EVA max, level diff, confident, DEF effects, EVA effects, base includes,
+    weak against, strong against (the last two already worded for the in-game box)."""
     def num(value):
         return "" if value is None else f"{value:.1f}"
 
@@ -145,6 +146,7 @@ def profiles_text(profiles):
             ";".join(f"{t}={v:.2f}" for t, v in sorted(p["def_effects"].items())),
             ";".join(f"{t}={v:.1f}" for t, v in sorted(p["eva_effects"].items())),
             ";".join(p["base_includes"]),
+            (p.get("weak_text") or "").replace("\t", " "), (p.get("strong_text") or "").replace("\t", " "),
         ]))
     return "\n".join(lines) + "\n"
 

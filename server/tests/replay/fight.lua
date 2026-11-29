@@ -8,7 +8,8 @@ local buffs = { 33 }                  -- Haste
 local luopan = nil                    -- mob table for the GEO's luopan
 local function check(cond, msg) if not cond then error('FAILED: ' .. msg, 2) end print('ok  ' .. msg) end
 
-package.preload['texts'] = function() return { new = function() return { text = function() end, show = function() end, hide = function() end } end } end
+hud_text, profiles_reply = '', ''
+package.preload['texts'] = function() return { new = function() return { text = function(_, t) hud_text = t end, show = function() end, hide = function() end } end } end
 package.preload['config'] = function()
     return { load = function(d) d.http.enabled = true; d.http.url = 'http://sortie.example.test:18085'; d.token = 'goodkey'; return d end, save = function() end }
 end
@@ -55,6 +56,7 @@ package.preload['socket'] = function()
                      conn.reads = conn.reads + 1
                      if conn.reads < 2 then return nil, 'timeout', '' end
                      if conn.wire:find('^GET [^ ]*/api/rules.txt') then return nil, 'closed', 'HTTP/1.1 200 OK\r\n\r\n' .. rules_reply end
+                     if conn.wire:find('^GET [^ ]*/api/profiles.txt') then return nil, 'closed', 'HTTP/1.1 200 OK\r\n\r\n' .. profiles_reply end
                      return nil, 'closed', 'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{}'
                  end
                  function conn:close() end
@@ -340,6 +342,33 @@ check(field(took, 'detail'):find('swings=5;hits=2;best=800', 1, true) and field(
       'with what was blocked, evaded, parried and absorbed by shadows')
 local spell = kind_row('party_taken', 'Kalali', 'source=magic')
 check(spell and field(spell, 'damage') == '1500' and field(spell, 'is_me') == '1' and field(spell, 'detail'):find('name=Thunder VI', 1, true), "a monster's spell on me is taken damage, named")
+-- the in-game box: the monster, its weaknesses and strengths, and which set to use
+local plain = function() return (hud_text:gsub('\\cs%(%d+,%d+,%d+%)', ''):gsub('\\cr', '')) end
+frames(2)
+check(plain():find('^Aminon\nSet     Still Learning This One$'), 'the box says so when a monster has no profile yet')
+local function profile(def, eva, weak, strong)
+    profiles_reply = table.concat({ 'Aminon', def, eva, '', '0.0', '1', 'Dia II=-15.80', '', '', weak, strong }, '\t') .. '\n'
+    handlers['addon command']('profiles'); frames(8)
+end
+profile('100.0', '1000.0', '', 'Ranged -95%, All Elements -30 to -95%')
+check(plain():find('\nSet     Checking\n        Weapon Skill Once to Check Attack', 1, true), 'before a weapon skill it asks for one')
+checkparam_reply(1612, 1588)
+handlers['outgoing chunk'](0x01A, 'ws')
+act({ actor_id = 1, category = 3, param = 36, targets = { { id = 500, actions = { { message = 185, param = 20000 } } } } })
+frames(2)
+print(plain())
+check(not plain():find('DEF', 1, true) and not plain():find('Dia', 1, true), 'it no longer lists DEF or the debuffs on the monster')
+check(plain():find('\nWeak    None Listed\nStrong  Ranged -95%, All Elements -30 to -95%\n', 1, true), "it shows the bestiary's weaknesses and strengths")
+check(plain():find('\nSet     HighBuff\n        Attack Capped', 1, true), 'capped Attack and Accuracy: HighBuff')
+profile('5000.0', '1000.0', 'Piercing +25%', '')
+check(plain():find('\nWeak    Piercing +25%\nStrong  None Listed\n', 1, true) and plain():find('\nSet     More Attack (Match)\n', 1, true)
+      and plain():find('Attack Under the Cap', 1, true), 'Attack under the cap: more Attack')
+handlers['addon command']('acc', '1612', '1588')
+profile('5000.0', '3000.0', '', '')
+print(plain())
+check(not plain():find('Weak', 1, true) and plain():find('\nSet     More Accuracy (Acc)\n', 1, true) and plain():find('Accuracy Short, ', 1, true),
+      'Accuracy short: more Accuracy, and nothing about weaknesses when the bestiary lists none')
+check(hud_text:find('\\cs(', 1, true), 'the lines are coloured')
 frames(40)
 local posts = 0
 for _, conn in ipairs(requests) do

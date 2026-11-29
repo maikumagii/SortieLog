@@ -105,33 +105,40 @@ Still manual: effects that never show up as a message, such as Aria of Passion a
 Use `//slog flag aria` / `//slog flag sv_aria` for those.
 
 ### In-game advice (HUD)
-Once the server has a profile for your target (confident base DEF, EVA or an EVA limit, and
-measured debuff effects), the addon downloads it (every 2 minutes, after zoning, or with
-`//slog profiles`). It then works out the advice itself twice a second, from your live
-Attack, Accuracy and the debuffs on the target, so there's no round trip:
+A small box for your target: what it is weak and strong against, and which set to use.
+The addon downloads each monster's profile from the server (every 2 minutes, after zoning, or
+with `//slog profiles`) and works the rest out itself twice a second from your live Attack
+and Accuracy, so there's no round trip:
 
 ```
-Locus Dire Bat  DEF ~983 [Box Step lv5, Dia II]
-Melee ATK 1,667: 1,897 short of pDIF cap
-WS Ruthless Stroke ATK 2,275: 1,289 short of cap
-Hit: main capped, off capped
-Suggest: gs c set WeaponskillMode Match
+Locus Dire Bat
+Weak    Piercing +25%, Wind +50%, Light +50%
+Strong  Dark -70%
+Set     More Attack (Match)
+        1,290 Attack Under the Cap
 ```
 
-- **Melee / WS lines:** below the cap they say how much Attack you're short. Damage-limit
-  (PDL) gear can't help yet, so Attack, WSD and Cornelia's are better. At the cap they say
-  "up to N% PDL useful", meaning how much total PDL (gear, Aria, aftermath) still pays off. WS
-  Attack is your WS set's, read when your last weapon skill landed.
-- **Hit:** your hit rate per hand against its cap (99% main 1H/H2H, 95% off hand and 2H), and
-  the Accuracy needed to reach it. "<=" means the EVA is only an upper limit.
-- **Suggest:** Match below the cap, HighBuff at the cap, and the Acc variants when your
-  main-hand Accuracy is short. There's a 3% dead band around the cap. WS-set Accuracy isn't
-  measured, so main-hand Accuracy stands in for it. The four mode names live in
-  `data/settings.xml` (`<modes>`) for jobs that name them differently.
-- `//slog automode on` applies the suggestion with `gs c set WeaponskillMode …`, but only after
+- **Weak / Strong** come from the bestiary, which takes them from BG-Wiki (see *Weaknesses
+  and strengths* below). The numbers are how much more or less damage it takes than normal.
+  The two lines are left out for a monster the wiki has no listing for.
+- **Set** is one of three answers, with the reason under it:
+  - *More Accuracy*: your main-hand Accuracy is short of the hit cap (99% for one-handed and
+    hand-to-hand, 95% for two-handed). "Up to" means the monster's Evasion is only known as an
+    upper limit.
+  - *More Attack*: your last weapon skill's Attack was under the pDIF cap, so damage limit
+    (PDL) can't help yet and Attack, WSD and Cornelia's are better.
+  - *HighBuff*: Attack is capped, and it says how much total PDL still pays off.
+  The name in brackets is your GearSwap `WeaponskillMode` for that answer. The four names live
+  in `data/settings.xml` (`<modes>`) for jobs that name them differently. There's a 3% dead
+  band around the cap ("No Change"), and before your first weapon skill it asks for one,
+  because WS Attack is read when a weapon skill lands. WS-set Accuracy isn't measured, so
+  main-hand Accuracy stands in for it.
+- The debuffs on the monster still count in the arithmetic. They just aren't printed.
+- "(Rough)" after the reason means the monster's DEF isn't pinned down yet.
+- `//slog automode on` applies the answer with `gs c set WeaponskillMode …`, but only after
   it has held for 8 s, never mid weapon skill, and once per change.
 - `//slog hud off` hides the box. Drag it to move it; the position is saved.
-- **Unknown targets** show "learning (no profile yet)".
+- **Unknown targets** show "Still Learning This One".
 
 `//slog lean on` stops uploading per-hit rows for targets whose profile is confident. They stay
 in your CSV, and a status row every 10 s keeps the dashboard's live panel current. It's off by
@@ -602,6 +609,15 @@ to fill up.
   blue magic; a name with "Breath" in it is Breath; anything else stays Uncategorized until
   someone says: `admin set-ability-type --name "Dread Dive" --type physical`. Types are
   applied when a run is shown, so setting one fixes every run at once with nothing rebuilt.
+- **Weaknesses and strengths.** BG-Wiki lists, for each monster, how much damage it takes
+  from each weapon type (slashing, piercing, blunt, hand-to-hand, ranged), each kind of damage
+  (physical, magical, breath) and each element: 100 is normal, more is a weakness, less a
+  resistance, and A means it absorbs. The server reads that table when it looks the monster
+  up, shows it on the monster's bestiary page, and sends the addon two short lines for the
+  HUD. A monster with no listing of its own takes its family's page. A family page often lists
+  several variations (four kinds of Fomor, say) and nothing says which one a monster is, so
+  only what every variation agrees on is kept, as a range. Volte and the Circles and Halos have
+  no page, so they have none.
 - **Per Second uses time spent fighting.** Each monster's fights (hits no more than 20 s apart)
   are timed, and fights that overlap count once. Four monsters pulled together for a minute
   are one minute, and the walk between pulls isn't counted. Party totals cover a stretch of

@@ -495,3 +495,53 @@ def test_the_run_overview_serves_damage_taken_by_type(tmp_path):
         assert again["taken"]["players"][0]["swings"] == 4       # the monster card's own counts are untouched by these rows
         (target,) = client.get("/api/report", params=ask).json()["targets"]
         assert target["swings"] == 6
+
+
+def test_weaknesses_and_strengths_come_from_the_wiki(tmp_path):
+    from sortielog.families import parse_wiki, short_list, standing, weaknesses
+    row = lambda variation="", **values: "{{Adversary Description 2 Row\n|Variation=%s\n%s\n}}" % (
+        variation, "\n".join(f"|{key}={value}" for key, value in values.items()))
+    bat = parse_wiki("{{Bestiary Description 2\n|Type=Bird\n|Adversary Description 2 Row=\n" + row(Slashing=100, Piercing=125, Wind=150, Fire=130, Dark=30, Light="") + "\n|Notes=\n}}", "Category:Bat")
+    assert bat["family"] == "Bat" and bat["resist"] == [{"variation": "", "values": {"Slashing": "100", "Piercing": "125", "Fire": "130", "Wind": "150", "Dark": "30"}}]
+    found = standing(bat["resist"])
+    assert [(i["name"], i["amount"]) for i in found["weak"]] == [("Piercing", "+25%"), ("Wind", "+50%"), ("Fire", "+30%")]   # weapon types first, then the biggest
+    assert [(i["name"], i["amount"]) for i in found["strong"]] == [("Dark", "-70%")]
+    assert short_list(found["weak"]) == "Piercing +25%, Wind +50%, Fire +30%" and short_list(found["weak"], limit=2) == "Piercing +25%, Wind +50%, +1 More"
+
+    # Two states in one cell, a letter with no number, and every element at once.
+    elements = dict(Fire="5/70", Ice="5/70", Wind="5/70", Earth="5/70", Thunder="5/70", Water="5/70", Light=5, Dark="A")
+    boss = standing(parse_wiki("{{Adversary Description 2\n|Family=Humanoid\n" + row(Ranged=5, Blunt="S", **elements) + "}}")["resist"])
+    assert [(i["name"], i["amount"]) for i in boss["weak"]] == [("Blunt", "")]
+    assert short_list(boss["strong"]) == "Ranged -95%, Dark Absorbs, Other Elements -30 to -95%"
+
+    # A family page with several variations: only what they all agree on, as a range.
+    fomor = standing(parse_wiki(row("CoP", Fire=130, Wind=100, Ice=50) + row("ToAU", Fire=130, Wind=85, Ice=50) + row("Shadows", Fire=150, Wind=115, Ice=70), "Category:Fomor")["resist"])
+    assert fomor["variations"] == 3 and short_list(fomor["weak"]) == "Fire +30 to +50%" and short_list(fomor["strong"]) == "Ice -30 to -50%"
+
+    # A monster's own listing wins; without one it takes its family's; a group the wiki has no page for has none.
+    wiki = {"Locus Dire Bat": {"family": "Bat", "resist": [{"variation": "", "values": {"Piercing": "100", "Dark": "100"}}]},
+            "Dire Bat": {"family": "Bat"}, "Category:Bat": bat}
+    own = weaknesses("Locus Dire Bat @ Qufim Island", None, wiki)
+    assert own["from"] == "monster" and own["weak"] == [] and own["strong"] == []
+    assert weaknesses("Dire Bat", None, wiki)["from"] == "family" and weaknesses("Dire Bat", None, wiki)["weak"][0]["name"] == "Piercing"
+    assert weaknesses("Volte Monk", None, wiki) is None and weaknesses("Unknown Thing", None, wiki) is None
+
+
+def test_profiles_carry_weaknesses_to_the_site_and_the_addon(tmp_path):
+    import sortielog.app as app_module
+    from sortielog.store import Store
+    path = str(tmp_path / "weak.db")
+    now = time.time()
+    with TestClient(app_module.create_app(db_path=path, udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=[swing(i, t=now + i) for i in range(6)], headers={"X-Token": "k1"})
+        for _ in range(100):
+            profiles = client.get("/api/profiles").json()
+            if profiles["status"] == "ok" and profiles["profiles"]:
+                break
+            time.sleep(0.2)
+        (name,) = profiles["profiles"]
+        assert profiles["profiles"][name]["resist"] is None and client.get("/api/profiles.txt").text.rstrip("\n").endswith("\t\t") is True
+        Store(path).saved_put("wiki", name, "3:0", {"family": "Bat", "resist": [{"variation": "", "values": {"Piercing": "125", "Dark": "30"}}]})
+        profile = client.get("/api/profiles").json()["profiles"][name]
+        assert profile["resist"]["weak"][0]["amount"] == "+25%" and profile["weak_text"] == "Piercing +25%" and profile["strong_text"] == "Dark -70%"
+        assert client.get("/api/profiles.txt").text.rstrip("\n").endswith("\tPiercing +25%\tDark -70%")

@@ -32,7 +32,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.8.0'
+_addon.version = '0.8.1'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -56,7 +56,7 @@ local defaults = {
     token = '',     -- your player key (sent as X-Token)
     csv = true,
     autocheck = true,   -- run /checkparam (hidden) when buffs/gear reach an unmeasured state
-    hud = { enabled = true, pos = { x = 400, y = 300 }, bg = { alpha = 170 },
+    hud = { enabled = true, pos = { x = 400, y = 300 }, bg = { alpha = 170 }, padding = 6,
             text = { size = 10, font = 'Consolas' }, flags = { draggable = true } },
     lean = false,       -- don't upload per-hit rows for targets the server already knows well
     automode = false,   -- apply the suggested WeaponskillMode automatically
@@ -173,7 +173,7 @@ local WALL_WINDOW = 6
 
 local DEFAULT_RULES = [==[
 rules	2
-addon	0.8.0	0.7.0
+addon	0.8.1	0.7.0
 num	tally_seconds	30
 set	damage	1,2,67,77,110,157,185,187,197,227,252,264,265,274,281,317,352,353,379,413,522,576,577,648,650,736,747,748,749,802,803
 set	added_damage	161,163,229
@@ -558,7 +558,7 @@ end
 -- Target profiles from the server (/api/profiles.txt): base DEF/EVA and measured debuff effects,
 -- so advice can be worked out here every frame without asking the server.
 local PROFILE_SECONDS = 120
-local profiles = {}            -- [target name] = { def, eva, eva_max, level, confident, def_effects, eva_effects, base_includes }
+local profiles = {}            -- [target name] = { def, eva, eva_max, level, confident, def_effects, eva_effects, base_includes, weak, strong }
 local profiles_meta = { fetched = 0, next = 0, count = 0, status = 'not fetched' }
 local profile_for   -- (name) -> profile, label; defined once the context helpers exist
 
@@ -581,7 +581,8 @@ local function parse_profiles(body)
             parsed[f[1]] = { def = tonumber(f[2]), eva = tonumber(f[3]), eva_max = tonumber(f[4]),
                              level = tonumber(f[5]) or 0, confident = f[6] == '1',
                              def_effects = parse_effects(f[7], {}), eva_effects = parse_effects(f[8], {}),
-                             base_includes = includes }
+                             base_includes = includes,
+                             weak = f[10] ~= '' and f[10] or nil, strong = f[11] ~= '' and f[11] or nil }
             count = count + 1
         end
     end
@@ -1798,8 +1799,16 @@ local function fmt(n)
     return (s:reverse():gsub('(%d%d%d)', '%1,'):reverse():gsub('^,', ''))
 end
 
+-- What to change against this monster, worked out from its profile and your live Attack and
+-- Accuracy. The debuffs on it still count in the arithmetic; they just aren't printed.
+--   acc_short   main-hand Accuracy needed to reach the hit cap (nil when capped or unknown)
+--   acc_bound   true when the Evasion is only an upper limit, so acc_short is "at most"
+--   ws_capped   true / false from your last weapon skill's Attack, nil when unknown or at the edge
+--   atk_short   Attack your weapon skill is under the pDIF cap
+--   pdl         how much damage limit still pays off once capped (percent)
+--   mode        the WeaponskillMode that fits (settings.modes)
 local function advise(profile, mob)
-    local a = { lines = {} }
+    local a = {}
     local tags = {}
     for tag in tag_labels(mob.id):gmatch('[^;]+') do tags[#tags + 1] = tag end
     local class = CLASS[state.weapon or ''] or '1h'
@@ -1814,61 +1823,60 @@ local function advise(profile, mob)
             if effect then defense = defense * (1 + effect / 100) end
         end
         a.def_now = defense
-        local for_cap = (cap_ratio + correction) * defense
-        local ratio = state.attack / defense - correction
-        if ratio < cap_ratio then
-            a.lines[#a.lines + 1] = ('Melee ATK %s: %s short of pDIF cap'):format(fmt(state.attack), fmt(for_cap - state.attack))
-        else
-            a.lines[#a.lines + 1] = ('Melee pDIF capped: up to %d%% PDL useful'):format(
-                math.floor(math.max((ratio - 0.375) / cap - 1, 0) * 100 + 0.5))
-        end
         local ws = state.last_ws
         if ws then
             local ws_ratio = ws.attack / defense - correction
             if ws_ratio >= cap_ratio * (1 + CAP_MARGIN) then
                 a.ws_capped = true
-                a.lines[#a.lines + 1] = ('WS %s ATK %s: capped, up to %d%% PDL useful'):format(ws.name, fmt(ws.attack),
-                    math.floor(math.max((ws_ratio - 0.375) / cap - 1, 0) * 100 + 0.5))
+                a.pdl = math.floor(math.max((ws_ratio - 0.375) / cap - 1, 0) * 100 + 0.5)
             elseif ws_ratio <= cap_ratio * (1 - CAP_MARGIN) then
                 a.ws_capped = false
-                a.lines[#a.lines + 1] = ('WS %s ATK %s: %s short of cap'):format(ws.name, fmt(ws.attack),
-                    fmt(for_cap - ws.attack))
+                a.atk_short = (cap_ratio + correction) * defense - ws.attack
+            else
+                a.ws_edge = true
             end
+        else
+            a.no_ws = true
         end
     end
 
     local evasion, bound = profile.eva, false
     if not evasion and profile.eva_max then evasion, bound = profile.eva_max, true end
-    if evasion then
+    if evasion and state.accuracy then
         for _, tag in ipairs(tags) do
             local effect = effect_of(tag, profile.eva_effects)
             if effect then evasion = evasion + effect end
         end
-        local shift = 2 * (profile.level or 0)
-        local parts = {}
-        for _, hand in ipairs({ { 'main', state.accuracy, MAIN_HIT_CAP[class] }, { 'off', state.acc_sub, 95 } }) do
-            local name, acc, hit_cap = hand[1], hand[2], hand[3]
-            if acc and not (name == 'off' and class == 'h2h') then
-                local short = evasion + 2 * (hit_cap - 75 + shift) - acc
-                local rate = math.min(math.max(75 + (acc - evasion) / 2 - shift, 20), hit_cap)
-                if name == 'main' then a.acc_short = short > 0 end
-                if short > 0 then
-                    parts[#parts + 1] = ('%s %d%% %s+%s ACC'):format(name, math.floor(rate), bound and '<=' or '', fmt(short))
-                else
-                    parts[#parts + 1] = ('%s capped'):format(name)
-                end
-            end
-        end
-        if #parts > 0 then a.lines[#a.lines + 1] = 'Hit: ' .. table.concat(parts, ', ') end
+        local short = evasion + 2 * (MAIN_HIT_CAP[class] - 75 + 2 * (profile.level or 0)) - state.accuracy
+        a.acc_known = true
+        if short > 0 then a.acc_short, a.acc_bound = short, bound end
     end
 
     if a.ws_capped ~= nil then
-        local key = (a.ws_capped and 'capped' or 'below') .. (a.acc_short and '_acc' or '')
-        a.mode = settings.modes[key]
-        a.lines[#a.lines + 1] = ('Suggest: gs c set WeaponskillMode %s%s'):format(a.mode,
-            settings.automode and ' (auto)' or '')
+        a.mode = settings.modes[(a.ws_capped and 'capped' or 'below') .. (a.acc_short and '_acc' or '')]
     end
     return a
+end
+
+-- The one thing to do, in the words the sets are known by, and why.
+local function verdict(a)
+    local mode = a.mode and a.mode ~= 'HighBuff' and (' (%s)'):format(a.mode) or ''
+    if a.acc_short then
+        local why = ('%s%s Accuracy Short'):format(a.acc_bound and 'Up to ' or '', fmt(a.acc_short))
+        if a.ws_capped == false then why = why .. (', %s Attack Under Cap'):format(fmt(a.atk_short)) end
+        return 'More Accuracy' .. mode, why
+    elseif a.ws_capped == false then
+        return 'More Attack' .. mode, ('%s Attack Under the Cap'):format(fmt(a.atk_short))
+    elseif a.ws_capped then
+        return 'HighBuff', a.pdl > 0 and ('Attack Capped, PDL Helps up to %d%%'):format(a.pdl) or 'Attack Capped'
+    elseif a.ws_edge then
+        return 'No Change', 'Attack Is Right at the Cap'
+    elseif a.no_ws then
+        return a.acc_known and 'Accuracy Capped' or 'Checking', 'Weapon Skill Once to Check Attack'
+    elseif a.acc_known then
+        return 'Accuracy Capped', 'Attack: Still Learning Its DEF'
+    end
+    return 'Still Learning', 'Not Enough Hits Logged Yet'
 end
 
 -- Same label as the server's variants.py: a variant flag (hard, normal, v<n>) picks that variant's
@@ -1892,6 +1900,16 @@ profile_for = function(name)
     return nil, candidates[#candidates]
 end
 
+-- The box: the monster, what it's weak and strong against (from the bestiary), and which set to use.
+local HUD_COLOR = { label = { 150, 155, 175 }, weak = { 140, 225, 150 }, strong = { 245, 150, 150 },
+                    go = { 255, 215, 110 }, why = { 205, 208, 220 } }
+local function tint(color, text)
+    return ('\\cs(%d,%d,%d)%s\\cr'):format(color[1], color[2], color[3], text)
+end
+local function hud_line(label, color, text)
+    return tint(HUD_COLOR.label, ('%-8s'):format(label)) .. tint(color, text)
+end
+
 local function hud_update()
     local player = windower.ffxi.get_player()
     local mob = windower.ffxi.get_mob_by_target and windower.ffxi.get_mob_by_target('t')
@@ -1902,18 +1920,22 @@ local function hud_update()
     end
     local profile, label = profile_for(mob.name)
     if not profile then
-        hud:text(('%s: learning (no profile yet)'):format(label))
+        hud:text(label .. '\n' .. hud_line('Set', HUD_COLOR.why, 'Still Learning This One'))
         hud:show()
         state.advice = nil
         return
     end
     local a = advise(profile, mob)
     state.advice = a
-    local tags = tag_labels(mob.id)
-    local head = ('%s  DEF ~%s%s'):format(label, a.def_now and fmt(a.def_now) or '?',
-        tags ~= '' and (' [' .. tags:gsub(';', ', ') .. ']') or '')
-    if not profile.confident then head = head .. ' (low confidence)' end
-    hud:text(head .. '\n' .. table.concat(a.lines, '\n'))
+    local lines = { label }
+    if profile.weak or profile.strong then
+        lines[#lines + 1] = hud_line('Weak', HUD_COLOR.weak, profile.weak or 'None Listed')
+        lines[#lines + 1] = hud_line('Strong', HUD_COLOR.strong, profile.strong or 'None Listed')
+    end
+    local what, why = verdict(a)
+    lines[#lines + 1] = hud_line('Set', HUD_COLOR.go, what .. (settings.automode and a.mode and ' (Auto)' or ''))
+    lines[#lines + 1] = hud_line('', HUD_COLOR.why, why .. (profile.confident and '' or ' (Rough)'))
+    hud:text(table.concat(lines, '\n'))
     hud:show()
 end
 

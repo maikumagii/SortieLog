@@ -893,12 +893,21 @@ async function monsterPage(token, name) {
   const facts = [p.family && p.family !== "Not Listed" ? `${p.family}${p.type ? ` (${p.type})` : ""}` : "", (p.zones || []).join(", "), p.last_seen ? `last logged ${ago(Date.now() / 1000 - p.last_seen)}` : "",
                  `${num(p.hits)} hits and ${num(p.swings)} swings logged`].filter(Boolean).join(" · ");
 
+  // What BG-Wiki lists it as weak and strong against: its own page, else its family's.
+  const side = (title, items) => miniTable([title, "Damage It Takes"], items.length ? items.map((i) => [i.name, i.amount || "–"]) : [["Nothing Listed", "–"]]);
+  const r = p.resist;
+  const resist = !r ? `<div class="muted small">BG-Wiki doesn't list what this one is weak or strong against.</div>`
+    : `<div class="resist">${side("Weak Against", r.weak)}${side("Strong Against", r.strong)}</div>
+       <p class="muted small" style="margin:.7rem 0 0">${esc(r.from === "family" ? `From BG-Wiki's page for the ${p.family} family; this monster has no listing of its own.` : "From this monster's page on BG-Wiki.")}
+         ${r.variations > 1 ? esc(` It lists ${r.variations} variations, so only what all of them share is shown.`) : ""} Compared with normal damage.</p>`;
+
   view.innerHTML = `${back}
     <div class="monster-head" style="margin-top:.4rem"><h1 style="margin:0">${esc(p.target)}</h1>${monsterBadge(p)}</div>
     <p class="muted">${esc(facts)}</p>
     <div class="list rise" style="margin-top:1rem">
       <div class="card"><div class="stats">${def}${eva}${hp}</div>
         ${(p.notes || []).map((n) => `<div class="note warn small">${esc(n)}</div>`).join("")}</div>
+      <div class="card"><h3>Weaknesses and Strengths</h3>${resist}</div>
       <div class="card"><h3>Debuffs Measured on It</h3>${debuffs}</div>
       ${landing}${mine}</div>`;
 }
