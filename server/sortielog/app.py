@@ -10,10 +10,12 @@ and rows are stored as "anonymous".
 """
 
 import asyncio
+import collections
 import csv
 import io
 import json
 import logging
+import multiprocessing
 import os
 import queue as queue_module
 import threading
@@ -39,6 +41,7 @@ log = logging.getLogger("sortielog")
 STATIC = Path(__file__).parent / "static"
 ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions: Dia casts
 MAX_BODY = 5_000_000
+SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
 HP_TTL = 300      # seconds between HP estimates while rows keep arriving (it reads every damage row)
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
@@ -99,8 +102,42 @@ class UdpIngest(asyncio.DatagramProtocol):
         self.store.insert([normalize(obj)], name)
 
 
-def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff=None):
+def _fit(store, args, tp_bonus, level_diff, report, on_rows):
+    """One analysis over the stored rows: the slow part, minutes on a small server."""
+    target, session, uploader, minutes = args
+    started = time.time()
+    since = time.time() - minutes * 60 if minutes else None
+    rows = store.query(ANALYSIS_KINDS, target, session, since, uploader=uploader)
+    on_rows(len(rows))
+    result = analyze(rows, tp_bonus, level_diff, report, cache=store)
+    result.update(rows=len(rows), computed_at=time.time(), fit_seconds=time.time() - started)
+    return result
+
+
+def _fit_job(db_path, args, tp_bonus, level_diff, conn):
+    """Runs a fit in a process of its own. In the web process a fit holds Python's interpreter
+    lock for minutes and every page request crawls behind it; here it only costs a CPU core."""
+    try:
+        os.nice(10)   # page requests come first
+    except (AttributeError, OSError):
+        pass
+    store = Store(db_path)
+    try:
+        result = _fit(store, args, tp_bonus, level_diff, lambda text, fraction: conn.send(("progress", text, fraction)),
+                      lambda n: conn.send(("rows", n)))
+        conn.send(("done", result))
+    except Exception as err:
+        log.exception("analysis failed")
+        conn.send(("error", str(err)))
+    finally:
+        store.close()
+        conn.close()
+
+
+def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff=None, fit_process=None):
     db_path = db_path or os.environ.get("SORTIELOG_DB", "/data/sortielog.db")
+    if fit_process is None:
+        fit_process = os.environ.get("SORTIELOG_FIT_PROCESS", "0") == "1"
     udp_port = int(os.environ.get("SORTIELOG_UDP_PORT", "0")) if udp_port is None else udp_port
     if keys is None:
         keys = parse_keys(os.environ.get("SORTIELOG_KEYS", ""), os.environ.get("SORTIELOG_TOKEN", ""))
@@ -128,6 +165,28 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             app.state.store.close()
 
     app = FastAPI(title="SortieLog", lifespan=lifespan)
+    if not log.handlers and not logging.getLogger().handlers:   # uvicorn only sets up its own loggers
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s sortielog: %(message)s"))
+        log.addHandler(handler)
+        log.setLevel(logging.INFO)
+
+    # Where the time goes: slow requests and the stages of each fit are logged (docker compose
+    # logs sortielog) and kept for /api/timings.
+    slow_requests = collections.deque(maxlen=50)
+    fit_history = collections.deque(maxlen=10)
+
+    @app.middleware("http")
+    async def time_requests(request: Request, call_next):
+        started = time.perf_counter()
+        response = await call_next(request)
+        seconds = time.perf_counter() - started
+        if seconds >= SLOW_SECONDS:
+            path = request.url.path + ("?" + request.url.query if request.url.query else "")
+            fitting = bool(progress.get("key"))
+            slow_requests.append({"t": time.time(), "path": path, "seconds": round(seconds, 2), "fit_running": fitting})
+            log.info("slow request: %.2fs %s %s%s", seconds, request.method, path, " (a fit was running)" if fitting else "")
+        return response
 
     async def read_body(request):
         body = await request.body()
@@ -193,30 +252,76 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def signature(store):
         return store.count(), store.revision()
 
+    def fit_elsewhere(args, report, on_rows):
+        """Runs the fit in a child process and relays its progress; this thread only waits."""
+        context = multiprocessing.get_context("spawn")
+        receiver, sender = context.Pipe(duplex=False)
+        process = context.Process(target=_fit_job, args=(db_path, args, tp_bonus, level_diff, sender), daemon=True)
+        process.start()
+        sender.close()
+        try:
+            while True:
+                if not receiver.poll(1.0):
+                    if not process.is_alive() and not receiver.poll(0):
+                        raise RuntimeError("the fit process stopped without a result")
+                    continue
+                try:
+                    message = receiver.recv()
+                except EOFError:
+                    raise RuntimeError("the fit process stopped without a result")
+                if message[0] == "progress":
+                    report(message[1], message[2])
+                elif message[0] == "rows":
+                    on_rows(message[1])
+                elif message[0] == "done":
+                    return message[1]
+                else:
+                    raise RuntimeError(message[1])
+        finally:
+            receiver.close()
+            process.join(timeout=5)
+
     def worker(store_getter):
         while True:
             key, args = work.get()
             store = store_getter()
-            target, session, uploader, minutes = args
             started = time.time()
             with cache_lock:
                 progress.clear()
                 progress.update(key=key, text="loading rows", fraction=0.0, started=started)
 
+            stages, current = [], ["loading rows", started]
+
             def report(text, fraction):
+                stage = text.split(": ")[0]   # "DEF fit 1/2: Bat (Kalali, 9900 hits)", without the step
+                if stage != current[0]:
+                    stages.append((current[0], time.time() - current[1]))
+                    current[:] = [stage, time.time()]
                 with cache_lock:   # never let the bar move backwards (refits restart a stage)
                     progress.update(text=text, fraction=max(progress.get("fraction", 0.0), min(fraction, 1.0)))
 
-            try:
-                since = time.time() - minutes * 60 if minutes else None
-                rows = store.query(ANALYSIS_KINDS, target, session, since, uploader=uploader)
+            def on_rows(count):
                 with cache_lock:
-                    progress.update(rows=len(rows))
-                result = analyze(rows, tp_bonus, level_diff, report, cache=store)
-                result.update(rows=len(rows), computed_at=time.time(), fit_seconds=time.time() - started)
+                    progress.update(rows=count)
+
+            try:
+                if fit_process:
+                    result = fit_elsewhere(args, report, on_rows)
+                else:
+                    result = _fit(store, args, tp_bonus, level_diff, report, on_rows)
             except Exception as err:   # keep serving; don't retry in a loop
                 log.exception("analysis failed")
                 result = {"status": "error", "error": str(err), "computed_at": time.time()}
+            stages.append((current[0], time.time() - current[1]))
+            total = time.time() - started
+            fitted = [f"{f.get('target')} ({f.get('player')})" for kind in ("def_fits", "eva_fits")
+                      for f in result.get(kind, []) if not (f.get("cache") or {}).get("cached")]
+            fit_history.append({"t": time.time(), "key": key, "seconds": round(total, 1), "rows": result.get("rows"),
+                                "refitted": fitted, "error": result.get("error"),
+                                "stages": [{"stage": name, "seconds": round(spent, 1)} for name, spent in stages]})
+            log.info("fit %s: %.1fs over %s rows; refitted: %s; stages: %s", "all data" if key == FULL else key, total,
+                     result.get("rows"), ", ".join(fitted) or "nothing (all reused)",
+                     "; ".join(f"{name} {spent:.1f}s" for name, spent in stages if spent >= 1) or "all under 1s")
             sig = signature(store)
             with cache_lock:
                 cache[key] = (sig, time.time(), result)
@@ -351,6 +456,12 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             return {"text": progress.get("text"), "fraction": progress.get("fraction", 0.0),
                     "elapsed": time.time() - progress["started"], "pending": len(queued)}
 
+    @app.get("/api/timings")
+    def timings():
+        """Recent slow requests and what the last fits spent their time on."""
+        return {"slow_after_seconds": SLOW_SECONDS, "slow_requests": list(slow_requests)[::-1],
+                "fits": list(fit_history)[::-1], "fit_running": dict(progress) or None}
+
     @app.get("/api/config")
     def config():
         """What the setup page needs: where the addon lives and whether uploads need a key."""
@@ -364,13 +475,24 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         name = auth.from_request(request)
         return dict(request.app.state.store.uploader_summary(name), uploader=name, now=time.time())
 
+    runs_cache = {}
+
+    def all_runs(store):
+        """Every run, reused while nothing new has arrived (and for 20 s while rows keep coming)."""
+        sig = (store.count(), store.revision())
+        cached = runs_cache.get("all")
+        if cached is None or (cached[0] != sig and time.time() - cached[2] >= REPORT_TTL):
+            cached = runs_cache["all"] = (sig, store.runs(), time.time())
+        return cached[1]
+
     @app.get("/api/players")
     def players(request: Request):
-        return request.app.state.store.players()
+        store = request.app.state.store
+        return store.players(all_runs(store))
 
     @app.get("/api/runs")
     def runs(request: Request, uploader: str | None = None):
-        return request.app.state.store.runs(uploader)
+        return [r for r in all_runs(request.app.state.store) if not uploader or r["uploader"] == uploader]
 
     reports = {}
 

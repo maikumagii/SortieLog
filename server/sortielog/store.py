@@ -99,18 +99,18 @@ class Store:
     # A run is one stretch of a session in one zone: changing zone starts a new run, so a Sortie,
     # the walk back and an Odyssey in the same play session are three runs. Worked out from the
     # stored rows, so it needs nothing from the addon. `part` counts the stretches from 1.
-    _PARTS = ("WITH marked AS (SELECT *, CASE WHEN zone IS NOT NULL AND LAG(zone) OVER w IS NOT NULL "
+    _PARTS = ("WITH marked AS (SELECT {columns}, CASE WHEN zone IS NOT NULL AND LAG(zone) OVER w IS NOT NULL "
               "AND zone <> LAG(zone) OVER w THEN 1 ELSE 0 END AS changed FROM events {where} "
               "WINDOW w AS (PARTITION BY uploader, session ORDER BY t, id)), "
               "parts AS (SELECT *, 1 + SUM(changed) OVER (PARTITION BY uploader, session ORDER BY t, id) AS part FROM marked) ")
 
-    def players(self):
+    def players(self, runs=None):
         """Each character seen uploading its own hits, most recent first."""
         sql = ("SELECT uploader, actor AS player, MAX(t) AS last, COUNT(*) AS events "
                "FROM events WHERE is_me = 1 AND actor IS NOT NULL GROUP BY uploader, actor ORDER BY MAX(t) DESC")
         with self._lock:
             found = [dict(r) for r in self._conn.execute(sql).fetchall()]
-        runs = self.runs()
+        runs = self.runs() if runs is None else runs
         for player in found:
             player["runs"] = sum(1 for r in runs if r["uploader"] == player["uploader"] and r["player"] == player["player"])
         return found
@@ -118,7 +118,8 @@ class Store:
     def runs(self, uploader=None):
         """Runs (a session, split at zone changes): who, where, when, and what they fought.
         `session` in the result is the run's id, "<session>~<part>"."""
-        sql = (self._PARTS.format(where="WHERE uploader = ?" if uploader else "") +
+        sql = (self._PARTS.format(where="WHERE uploader = ?" if uploader else "",
+                                  columns="id, t, session, uploader, zone, is_me, kind, actor, job, target") +
                "SELECT session || '~' || part AS session, uploader, MAX(CASE WHEN is_me = 1 THEN actor END) AS player, "
                "MIN(t) AS start, MAX(t) AS last, SUM(CASE WHEN is_me = 1 AND kind = 'ws' THEN 1 ELSE 0 END) AS weapon_skills, "
                "SUM(CASE WHEN is_me = 1 AND kind IN ('melee', 'melee_miss') THEN 1 ELSE 0 END) AS swings, "
@@ -138,7 +139,7 @@ class Store:
         session, _, part = run.partition("~")
         if not part.isdigit():
             return self.query(kinds, session=session, uploader=uploader)
-        sql = (self._PARTS.format(where="WHERE uploader = ? AND session = ?") +
+        sql = (self._PARTS.format(where="WHERE uploader = ? AND session = ?", columns="*") +
                "SELECT * FROM parts WHERE part = ? AND kind IN (%s) ORDER BY id" % ", ".join("?" for _ in kinds))
         with self._lock:
             rows = [dict(r) for r in self._conn.execute(sql, [uploader, session, int(part)] + list(kinds)).fetchall()]
@@ -202,6 +203,8 @@ class Store:
                     [dmg, name] + params)
                 changed[hand] = cursor.rowcount
             if not dry_run and any(changed.values()):
+                # The rows under the stored fits changed, so they are fitted again.
+                self._conn.execute("DELETE FROM fit_cache WHERE locked = 0")
                 self._conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
                 self._conn.commit()
         return changed

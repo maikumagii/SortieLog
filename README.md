@@ -230,6 +230,8 @@ docker compose logs -f
 | `SORTIELOG_KEYS` | `name:key` pairs, one per player. Generate a key with `openssl rand -hex 24` (keep keys to letters and digits) |
 | `SORTIELOG_TP_BONUS` | Optional TP bonus per WS for fTP normalization, e.g. `Black Halo=250` |
 | `SORTIELOG_LEVEL_DIFF` | Level correction for DEF/EVA: monster level minus yours (0 = off) |
+| `SORTIELOG_FIT_PROCESS` | `1` (set in the Docker image) runs fits in their own process so pages stay quick while estimates update |
+| `SORTIELOG_SLOW_MS` | Requests slower than this many milliseconds are logged (default 500) |
 
 ### Maintenance commands
 
@@ -338,6 +340,7 @@ Each player's rows are tagged with their key's name, and the analysis never mixe
 | GET | `/api/sessions`, `/api/targets`, `/api/uploaders` | Filters |
 | GET | `/api/profiles`, `/api/profiles.txt` | Target profiles (the `.txt` form is what the addon reads) |
 | GET | `/api/live?minutes=15` | Each player's latest state with advice and a suggested WeaponskillMode |
+| GET | `/api/timings` | Recent slow requests and what the last fits spent their time on |
 | GET | `/api/players` | Characters seen uploading their own hits |
 | GET | `/api/runs?uploader=` | A player's runs. A run is one stretch of a session in one zone (changing zone starts a new run); its id is `<session>~<part>` |
 | GET | `/api/report?uploader=&session=` | A run benchmarked against the monster profiles, with suggestions, the buffs and debuffs that were up, and group weapon skill damage |
@@ -471,6 +474,15 @@ to fill up.
   them immediately and refits nothing unless the data changed. On Locus Dire Bat a refit went
   from 7.6 s to 0.2 s. `admin locked` lists locked targets, `admin unlock --target "<name>"`
   refits one now, and `admin clear-cache` refits everything.
+  Two more rules keep fits rare: once a monster is locked from one player's hits, other
+  players' fits for it (other weapons, or hits without weapon DMG) are kept as they are and not
+  redone as their data grows; and a fit that isn't locked yet is redone only after 50 new
+  samples or 25% more, whichever is larger.
+- **Where the time goes:** fits run in their own process (`SORTIELOG_FIT_PROCESS=1`, set in the
+  Docker image), so a fit no longer slows the pages down. Every request slower than half a
+  second and every fit (how long, which monsters were refitted, time per stage) is written to
+  the log: `docker compose logs sortielog | grep -E "slow request|fit "`. The same is at
+  `/api/timings`.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
 

@@ -582,6 +582,7 @@ LOCK_MIN_HITS = 300        # DEF: a fit anchored on weapon DMG, 90%+ confident w
 LOCK_MIN_SWINGS = 400      # EVA: an estimate within +/-2%, or a hit-capped bound from 600+ swings
 LOCK_CONFIDENCE = 90.0
 REFRESH_MIN, REFRESH_SHARE = 200, 0.25   # a locked fit is rechecked after this much new data
+UNLOCKED_MIN = 50          # a fit that isn't locked yet is redone after 50 new samples or 25% more
 
 
 def _hash_samples(key, samples):
@@ -592,25 +593,47 @@ def _hash_samples(key, samples):
     return digest.hexdigest()
 
 
-def _cached_fit(cache, key, samples, compute, lockable):
-    """Reuses a stored fit when its data is unchanged, or while it's locked and less than
-    REFRESH_MIN / REFRESH_SHARE new samples have arrived; otherwise fits and stores the result."""
+def _pinned_targets(cache, kind):
+    """Targets that already have a locked fit of this kind ('DEF' or 'EVA') from anyone."""
+    if cache is None or not hasattr(cache, "locked_fits"):
+        return set()
+    out = set()
+    for key, *_ in cache.locked_fits():
+        parts = key.split("|")
+        if parts[0] == kind and len(parts) > 2:
+            out.add(parts[2])
+    return out
+
+
+def _cached_fit(cache, key, samples, compute, lockable, pinned=False):
+    """Reuses a stored fit instead of fitting again (a fit of a few thousand hits takes minutes
+    on a small server). A stored fit is reused when:
+      - its data is unchanged, or
+      - it's locked and fewer than REFRESH_MIN / REFRESH_SHARE new samples have arrived, or
+      - the monster is already pinned down by someone else's locked fit (`pinned`): this one adds
+        nothing, so it's kept as it is until `admin unlock`, or
+      - it isn't locked but fewer than UNLOCKED_MIN / REFRESH_SHARE new samples have arrived.
+    Otherwise it fits and stores the result."""
     n = len(samples)
     if cache is None:
         return compute(), {"cached": False, "locked": False}
     data_hash = _hash_samples(key, samples)
     entry = cache.fit_get(key)
-    if entry and (entry["hash"] == data_hash or (
-            entry["locked"] and n - entry["locked_n"] < max(REFRESH_MIN, REFRESH_SHARE * entry["locked_n"]))):
-        info = {"cached": True, "locked": entry["locked"], "locked_n": entry["locked_n"],
-                "new_since_lock": n - entry["locked_n"] if entry["locked"] else 0,
-                "refresh_after": max(REFRESH_MIN, int(REFRESH_SHARE * entry["locked_n"])) if entry["locked"] else None}
-        return json.loads(json.dumps(entry["fit"])), info
+    if entry:
+        grown = n - (entry["locked_n"] if entry["locked"] else entry["n"])
+        base = entry["locked_n"] if entry["locked"] else entry["n"]
+        limit = max(REFRESH_MIN if entry["locked"] else UNLOCKED_MIN, REFRESH_SHARE * base)
+        if entry["hash"] == data_hash or (pinned and not entry["locked"]) or 0 <= grown < limit:
+            info = {"cached": True, "locked": entry["locked"], "locked_n": entry["locked_n"],
+                    "frozen": bool(pinned and not entry["locked"]), "fitted_n": entry["n"],
+                    "new_since_lock": n - entry["locked_n"] if entry["locked"] else 0,
+                    "refresh_after": int(limit) if not (pinned and not entry["locked"]) else None}
+            return json.loads(json.dumps(entry["fit"])), info
     fit = compute()
     locked = bool(lockable(fit, n))
     cache.fit_put(key, data_hash, n, locked, n if locked else None, fit)
     return fit, {"cached": False, "locked": locked, "locked_n": n if locked else None, "new_since_lock": 0,
-                 "refresh_after": max(REFRESH_MIN, int(REFRESH_SHARE * n)) if locked else None}
+                 "refresh_after": max(REFRESH_MIN if locked else UNLOCKED_MIN, int(REFRESH_SHARE * n))}
 
 
 def _with_findings(fit, casts, grid, to_size):
@@ -654,6 +677,7 @@ def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None):
                             "hpp": row.get("target_hpp")})
     out = []
     keys = sorted(groups)
+    pinned = _pinned_targets(cache, "DEF")
     for number, (player, target, weapon, has_dmg) in enumerate(keys, 1):
         samples = groups[(player, target, weapon, has_dmg)]
         report = None
@@ -666,7 +690,7 @@ def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None):
             cache, key, samples,
             lambda: _with_findings(fit_defense_one(samples, level_diff, weapon, report) or {}, casts, DEF_GRID,
                                    lambda g: (math.exp(g) - 1) * 100),
-            lambda f, n: _def_lockable(f, n, has_dmg))
+            lambda f, n: _def_lockable(f, n, has_dmg), pinned=target in pinned)
         fit.update(player=player, target=target, weapon=weapon, dmg_known=has_dmg, cache=cache_info)
         weapon_class = WEAPON_CLASS.get(weapon, "1h")
         cap = RATIO_CAP.get(weapon_class, 3.625)
@@ -870,6 +894,7 @@ def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None):
                             "tags": relevant_tags(row, EVA_PATTERNS), "t": row.get("t") or 0,
                             "mob": row.get("target_id"), "hpp": row.get("target_hpp")})
     out = []
+    pinned = _pinned_targets(cache, "EVA")
     for number, ((player, target), samples) in enumerate(sorted(groups.items()), 1):
         if progress:
             progress(f"EVA fit {number}/{len(groups)}: {target} ({player}, {len(samples)} swings)",
@@ -878,7 +903,7 @@ def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None):
         fit, cache_info = _cached_fit(
             cache, key, samples,
             lambda: _with_findings(fit_evasion_one(samples, level_diff), casts, EVA_GRID, lambda g: g),
-            _eva_lockable)
+            _eva_lockable, pinned=target in pinned)
         fit.update(player=player, target=target, cache=cache_info,
                    hands={"main": sum(1 for s in samples if s["hand"] == 0),
                           "off": sum(1 for s in samples if s["hand"] == 1)})

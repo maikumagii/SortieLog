@@ -15,4 +15,7 @@ USER sortielog
 VOLUME ["/data"]
 EXPOSE 8080 5140/udp
 
+# Fits run in their own process so pages stay quick while monster estimates update.
+ENV SORTIELOG_FIT_PROCESS=1
+
 CMD ["uvicorn", "sortielog.app:app", "--host", "0.0.0.0", "--port", "8080"]

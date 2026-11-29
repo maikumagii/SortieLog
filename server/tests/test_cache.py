@@ -76,3 +76,58 @@ def test_unfitted_filter_shows_all_data_result_meanwhile(tmp_path):
         full = wait_for_analysis(client)
         first = client.get("/api/analysis", params={"session": "s"}).json()
         assert first.get("fallback") == "all data" and first["rows"] == full["rows"]
+
+
+def test_fits_can_run_in_their_own_process(tmp_path):
+    import sortielog.app as app_module
+    from tests.test_sortielog import wait_for_analysis
+    rows = [{"kind": "melee", "is_me": 1, "actor": "Kalali", "target": "Bat", "damage": 100, "session": "s",
+             "seq": i, "t": time.time()} for i in range(5)]
+    app = app_module.create_app(db_path=str(tmp_path / "p.db"), udp_port=0, keys={}, tp_bonus={}, fit_process=True)
+    with TestClient(app) as client:
+        client.post("/ingest", json=rows)
+        full = wait_for_analysis(client)
+        assert full["rows"] == 5 and full.get("status") != "error"
+
+
+def test_a_pinned_monster_is_not_refitted_for_other_players(tmp_path):
+    store = Store(str(tmp_path / "pin.db"))
+    pinned = hits(320, 1320, [1650, 1760], seed=5)
+    for i, r in enumerate(pinned):
+        r.update(main_dmg=130, target_id=1, t=i)
+    # Someone else on the same monster with no weapon DMG logged: that fit can never lock.
+    other = [dict(r, actor="Friend", main_dmg=None, t=5000 + i) for i, r in enumerate(hits(120, 1320, [1650, 1760], seed=9))]
+    fits = {f["player"]: f for f in fit_defense(pinned + other, cache=store)}
+    mine = next(p for p in fits if p != "Friend")
+    assert fits[mine]["cache"]["locked"] is True and fits["Friend"]["cache"]["cached"] is False
+    # The friend doubles their hits. Without the pin that's a refit; with it the stored fit stays.
+    more = other + [dict(r, t=r["t"] + 9000) for r in other]
+    again = {f["player"]: f for f in fit_defense(pinned + more, cache=store)}
+    assert again["Friend"]["cache"]["cached"] is True and again["Friend"]["cache"]["frozen"] is True
+    store.close()
+
+
+def test_an_unlocked_fit_waits_for_enough_new_data(tmp_path):
+    store = Store(str(tmp_path / "u.db"))
+    rows = [dict(r, main_dmg=None, t=i) for i, r in enumerate(hits(200, 1320, [1650, 1760], seed=3))]
+    (first,) = fit_defense(rows, cache=store)
+    assert first["cache"]["locked"] is False
+    (few,) = fit_defense(rows + [dict(r, t=r["t"] + 5000) for r in rows[:20]], cache=store)      # +20: reuse
+    assert few["cache"]["cached"] is True and few["cache"]["frozen"] is False
+    (many,) = fit_defense(rows + [dict(r, t=r["t"] + 5000) for r in rows[:80]], cache=store)     # +80 (over 25%): refit
+    assert many["cache"]["cached"] is False
+    store.close()
+
+
+def test_timings_endpoint_lists_slow_requests_and_fits(tmp_path, monkeypatch):
+    import sortielog.app as app_module
+    from tests.test_sortielog import wait_for_analysis
+    monkeypatch.setattr(app_module, "SLOW_SECONDS", 0.0)
+    rows = [{"kind": "melee", "is_me": 1, "actor": "Kalali", "target": "Bat", "damage": 100, "session": "s",
+             "seq": i, "t": time.time()} for i in range(5)]
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "t.db"), udp_port=0, keys={}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows)
+        wait_for_analysis(client)
+        found = client.get("/api/timings").json()
+        assert any(r["path"].startswith("/api/analysis") for r in found["slow_requests"])
+        assert found["fits"][0]["rows"] == 5 and found["fits"][0]["stages"]
