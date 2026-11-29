@@ -61,6 +61,13 @@ def test_unknown_monster_says_it_is_still_learning():
     assert "Still learning" in report["targets"][0]["suggestions"][0]["title"] and report["headline"] == []
 
 
+def test_torpor_on_a_monster_with_no_profile_still_reports():
+    report = build_report([swing(i, mob_status="Geo-Torpor+Bolster") for i in range(10)], {})
+    (torpor,) = report["targets"][0]["conditions"]["debuffs"]
+    assert torpor["group"] == "torpor" and torpor["eva_possible"] == [-200.0, -100.0]
+    assert "eva_range" not in torpor and "def_range" not in torpor
+
+
 def test_players_runs_report_and_key_check_endpoints(tmp_path):
     import sortielog.app as app_module
     rows = [swing(i, t=time.time() + i) for i in range(8)]

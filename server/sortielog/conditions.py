@@ -164,10 +164,11 @@ def conditions(rows, profile=None):
             entry["eva"] = _matches(name, profile.get("eva_effects") or {})
         if group == "torpor":
             entry["eva_possible"] = list(torpor_range(name))
-            seen = (profile.get("def_variable") or {}).get(name)
-            if seen:   # no fixed strength: show the range that's been measured
+            # No fixed strength: show the range that's been measured (none yet without a profile).
+            seen = ((profile or {}).get("def_variable") or {}).get(name)
+            if seen:
                 entry["def_range"] = [seen["strongest"], seen["weakest"]]
-            seen = (profile.get("eva_variable") or {}).get(name)
+            seen = ((profile or {}).get("eva_variable") or {}).get(name)
             if seen:
                 entry["eva_range"] = [seen["strongest"], seen["weakest"]]
         out_tags.append(entry)
