@@ -31,7 +31,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.6.4'
+_addon.version = '0.6.5'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -129,6 +129,8 @@ local MSG_RANGED = { [352] = 'hit', [353] = 'crit', [354] = 'miss', [576] = 'hit
 local MSG_WS_HIT, MSG_WS_MISS, MSG_WS_AOE = 185, 188, 264
 local MSG_DEFEAT = { [6] = true, [20] = true, [97] = true, [113] = true, [406] = true, [605] = true, [646] = true }
 local CAT_MELEE, CAT_RANGED, CAT_WS, CAT_SPELL, CAT_JA, CAT_STEP = 1, 2, 3, 4, 6, 14
+local CAT_ITEM = 5        -- an item was used
+local BUFF_FOOD = 251
 -- Action messages that carry damage dealt to the target (Windower resources, action_messages).
 local function id_set(list) local out = {}; for _, id in ipairs(list) do out[id] = true end; return out end
 local MSG_DAMAGE = id_set({ 1, 2, 67, 77, 110, 157, 185, 187, 197, 227, 252, 264, 265, 274, 281, 317, 352, 353,
@@ -160,6 +162,9 @@ local state = {
     advice = nil,
     suggested = nil, suggested_since = 0, applied_mode = nil,
     last_heartbeat = 0,
+    item_used = nil,     -- { id, t }: the last item you used, until it's known whether it was food
+    food = nil,          -- name of the food you're under, when the addon saw you eat it
+    food_zone = nil,     -- zone the food row was last logged in (it's logged again in each zone)
     ws_history = {},     -- [mob_id] = { ws names, most recent last }
     flags = {},          -- [flag] = true
     attack = nil,        -- main-hand Attack from the 0x061 status packet
@@ -918,6 +923,10 @@ local function handle_action(act)
     local actor_id = act.actor_id
     local is_me = actor_id == state.me_id
     local category = act.category
+    if category == CAT_ITEM then
+        if is_me then state.item_used = { id = act.param, t = socket.gettime() } end
+        return
+    end
 
     -- A party member's pet: everything it does is totalled under its owner.
     local owner_id = state.pets[actor_id]
@@ -1506,6 +1515,47 @@ local function heartbeat(now)
     emit(row)
 end
 
+-- Food. The game only shows a "Food" status, not which food. So the item you use is noted, and
+-- if the Food status follows it within a few seconds that item was the food. One 'food' row is
+-- logged with its name and the game's own description of it (which lists what it gives), and
+-- again in each new zone so every run knows what you'd eaten. The server keeps the stats per
+-- food, so the description is only read there once.
+local function has_food()
+    local player = windower.ffxi.get_player()
+    for _, id in ipairs(player and player.buffs or {}) do
+        if id == BUFF_FOOD then return true end
+    end
+    return false
+end
+
+local function food_row()
+    local player = windower.ffxi.get_player()
+    if not player or not state.food then return end
+    local row = base_row('food', state.me_id, player.name, nil)
+    local text = state.food.text and state.food.text:gsub('[\r\n]+', ' / '):gsub('|', ' ') or ''
+    row.detail = state.food.name .. '|' .. text
+    emit(row)
+    state.food_zone = row.zone
+end
+
+local function food_tick(now)
+    local eaten = has_food()
+    if not eaten then
+        if state.food then state.food, state.food_zone = nil, nil end
+        if state.item_used and now - state.item_used.t > 10 then state.item_used = nil end
+        return
+    end
+    if not state.food and state.item_used and now - state.item_used.t <= 10 then
+        local item = res.items[state.item_used.id]
+        local ok, text = pcall(function() return res.item_descriptions[state.item_used.id].en end)
+        state.food = { name = item and item.en or tostring(state.item_used.id), text = ok and text or nil }
+        state.item_used = nil
+        food_row()
+    elseif state.food and state.food_zone ~= zone_name() then
+        food_row()
+    end
+end
+
 local hud_tick = 0
 local function advice_tick()
     local now = socket.gettime()
@@ -1514,6 +1564,7 @@ local function advice_tick()
     hud_update()
     automode_step(now)
     heartbeat(now)
+    food_tick(now)
 end
 
 -------------------------------------------------------------------------------

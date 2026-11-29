@@ -523,6 +523,13 @@ to fill up.
 - **Distract III works the same way for Evasion.** Its strength depends on the red mage, so
   swings under it never set a monster's base Evasion; each application is measured against the
   base and the monster shows the range. Swings at the hit cap can only say "at least this much".
+- **Food.** The game only shows a "Food" status, so the addon (0.6.5+) notes the item you use
+  and, when the Food status follows, logs one `food` row with the item's name and the game's
+  own description of it. The server reads the stats from that description the first time it
+  sees a food and keeps them (`/api/foods`), so nothing is looked up again. A run page shows
+  what you'd eaten and what it came to with your numbers, for example "Grape Daifuku: about
+  +50 Attack, +80 Accuracy for you". Food eaten before the addon was loaded shows as
+  "not identified".
 - **Data checks.** Fits that fail one aren't used, the monster's card says whose and why, and
   that player's run page tells them what to fix.
   - *Hit rate follows Accuracy.* Accuracy comes from `/checkparam` or is typed in, so it can be

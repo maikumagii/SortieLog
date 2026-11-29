@@ -44,6 +44,7 @@ ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions
 MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
 RESULT_VERSION = 3   # bump when a saved analysis from the previous code can't be served as it is
+REPORT_VERSION = 2   # bump when build_report's output changes, so saved reports are rebuilt once
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
 ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/SortieLog/main/SortieLog.lua"
@@ -483,6 +484,11 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         return {"slow_after_seconds": SLOW_SECONDS, "slow_requests": list(slow_requests)[::-1],
                 "fits": list(fit_history)[::-1], "fit_running": dict(progress) or None}
 
+    @app.get("/api/foods")
+    def foods(request: Request):
+        """Every food seen, with the stats read from its description."""
+        return request.app.state.store.foods()
+
     @app.get("/api/config")
     def config():
         """What the setup page needs: where the addon lives and whether uploads need a key."""
@@ -549,7 +555,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             base = label.split(" @ ")[0].split(" [")[0]
             used.append([label, known.get(label), known.get(base), base in multi])
         text = json.dumps(used, sort_keys=True, default=list)
-        return f"{rows}:{revision}:{hashlib.sha1(text.encode()).hexdigest()[:16]}"
+        return f"{REPORT_VERSION}:{rows}:{revision}:{hashlib.sha1(text.encode()).hexdigest()[:16]}"
 
     @app.get("/api/report")
     def report(request: Request, uploader: str, session: str):
@@ -572,7 +578,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         sig = report_sig(rows, store.revision(), known, cached[1] if cached else None)
         if cached is None or (cached[0] != sig and time.time() - cached[2] >= REPORT_TTL):
             started = time.perf_counter()
-            built = build_report(store.run_rows(REPORT_KINDS, uploader, session), known, level_diff)
+            built = build_report(store.run_rows(REPORT_KINDS, uploader, session), known, level_diff, foods=store.foods())
             built.update(uploader=uploader, session=session)
             sig = report_sig(rows, store.revision(), known, built)
             if len(reports) > 200:

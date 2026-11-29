@@ -377,6 +377,19 @@ function monsterCard(t) {
     ${details ? `<details><summary>Show the numbers</summary>${details}</details>` : ""}</div>`;
 }
 
+// What you'd eaten, what that food gives, and what it came to with your own numbers.
+function foodLine(foods) {
+  if (!foods || !foods.length) return "";
+  return `<div class="chips" style="margin-top:.6rem">${foods.map((f) => {
+    const share = f.share < 0.99 ? ` · ${Math.max(Math.round(f.share * 100), 1)}% of your hits` : "";
+    if (!f.name) return `<span class="status k-other" title="The Food status was up, but the addon didn't see you eat it (eaten before it was loaded, or an addon older than 0.6.5)."><span>Food: not identified${share}</span></span>`;
+    const gives = [f.attack_text ? `Attack ${f.attack_text}` : "", f.accuracy_text ? `Accuracy ${f.accuracy_text}` : ""].filter(Boolean).join(", ");
+    const worth = [f.attack != null ? `+${num(f.attack)} Attack` : "", f.accuracy != null ? `+${num(f.accuracy)} Accuracy` : ""].filter(Boolean).join(", ");
+    return `<span class="status k-attack" title="${esc(gives || "No Attack or Accuracy on this food")}"><span>${esc(f.name)}</span>
+      <span class="fx">${esc(worth ? `about ${worth} for you` : "no Attack or Accuracy")}</span>${share ? `<span class="up">${esc(share.slice(3))}</span>` : ""}</span>`;
+  }).join("")}</div>`;
+}
+
 async function runPage(token, uploader, session) {
   view.innerHTML = `<div class="empty">Loading the run…</div>`;
   let report;
@@ -397,6 +410,7 @@ async function runPage(token, uploader, session) {
   view.innerHTML = `<p><a class="link" href="#/">‹ Runs</a></p>
     <h1>${esc((report.zones || []).join(", ") || "Run")}</h1>
     <p class="muted">${esc(report.player || "")} · ${esc(report.job || "?")} · ${esc(w.full)}, ${esc(w.time)} · ${esc(duration(report.end - report.start))}</p>
+    ${foodLine(report.food)}
     <div class="list rise" style="margin-top:1rem">${top}${report.targets.map(monsterCard).join("")}${groupCard(report.group)}</div>
     <p class="muted small" style="margin-top:1.5rem">Every number here is your logged Attack and Accuracy checked against the monster's DEF and Evasion with the debuffs that were up at that moment.</p>`;
   const grow = () => requestAnimationFrame(() => view.querySelectorAll(".bar .fill, .dmg .fill").forEach((f) => (f.style.width = `${f.dataset.w}%`)));

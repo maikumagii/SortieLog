@@ -3,6 +3,7 @@ import sqlite3
 import threading
 import time
 
+from .foods import parse_food, split_food
 from .schema import COLUMNS, FLOAT_FIELDS, INT_FIELDS
 
 
@@ -47,8 +48,11 @@ class Store:
             # session's runs and each run's report. Kept here so they survive a restart.
             self._conn.execute("CREATE TABLE IF NOT EXISTS saved (kind TEXT, key TEXT, sig TEXT, saved REAL, "
                                "value TEXT, PRIMARY KEY (kind, key))")
+            # Foods seen, with their stats parsed once from the item description the addon sends.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS foods (name TEXT PRIMARY KEY, text TEXT, stats TEXT, seen REAL)")
             self._conn.commit()
         self.rejected = 0
+        self._foods = None
 
     def insert(self, rows, uploader):
         rows = [r for r in rows if r.get("kind")]
@@ -62,7 +66,30 @@ class Store:
             before = self._conn.total_changes
             self._conn.executemany(f"INSERT OR IGNORE INTO events ({names}) VALUES ({placeholders})", values)
             self._conn.commit()
-            return self._conn.total_changes - before
+            added = self._conn.total_changes - before
+        for row in rows:
+            if row.get("kind") == "food" and row.get("detail"):
+                self.food_seen(*split_food(row["detail"]))
+        return added
+
+    def food_seen(self, name, text):
+        """Keeps a food's stats the first time it's seen (or once its description first arrives)."""
+        known = self.foods().get(name)
+        if known is not None and (known["text"] or not text):
+            return
+        with self._lock:
+            self._conn.execute("INSERT OR REPLACE INTO foods VALUES (?, ?, ?, ?)",
+                               [name, text, json.dumps(parse_food(text)), time.time()])
+            self._conn.commit()
+        self._foods = None
+
+    def foods(self):
+        """{name: {"text", "stats"}} for every food seen. Read from the database once, then kept."""
+        if self._foods is None:
+            with self._lock:
+                rows = self._conn.execute("SELECT name, text, stats FROM foods").fetchall()
+            self._foods = {name: {"text": text, "stats": json.loads(stats)} for name, text, stats in rows}
+        return self._foods
 
     def query(self, kinds=None, target=None, session=None, since=None, after_id=None, limit=None,
               newest_first=False, uploader=None):

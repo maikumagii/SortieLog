@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from statistics import median
 
 from .advice import CAP_MARGIN, DEFAULT_MODES, MAGIC_WS, _matches
+from .foods import foods_eaten
 from .conditions import conditions, group_damage
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS
 from .model import DEF_PATTERNS, PDIF_CAP, fill_accuracy, infer_cast_debuffs, relevant_tags
@@ -28,7 +29,7 @@ MIN_SAMPLES = 5        # a section needs this many logged hits to say anything
 MOSTLY = 0.8           # share of hits at (or below) the cap for a flat verdict
 Z99 = 2.576
 CHECK_SWINGS = 100     # observed hit rate is compared with the expected one from this many swings
-REPORT_KINDS = ["ws", "ws_miss", "party_melee", "party_damage", "melee", "melee_miss", "state", "party_action"]
+REPORT_KINDS = ["ws", "ws_miss", "party_melee", "party_damage", "melee", "melee_miss", "state", "party_action", "food"]
 
 
 def _quantile(values, q):
@@ -245,9 +246,11 @@ def _hand_suggestion(section):
             "text": text, "fix": f"Add {most}{_fmt(short)} Accuracy on that hand to stop missing."}
 
 
-def build_report(rows, profiles, level_diff=0, modes=None):
-    """rows: one uploader's rows for one session (REPORT_KINDS), oldest first."""
+def build_report(rows, profiles, level_diff=0, modes=None, foods=None):
+    """rows: one uploader's rows for one session (REPORT_KINDS), oldest first.
+    foods: {name: {"stats"}} from the store, for what the food eaten was worth."""
     modes = dict(DEFAULT_MODES, **(modes or {}))
+    eaten = foods_eaten(rows, foods or {})
     rows, _ = infer_cast_debuffs(list(rows))
     rows, _ = fill_accuracy(rows)
     multi = {name.split(" @ ")[0].split(" [")[0] for name in profiles if " @ " in name}
@@ -255,6 +258,7 @@ def build_report(rows, profiles, level_diff=0, modes=None):
     out = {"targets": [], "rows": len(mine), "group": group_damage(rows, lambda r: target_label(r, multi))}
     if not mine:
         return out
+    out["food"] = eaten
     out.update(player=Counter(r.get("actor") for r in mine).most_common(1)[0][0],
                job=Counter(r.get("job") for r in mine if r.get("job")).most_common(1)[0][0] if any(r.get("job") for r in mine) else None,
                start=min(r["t"] for r in mine if r.get("t")), end=max(r["t"] for r in mine if r.get("t")),

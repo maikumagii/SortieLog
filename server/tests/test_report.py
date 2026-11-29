@@ -245,3 +245,33 @@ def test_a_cast_seen_by_six_uploaders_counts_once():
     assert (rate["casts"], rate["landed"], rate["resisted"]) == (4, 3, 1)
     watched = [r for r in rows if r["uploader"] != "p0"]   # the caster doesn't upload: use the fullest account
     assert debuff_rates(watched)[0]["casts"] == 4
+
+
+DAIFUKU = "Grape Daifuku|A soft grape rice cake. / HP+20 STR+2 VIT+3 / Acc.+10% (Max. 80) / Atk.+10% (Max. 50) / Pet: HP+20 / Acc.+10% (Max. 105)"
+
+
+def test_food_stats_are_read_from_the_description_once():
+    from sortielog.foods import bonus, parse_food
+    stats = parse_food(DAIFUKU.split("|")[1])
+    assert stats["attack"] == {"pct": 10, "max": 50} and stats["accuracy"] == {"pct": 10, "max": 80}
+    assert stats["str"] == {"flat": 2} and stats["vit"] == {"flat": 3}       # and the pet's lines are left out
+    assert bonus(stats["attack"], 2283) == 50 and round(bonus(stats["attack"], 330)) == 30   # capped, then 10% of 300
+    assert parse_food("Bun. / STR+7 INT-2 / Attack+23% (Max. 150) / Ranged Attack+23% (Max. 150)")["attack"] == {"pct": 23, "max": 150}
+    assert parse_food("Sushi. / Accuracy+10% (Max. 100) / Ranged Accuracy+10% (Max. 100)").keys() == {"accuracy", "ranged_accuracy"}
+
+
+def test_a_run_says_which_food_was_eaten_and_what_it_was_worth(tmp_path):
+    import sortielog.app as app_module
+    now = time.time()
+    rows = [swing(i, t=now + i, buffs="Haste") for i in range(4)]
+    rows.append(dict(swing(4, t=now + 4, buffs="Food;Haste"), kind="food", detail=DAIFUKU, target=None, damage=None))
+    rows += [swing(i, t=now + i, buffs="Food;Haste") for i in range(5, 17)]
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "food.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        assert client.get("/api/foods").json()["Grape Daifuku"]["stats"]["accuracy"] == {"pct": 10, "max": 80}
+        (food,) = client.get("/api/report", params={"uploader": "kalali", "session": "s"}).json()["food"]
+        assert food["name"] == "Grape Daifuku" and food["hits"] == 12 and food["share"] == 0.75
+        assert food["attack"] == 50 and food["accuracy"] == 80 and food["attack_text"] == "+10% (max 50)"
+    # Food up with no food row (eaten before the addon loaded): shown, but not named.
+    (unknown,) = build_report([swing(i, buffs="Food") for i in range(6)], {})["food"]
+    assert unknown["name"] is None and unknown["attack"] is None
