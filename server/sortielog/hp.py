@@ -23,6 +23,7 @@ FULL_SCHEMA = 5          # from this addon schema on, every reported source of p
 MIN_DROP = 20            # HP% that must disappear in a fight; below this the 1% steps are too coarse
 RESET_RISE = 3           # HP% going back up by more than this is a new monster (or it reset)
 GAP_SECONDS = 600
+SAME_FIGHT_SECONDS = 300 # two uploaders' fights with the same monster starting this close are one fight
 # Messages that carry damage, for kinds whose `damage` column isn't always damage.
 DAMAGE_MESSAGES = {1, 2, 67, 77, 110, 157, 185, 187, 197, 227, 252, 264, 265, 274, 281, 317, 352, 353, 379, 413,
                    522, 576, 577, 648, 650, 736, 747, 748, 749, 802, 803}
@@ -109,13 +110,27 @@ def estimate_hp(rows, label=lambda row: row.get("target")):
     for row in rows:
         if row.get("target") and row.get("target_id") is not None and row.get("t") is not None:
             by_monster[(row.get("uploader"), row.get("session"), row["target_id"], label(row))].append(row)
-    found = defaultdict(list)
-    for (_, _, _, name), group in by_monster.items():
+    seen = defaultdict(list)
+    for (_, _, target_id, name), group in by_monster.items():
         group.sort(key=lambda r: r["t"])
         for fight in _fights(group):
             estimate = _estimate(fight)
             if estimate:
-                found[name].append(estimate)
+                seen[(target_id, name)].append(estimate)
+    # Several people in the party each log the same fight. It's one fight, so keep one account of
+    # it: a full one if there is one, then whoever logged the most damage (missing damage only
+    # ever reads low). Clocks differ between PCs, so "the same fight" is a start within minutes.
+    found = defaultdict(list)
+    for (_, name), estimates in seen.items():
+        estimates.sort(key=lambda e: e["start"])
+        fights = []
+        for estimate in estimates:
+            if fights and estimate["start"] - fights[-1][0]["start"] <= SAME_FIGHT_SECONDS:
+                fights[-1].append(estimate)
+            else:
+                fights.append([estimate])
+        for accounts in fights:
+            found[name].append(max(accounts, key=lambda e: (e["full"], e["damage"])))
     out = {}
     for name, estimates in found.items():
         full = [e["hp"] for e in estimates if e["full"]]

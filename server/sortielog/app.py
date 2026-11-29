@@ -12,6 +12,7 @@ and rows are stored as "anonymous".
 import asyncio
 import collections
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -42,7 +43,6 @@ STATIC = Path(__file__).parent / "static"
 ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions: Dia casts
 MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
-HP_TTL = 300      # seconds between HP estimates while rows keep arriving (it reads every damage row)
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
 ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/SortieLog/main/SortieLog.lua"
@@ -110,8 +110,17 @@ def _fit(store, args, tp_bonus, level_diff, report, on_rows):
     rows = store.query(ANALYSIS_KINDS, target, session, since, uploader=uploader)
     on_rows(len(rows))
     result = analyze(rows, tp_bonus, level_diff, report, cache=store)
+    if args == (None, None, None, None):
+        # HP needs every damage row, so it's worked out here with the fit and never by a page request.
+        report("HP estimates", 0.99)
+        result["hp"] = _hp(store, build_profiles(result))
     result.update(rows=len(rows), computed_at=time.time(), fit_seconds=time.time() - started)
     return result
+
+
+def _hp(store, known):
+    multi = {name.split(" @ ")[0].split(" [")[0] for name in known if " @ " in name}
+    return estimate_hp(store.query(HP_KINDS), lambda row: target_label(row, multi))
 
 
 def _fit_job(db_path, args, tp_bonus, level_diff, conn):
@@ -390,17 +399,21 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     hp_cache = {}
 
     def profiles_with_hp(store, result):
-        """Monster profiles plus the HP estimate, which needs no fit: it's damage over HP% lost."""
+        """Monster profiles plus the HP estimate (damage over HP% lost) the last fit worked out."""
         known = build_profiles(result) if result else {}
-        sig = (store.count(), store.revision())
-        cached = hp_cache.get("all")
-        if cached is None or (cached[0] != sig and time.time() - cached[2] >= HP_TTL):
-            multi = {name.split(" @ ")[0].split(" [")[0] for name in known if " @ " in name}
-            found = estimate_hp(store.query(HP_KINDS), lambda row: target_label(row, multi))
-            cached = hp_cache["all"] = (sig, found, time.time())
-        for name, found in cached[1].items():
+        found = result.get("hp") if result else None
+        if result and found is None:
+            # An analysis saved before fits carried HP: work it out once; the next fit takes over.
+            if "old" not in hp_cache:
+                saved = store.saved_get("hp", "old")
+                if not saved:
+                    saved = ("", _hp(store, known))
+                    store.saved_put("hp", "old", *saved)
+                hp_cache["old"] = saved[1]
+            found = hp_cache["old"]
+        for name, values in (found or {}).items():
             if name in known:
-                known[name].update(found)
+                known[name].update(values)
         return known
 
     @app.get("/api/profiles")
@@ -478,12 +491,28 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     runs_cache = {}
 
     def all_runs(store):
-        """Every run, reused while nothing new has arrived (and for 20 s while rows keep coming)."""
+        """Every run. A session's runs are saved with its row count and only worked out again when
+        that session gets new rows, so finished runs are read back, never rebuilt."""
         sig = (store.count(), store.revision())
         cached = runs_cache.get("all")
-        if cached is None or (cached[0] != sig and time.time() - cached[2] >= REPORT_TTL):
-            cached = runs_cache["all"] = (sig, store.runs(), time.time())
-        return cached[1]
+        if cached is not None and (cached[0] == sig or time.time() - cached[2] < REPORT_TTL):
+            return cached[1]
+        saved, found, rebuilt = store.saved_all("runs"), [], 0
+        for uploader, session, rows in store.session_sizes():
+            if uploader is None or session is None:
+                continue
+            key, wanted = f"{uploader}\n{session}", f"{rows}:{sig[1]}"
+            entry = saved.get(key)
+            if entry is None or entry[0] != wanted:
+                entry = (wanted, store.runs(uploader, session))
+                store.saved_put("runs", key, *entry)
+                rebuilt += 1
+            found.extend(entry[1])
+        found.sort(key=lambda r: -(r["last"] or 0))
+        if rebuilt:
+            log.info("runs: worked out %d session(s) again, %d run(s) in all", rebuilt, len(found))
+        runs_cache["all"] = (sig, found, time.time())
+        return found
 
     @app.get("/api/players")
     def players(request: Request):
@@ -496,6 +525,16 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
 
     reports = {}
 
+    def report_sig(rows, revision, known, built):
+        """What a report depends on: its run's rows and the profiles of the monsters it covers."""
+        multi = {name.split(" @ ")[0].split(" [")[0] for name in known if " @ " in name}
+        used = []
+        for label in sorted({t["target"] for t in (built or {}).get("targets", [])}):
+            base = label.split(" @ ")[0].split(" [")[0]
+            used.append([label, known.get(label), known.get(base), base in multi])
+        text = json.dumps(used, sort_keys=True, default=list)
+        return f"{rows}:{revision}:{hashlib.sha1(text.encode()).hexdigest()[:16]}"
+
     @app.get("/api/report")
     def report(request: Request, uploader: str, session: str):
         """One player's run against the monster profiles: where they sat against the pDIF and hit
@@ -503,20 +542,28 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         ensure_worker(request)
         store = request.app.state.store
         result = full_result(store)
-        # Keyed on this run's own rows, so someone else uploading (or your next run) doesn't make
-        # an old run recompute. A run still being uploaded is recomputed at most every 20 s.
-        sig = (store.session_count(uploader, session.partition("~")[0]), store.revision(), result.get("computed_at") if result else None)
-        cached = reports.get((uploader, session))
-        fresh = cached is not None and (cached[0] == sig or time.time() - cached[2] < REPORT_TTL)
-        if fresh and cached[0][2] is None and sig[2] is not None:
-            fresh = False   # built before the first monster estimates existed: redo it now they do
-        if not fresh:
-            known = profiles_with_hp(store, result)
+        # A report is saved with what it was built from: this run's row count and the profiles of
+        # the monsters in it. Someone else uploading, your next run or a refit that leaves these
+        # monsters alone all read the saved report back. A run still arriving is rebuilt at most
+        # every 20 s.
+        known = profiles_with_hp(store, result)
+        rows = store.session_count(uploader, session.partition("~")[0])
+        key = f"{uploader}\n{session}"
+        cached = reports.get(key)
+        if cached is None:
+            saved = store.saved_get("report", key)
+            cached = reports[key] = (saved[0], saved[1], 0) if saved else None
+        sig = report_sig(rows, store.revision(), known, cached[1] if cached else None)
+        if cached is None or (cached[0] != sig and time.time() - cached[2] >= REPORT_TTL):
+            started = time.perf_counter()
             built = build_report(store.run_rows(REPORT_KINDS, uploader, session), known, level_diff)
             built.update(uploader=uploader, session=session)
+            sig = report_sig(rows, store.revision(), known, built)
             if len(reports) > 200:
                 reports.clear()
-            cached = reports[(uploader, session)] = (sig, built, time.time())
+            cached = reports[key] = (sig, built, time.time())
+            store.saved_put("report", key, sig, built)
+            log.info("report %s %s: built from %d rows in %.2fs", uploader, session, rows, time.perf_counter() - started)
         return dict(cached[1], status="fitting" if result is None else "ok", fitting=fit_status())
 
     loadout_cache = {}

@@ -42,6 +42,10 @@ class Store:
                                "revision INTEGER, saved REAL, result TEXT)")
             self._conn.execute("CREATE TABLE IF NOT EXISTS fit_cache (key TEXT PRIMARY KEY, hash TEXT, n INTEGER, "
                                "locked INTEGER, locked_n INTEGER, saved REAL, fit TEXT)")
+            # Things worked out from stored rows that stay true until those rows change: each
+            # session's runs and each run's report. Kept here so they survive a restart.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS saved (kind TEXT, key TEXT, sig TEXT, saved REAL, "
+                               "value TEXT, PRIMARY KEY (kind, key))")
             self._conn.commit()
         self.rejected = 0
 
@@ -115,10 +119,15 @@ class Store:
             player["runs"] = sum(1 for r in runs if r["uploader"] == player["uploader"] and r["player"] == player["player"])
         return found
 
-    def runs(self, uploader=None):
+    def runs(self, uploader=None, session=None):
         """Runs (a session, split at zone changes): who, where, when, and what they fought.
         `session` in the result is the run's id, "<session>~<part>"."""
-        sql = (self._PARTS.format(where="WHERE uploader = ?" if uploader else "",
+        clauses, params = [], []
+        for column, value in (("uploader", uploader), ("session", session)):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        sql = (self._PARTS.format(where="WHERE " + " AND ".join(clauses) if clauses else "",
                                   columns="id, t, session, uploader, zone, is_me, kind, actor, job, target") +
                "SELECT session || '~' || part AS session, uploader, MAX(CASE WHEN is_me = 1 THEN actor END) AS player, "
                "MIN(t) AS start, MAX(t) AS last, SUM(CASE WHEN is_me = 1 AND kind = 'ws' THEN 1 ELSE 0 END) AS weapon_skills, "
@@ -128,7 +137,7 @@ class Store:
                "THEN target END) AS targets FROM parts GROUP BY parts.session, uploader, part "
                "HAVING MAX(is_me) = 1 ORDER BY MAX(t) DESC")
         with self._lock:
-            rows = [dict(r) for r in self._conn.execute(sql, [uploader] if uploader else []).fetchall()]
+            rows = [dict(r) for r in self._conn.execute(sql, params).fetchall()]
         for row in rows:
             for column in ("zones", "jobs", "targets"):
                 row[column] = [x for x in (row[column] or "").split(",") if x]
@@ -146,6 +155,28 @@ class Store:
         for row in rows:
             del row["changed"], row["part"]
         return rows
+
+    def session_sizes(self):
+        """(uploader, session, rows) for every session; answered from the upload index alone."""
+        with self._lock:
+            return [tuple(r) for r in self._conn.execute(
+                "SELECT uploader, session, COUNT(*) FROM events GROUP BY uploader, session").fetchall()]
+
+    def saved_all(self, kind):
+        with self._lock:
+            rows = self._conn.execute("SELECT key, sig, value FROM saved WHERE kind = ?", [kind]).fetchall()
+        return {key: (sig, json.loads(value)) for key, sig, value in rows}
+
+    def saved_get(self, kind, key):
+        with self._lock:
+            row = self._conn.execute("SELECT sig, value FROM saved WHERE kind = ? AND key = ?", [kind, key]).fetchone()
+        return (row[0], json.loads(row[1])) if row else None
+
+    def saved_put(self, kind, key, sig, value):
+        with self._lock:
+            self._conn.execute("INSERT OR REPLACE INTO saved VALUES (?, ?, ?, ?, ?)",
+                               [kind, key, sig, time.time(), json.dumps(value, default=list)])
+            self._conn.commit()
 
     def session_count(self, uploader, session):
         with self._lock:

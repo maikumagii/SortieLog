@@ -23,14 +23,27 @@ def outcome(message):
     return "other"
 
 
+def _one_observer(casts):
+    """Everyone in the party logs the same cast, so with several people uploading each cast would
+    count once per uploader. Per caster, monster and hour, keeps one uploader's account: the
+    caster's own if they upload, otherwise whoever logged the most. Picking an observer rather
+    than matching timestamps means it doesn't matter that clocks differ between PCs."""
+    groups = defaultdict(lambda: defaultdict(list))
+    for row in casts:
+        key = (row.get("actor"), row.get("target_id"), row["target"], int((row.get("t") or 0) // 3600))
+        groups[key][row.get("uploader")].append(row)
+    for by_uploader in groups.values():
+        yield from max(by_uploader.values(), key=lambda seen: (any(r.get("is_me") for r in seen), len(seen)))
+
+
 def debuff_rates(rows):
     """Per target and action: casts, outcome counts, land rate (landed out of the casts with a
     recognized outcome) and the raw message ids seen."""
     counts = defaultdict(Counter)
     messages = defaultdict(Counter)
-    for row in rows:
-        if row.get("kind") != "party_action" or not row.get("target") or not row.get("detail"):
-            continue
+    casts = [row for row in rows
+             if row.get("kind") == "party_action" and row.get("target") and row.get("detail")]
+    for row in _one_observer(casts):
         key = (row["target"], row["detail"])
         counts[key][outcome(row.get("msg"))] += 1
         messages[key][row.get("msg")] += 1

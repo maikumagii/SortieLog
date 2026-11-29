@@ -483,6 +483,16 @@ to fill up.
   second and every fit (how long, which monsters were refitted, time per stage) is written to
   the log: `docker compose logs sortielog | grep -E "slow request|fit "`. The same is at
   `/api/timings`.
+- **Finished runs are read back, not rebuilt.** The run list and each run's report are saved in
+  the database with what they were built from. A run's report is built again only when that run
+  gets new rows or the estimates for a monster in it change; a restart, another player's upload
+  or your next run leave it alone. HP estimates are worked out with the fit, never by a page.
+  The log says when one is built (`report <player> <run>: built from N rows in Ns`).
+- **Several people uploading the same run** don't count anything twice. Monster DEF and EVA
+  use only each player's own hits, which nobody else logs. A fight seen by six uploaders is one
+  fight for the HP estimate (the fullest account is kept), and a debuff cast seen by six is one
+  cast for the land rates (the caster's own account, else the fullest). Each player's run page
+  is built from their own upload only.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
 

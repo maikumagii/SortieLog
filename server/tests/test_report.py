@@ -193,3 +193,55 @@ def test_a_zone_change_starts_a_new_run(tmp_path):
         assert middle["targets"][0]["swings"] == 4
         whole = client.get("/api/report", params={"uploader": "kalali", "session": "s"}).json()   # old links still work
         assert sum(t["swings"] for t in whole["targets"]) == 15
+
+
+def test_a_finished_run_is_read_back_not_rebuilt(tmp_path, monkeypatch):
+    import sortielog.app as app_module
+    from sortielog.store import Store
+    built, listed = [], []
+    real_report, real_runs = app_module.build_report, Store.runs
+    monkeypatch.setattr(app_module, "build_report", lambda *a, **k: built.append(1) or real_report(*a, **k))
+    monkeypatch.setattr(Store, "runs", lambda self, *a, **k: listed.append(a) or real_runs(self, *a, **k))
+    now = time.time()
+    make = lambda: app_module.create_app(db_path=str(tmp_path / "f.db"), udp_port=0, keys={"k1": "kalali", "k2": "friend"}, tp_bonus={})
+    ask = {"uploader": "kalali", "session": "s~1"}
+    with TestClient(make()) as client:
+        client.post("/ingest", json=[swing(i, t=now + i) for i in range(8)], headers={"X-Token": "k1"})
+        for _ in range(200):   # let the first fit finish, so the report is built against settled profiles
+            if client.get("/api/profiles").json()["status"] == "ok":
+                break
+            time.sleep(0.05)
+        first = client.get("/api/report", params=ask).json()
+        assert len(client.get("/api/runs").json()) == 1 and (len(built), len(listed)) == (1, 1)
+    with TestClient(make()) as client:   # a restart, then someone else's upload
+        client.post("/ingest", json=[swing(i, t=now + 50 + i, session="other", actor="Friend", target="Snowpelt Rabbit")
+                                 for i in range(5)],
+                    headers={"X-Token": "k2"})
+        again = client.get("/api/report", params=ask).json()
+        assert again["targets"] == first["targets"] and len(built) == 1
+        assert len(client.get("/api/runs").json()) == 2 and listed[1:] == [("friend", "other")]
+    with TestClient(make()) as client:   # more of the same run does rebuild it
+        client.post("/ingest", json=[swing(i, t=now + i) for i in range(8, 12)], headers={"X-Token": "k1"})
+        assert client.get("/api/report", params=ask).json()["targets"][0]["swings"] == 12 and len(built) == 2
+
+
+def test_six_people_logging_one_fight_is_still_one_fight():
+    from sortielog.hp import estimate_hp
+    alone = estimate_hp(_fight(schema=5))["Locus Dire Bat"]
+    party = [dict(r, uploader=f"p{n}", t=r["t"] + 7 * n) for n in range(6) for r in _fight(schema=5)]   # clocks differ
+    party += [dict(r, uploader="far", t=r["t"] + 3, damage=(r["damage"] or 0) // 2 or None)
+              for r in _fight(schema=5)]   # someone out of range saw half of it
+    found = estimate_hp(sorted(party, key=lambda r: r["t"]))["Locus Dire Bat"]
+    assert found["hp_fights"] == 1 and found["hp"] == alone["hp"]
+
+
+def test_a_cast_seen_by_six_uploaders_counts_once():
+    from sortielog.rates import debuff_rates
+    casts = [{"kind": "party_action", "actor": "Erin", "target": "Bat", "target_id": 9, "detail": "Sleep",
+              "msg": msg, "t": 5000 + 30 * i} for i, msg in enumerate((236, 236, 653, 236))]
+    rows = [dict(c, uploader=f"p{n}", is_me=int(n == 0), t=c["t"] + 4 * n) for n in range(6) for c in casts]
+    rows.remove(next(r for r in rows if r["uploader"] == "p3"))   # one observer missed a cast
+    (rate,) = debuff_rates(rows)
+    assert (rate["casts"], rate["landed"], rate["resisted"]) == (4, 3, 1)
+    watched = [r for r in rows if r["uploader"] != "p0"]   # the caster doesn't upload: use the fullest account
+    assert debuff_rates(watched)[0]["casts"] == 4
