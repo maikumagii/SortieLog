@@ -27,9 +27,9 @@ from fastapi.staticfiles import StaticFiles
 
 from .accounts import (COOKIE, MIN_PASSWORD, SESSION_DAYS, check_password, clean_name, digest, hash_password, new_key,
                        new_session, new_slug)
-from .advice import advise, build_profiles, profiles_text
+from .advice import advise, profiles_text
 from .engine import (FULL, REPORT_TTL, Inline, Results, Settings, bench_sig, monster_key, monster_sig, overview_key,
-                     overview_sig, profile_hash, profiles_with_hp, runs_list, signature, with_wiki)
+                     overview_sig, profile_hash, Profiles, runs_list, signature)
 from .families import DAMAGE_TYPES, damage_type
 from .gearsets import gear_sets
 from .model import infer_cast_debuffs
@@ -424,7 +424,8 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     # date, ask the engine for it (a job). A request waits up to job_wait for a job it asked for,
     # so quick ones come straight back; otherwise it answers with what's saved (if anything) and
     # how far along the job is, and the page asks again.
-    results, hp_cache = Results(), {}
+    results = Results()
+    profiles_kept = Profiles(results)   # rebuilt only when a new analysis or wiki answer is saved
     starting = {"stage": None, "fraction": 0.0, "eta": None, "state": "queued"}
 
     def ask(store, kind, key, args, lane="now", units=None, sig=None):
@@ -511,7 +512,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def profiles(request: Request):
         result = full_result(request.app.state.store)
         return {"status": "fitting" if result is None else "ok", "fitting": fit_status(request.app.state.store),
-                "profiles": profiles_with_hp(request.app.state.store, result, hp_cache),
+                "profiles": profiles_kept.get(request.app.state.store)[1],
                 "debuff_rates": result.get("debuff_rates", []) if result else [],
                 "computed_at": result.get("computed_at") if result else None}
 
@@ -519,14 +520,14 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def profiles_txt(request: Request):
         """Compact profiles for the addon's in-game display."""
         result = full_result(request.app.state.store)
-        return profiles_text(with_wiki(request.app.state.store, build_profiles(result))) if result else ""
+        return profiles_text(profiles_kept.get(request.app.state.store)[1]) if result else ""
 
     @app.get("/api/live")
     def live(request: Request, minutes: float = 15):
         """Each player's latest state with advice against the target's profile."""
         store = request.app.state.store
         result = full_result(store)
-        known = build_profiles(result) if result else {}
+        known = profiles_kept.get(store)[1] if result else {}
         out = []
         mine = viewer(request)
         for state in store.latest_states(time.time() - minutes * 60):
@@ -655,7 +656,8 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     # the last version (if there is one) and how far along the new one is.
 
     def known_profiles(store):
-        return profiles_with_hp(store, full_result(store), hp_cache)
+        full_result(store)   # asks for a refit when the data has moved on
+        return profiles_kept.get(store)[1]
 
     def overview_answer(store, uploader, session):
         """(overview or None, building or None)."""

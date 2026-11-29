@@ -189,6 +189,29 @@ class Results:
         return found
 
 
+class Profiles:
+    """The monster profiles (with HP and what BG-Wiki says), built once per saved analysis and
+    wiki answer rather than on every request: building them takes over a second on a Pi."""
+
+    def __init__(self, results):
+        self.results, self.hp_cache = results, {}
+        self._kept = None
+        self._lock = threading.Lock()
+
+    def get(self, store):
+        """(the all-data analysis or None, its profiles). Read only: don't change what's returned."""
+        found = self.results.get(store)
+        stamp = (found[1] if found else None, store.saved_stamp("wiki"), store.saved_stamp("family"), store.saved_stamp("hp"))
+        with self._lock:
+            if self._kept is not None and self._kept[0] == stamp:
+                return self._kept[1]
+        result = found[2] if found else None
+        known = profiles_with_hp(store, result, self.hp_cache)
+        with self._lock:
+            self._kept = (stamp, (result, known))
+        return result, known
+
+
 # ---------------------------------------------------------------- progress and time left
 
 class Progress:
@@ -237,6 +260,12 @@ class Progress:
             self.update(low, stage)
         return lambda done, total: self.update(low + (high - low) * (done / total if total else 1.0))
 
+    def within(self, low, high, stage=None):
+        """This job's progress seen from one part of it (low to high of the whole), for work that
+        reports its own 0 to 1: one run of several, say."""
+        return Within(self, low, high, stage)
+
+
     def learn(self):
         """After a job: remember how long this kind took per unit, for the next one's estimate."""
         if not self.units:
@@ -244,6 +273,29 @@ class Progress:
         rate = (time.time() - self.started) / self.units
         rate = rate if self.rate is None else 0.7 * self.rate + 0.3 * rate
         self.store.saved_put("rate", self.job["kind"], "", rate)
+
+
+class Within:
+    """A part of a job's progress that looks like a whole one to the work inside it."""
+
+    def __init__(self, parent, low, high, stage):
+        self.parent, self.low, self.high, self.prefix = parent, low, high, stage
+        parent.update(low, stage)
+
+    def _at(self, fraction):
+        return self.low + (self.high - self.low) * fraction
+
+    def _stage(self, stage):
+        return stage if self.prefix is None or stage is None else f"{self.prefix}: {stage}"
+
+    def update(self, fraction, stage=None, force=False):
+        self.parent.update(self._at(fraction), self._stage(stage), force)
+
+    def part(self, low, high, stage=None):
+        return self.parent.part(self._at(low), self._at(high), self._stage(stage))
+
+    def within(self, low, high, stage=None):
+        return Within(self.parent, self._at(low), self._at(high), self._stage(stage))
 
 
 # ---------------------------------------------------------------- the work
@@ -274,7 +326,7 @@ class Engine:
     def __init__(self, store, settings):
         self.store, self.settings = store, settings
         self.results = Results()
-        self.hp_cache = {}
+        self.profiles = Profiles(self.results)
         self.prepared, self.prepare_lock = {}, threading.Lock()
         self.pieces = {}
         self.abilities_seen = set()
@@ -304,8 +356,7 @@ class Engine:
         return True
 
     def known(self):
-        found = self.results.get(self.store)
-        return profiles_with_hp(self.store, found[2] if found else None, self.hp_cache)
+        return self.profiles.get(self.store)[1]
 
     # -- fits
 
@@ -458,10 +509,13 @@ class Engine:
     def run_report(self, uploader, session, progress=None):
         """Every piece of one run's report."""
         known = self.known()
-        overview = self.overview_piece(known, uploader, session)
+        overview = self.overview_piece(known, uploader, session,
+                                       progress.within(0.0, 0.2) if progress else None)
         counts = self.store.target_counts(uploader, session.partition("~")[0])
-        for name in dict.fromkeys(m["name"] for m in overview["monsters"]):
-            self.monster_piece(known, uploader, session, name, counts)
+        names = list(dict.fromkeys(m["name"] for m in overview["monsters"]))
+        for i, name in enumerate(names):
+            part = progress.within(0.2 + 0.8 * i / len(names), 0.2 + 0.8 * (i + 1) / len(names)) if progress else None
+            self.monster_piece(known, uploader, session, name, counts, progress=part)
 
     def prebuild(self, job, progress):
         """After a fit, gets the latest runs' reports ready, so opening a run reads a saved report
@@ -469,9 +523,16 @@ class Engine:
         runs = runs_list(self.store)[:PREBUILD_RUNS]
         progress.set_units(len(runs))
         for i, run in enumerate(runs):
-            progress.update(i / max(len(runs), 1), f"preparing recent runs ({i + 1} of {len(runs)})")
+            # A fit waiting behind this goes first: the estimates matter more than getting ahead on
+            # old runs. This picks up again after it (each run that's already current is quick).
+            if any(j["state"] == "queued" and j["lane"] == "background" and j["kind"] != "prebuild"
+                   for j in self.store.jobs_active()):
+                self.store.job_request("prebuild", "latest", lane="background", sig=f"after {time.time()}")
+                log.info("prebuild: stepping aside for a waiting job after %d of %d runs", i, len(runs))
+                return
             try:
-                self.run_report(run["uploader"], run["session"])
+                self.run_report(run["uploader"], run["session"],
+                                progress.within(i / len(runs), (i + 1) / len(runs), f"run {i + 1} of {len(runs)}"))
             except Exception:
                 log.exception("couldn't prepare the report for %s %s", run.get("uploader"), run.get("session"))
 

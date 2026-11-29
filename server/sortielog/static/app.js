@@ -139,9 +139,9 @@ function etaText(seconds) {
 }
 // One line for a job's progress: a bar, then what it's doing, how far, and the time left.
 function progressLine(b, what) {
-  const waiting = b.state === "queued";
+  const waiting = b.state === "queued" || b.state === "loading";   // loading: the page is still asking
   const words = [what || (b.stage ? b.stage[0].toUpperCase() + b.stage.slice(1) : waiting ? "Waiting its turn" : "Starting"),
-    waiting ? (b.ahead ? `${b.ahead} job${b.ahead === 1 ? "" : "s"} ahead` : "next up") : `${Math.round((b.fraction || 0) * 100)}%`,
+    b.state === "loading" ? "" : waiting ? (b.ahead ? `${b.ahead} job${b.ahead === 1 ? "" : "s"} ahead` : "next up") : `${Math.round((b.fraction || 0) * 100)}%`,
     etaText(b.eta)].filter(Boolean).join(" · ");
   return `<div class="jobline" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round((b.fraction || 0) * 100)}">
     <div class="track"><div class="fill${waiting ? " waiting" : ""}" style="width:${Math.round((b.fraction || 0) * 100)}%"></div></div>
@@ -153,7 +153,8 @@ async function pollJobs() {
   let jobs = [];
   try { jobs = (await api("api/jobs")).jobs; } catch (e) {}
   const running = jobs.filter((j) => j.state === "running");
-  const shown = running.find((j) => j.mine) || running.find((j) => j.kind === "fit") || running[0];
+  // Yours first, then what a page is waiting on, then the monster estimates, then the rest.
+  const shown = running.find((j) => j.mine) || running.find((j) => j.lane === "now") || running.find((j) => j.kind === "fit") || running[0];
   $("fitbar").hidden = !shown;
   if (shown) {
     $("fitfill").style.width = `${Math.round((shown.fraction || 0) * 100)}%`;
@@ -754,7 +755,7 @@ async function runPage(token, slug) {
   const run = seenRuns[slug];
   view.innerHTML = `<p class="row"><a class="link" href="#/">‹ Runs</a><span class="spacer"></span>
       <button class="button small" data-copy="${esc(location.href)}" title="Anyone with this link can open the run">Copy Link</button></p>
-    <h1 id="r-title">Run</h1><p class="muted" id="r-sub">Loading the run…</p><div id="r-food"></div>
+    <h1 id="r-title">Run</h1><div class="muted" id="r-sub">${progressLine({ state: "loading" }, "Loading the run")}</div><div id="r-food"></div>
     <div class="list" style="margin-top:1rem"><div id="r-top"></div>
       <div class="row" id="r-order-row" hidden><span class="muted small" id="r-order-text"></span><span class="spacer"></span>
         <button class="button small icon" id="r-order" aria-label="Reverse the order of the monsters" title="Reverse the order">⇅</button></div>

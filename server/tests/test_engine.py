@@ -98,3 +98,18 @@ def test_a_web_request_never_prepares_a_run_itself(tmp_path, monkeypatch):
         client.post("/ingest", json=[swing(i, t=time.time() + i) for i in range(8)], headers={"X-Token": "k1"})
         assert client.get("/api/report", params={"uploader": "kalali", "session": "s~1"}).json()["targets"]
     assert prepared_in and all(name.startswith("engine-") for name in prepared_in)
+
+
+def test_preparing_recent_runs_steps_aside_for_a_waiting_fit(tmp_path):
+    store = Store(str(tmp_path / "y.db"))
+    store.insert([swing(i, t=time.time() + i) for i in range(8)], "kalali")
+    engine = Engine(store, Settings(store._path, {}, 0, False))
+    store.job_request("prebuild", "latest", lane="background")
+    job = store.job_claim("background")
+    store.job_request("fit", repr((None, None, None, None)), [None, None, None, None], lane="background", sig="new data")
+    engine.prebuild(job, Progress(store, job))
+    store.job_finish(job["id"])
+    assert store.job_get("prebuild", "latest")["state"] == "queued"   # it comes back after the fit
+    assert store.job_claim("background")["kind"] == "fit"
+    assert store.saved_all("piece") == {}                              # and it built nothing meanwhile
+    store.close()

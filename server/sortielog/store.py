@@ -358,6 +358,10 @@ class Store:
         return [tuple(r) for r in self._conn.execute(
             "SELECT uploader, session, COUNT(*) FROM events GROUP BY uploader, session").fetchall()]
 
+    def saved_stamp(self, kind):
+        """(how many, last saved) of one kind of saved thing: changes whenever one is added or replaced."""
+        return tuple(self._conn.execute("SELECT COUNT(*), MAX(saved) FROM saved WHERE kind = ?", [kind]).fetchone())
+
     def saved_all(self, kind):
         rows = self._conn.execute("SELECT key, sig, value FROM saved WHERE kind = ?", [kind]).fetchall()
         return {key: (sig, json.loads(value)) for key, sig, value in rows}
