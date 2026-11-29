@@ -145,3 +145,22 @@ def test_timings_endpoint_lists_slow_requests_and_fits(tmp_path, monkeypatch):
         found = client.get("/api/timings").json()
         assert any(r["path"].startswith("/api/analysis") for r in found["slow_requests"])
         assert found["fits"][0]["rows"] == 5 and found["fits"][0]["stages"]
+
+
+def test_only_sessions_with_new_rows_are_read_again(tmp_path):
+    from sortielog.analysis import analyze, collect_digests
+    store = Store(str(tmp_path / "d.db"))
+    first = [dict(r, session="one", seq=i, zone="Tomb") for i, r in enumerate(hits(60, 1320, [1650, 1760], seed=2))]
+    second = [dict(r, session="two", seq=i, zone="Tomb", t=r["t"] + 9000) for i, r in enumerate(hits(60, 1320, [1650, 1760], seed=3))]
+    store.insert(first + second, "kalali")
+    digests, read = collect_digests(store)
+    assert read == 2
+    merged = analyze(None, digests=digests)
+    whole = analyze(store.query())
+    assert merged["def_fits"][0]["n"] == 120 and merged["def_fits"][0]["base_def"] == whole["def_fits"][0]["base_def"]
+    assert collect_digests(store)[1] == 0                      # nothing new: no rows are read
+    store.insert([dict(second[0], seq=999, t=second[0]["t"] + 500)], "kalali")
+    digests, read = collect_digests(store)
+    assert read == 1 and sum(d["rows"] for d in digests) == 121   # only the session that grew
+    assert Store(str(tmp_path / "d.db")).saved_get("digest", "kalali\ntwo")[1]["rows"] == 61   # and it's on disk
+    store.close()

@@ -376,9 +376,11 @@ The site is built around one question: **what should I change?**
   Accuracy reaches the cap", "at the cap, up to 12% PDL useful", with the matching
   `gs c set WeaponskillMode …` to copy. *Show the numbers* breaks it down by which debuffs
   were up.
-- **Monsters**: what's known (DEF, Evasion, each debuff's measured effect, how often debuffs
-  land) and **Plan a fight**: enter the Attack and Accuracy you expect, tick the debuffs
-  you'll have, and it says whether that's a high-buff fight for you before you go in.
+- **Bestiary**: every monster measured so far in one list you can search and sort by name,
+  zone, DEF, Evasion, HP, status or when it was last logged. Each monster has its own page
+  (`#/monster/<name>`): its numbers and how settled they are, each debuff's measured effect,
+  how often debuffs land, and your own runs against it. Run pages link to it. Level and family
+  aren't logged yet, so they can't be sorted on. (The fight planner is switched off for now.)
 - **Set up**: the install, one step at a time. It checks your key against the server and
   watches for your first hits, so you know it works before a real run.
 - **Model details** (`/data`, linked from Monsters): every fit, segment check, anomaly and
@@ -485,6 +487,13 @@ to fill up.
     a second player agrees it shows as "from <player> only" and other players' swings still
     count.
   - A verified value reopens only with `admin unlock`.
+- **Running tallies.** Each session's rows are boiled down once into a digest saved in the
+  database: the hits and swings the fits use, weapon skill and melee spreads, debuff casts and
+  an HP estimate per fight. An analysis merges the digests and never reads the hit rows again;
+  only a session that got new rows is digested again. A restart reads the digests back. On 52,000
+  rows a pass with nothing new went from 2.6 s to 0.1 s. The Evasion fit runs on counts (swings
+  and hits at each Accuracy value), so its cost doesn't grow with swings. A DEF fit uses at most
+  the first 1,500 hits of a group; it locks from 300.
 - **Where the time goes:** fits run in their own process (`SORTIELOG_FIT_PROCESS=1`, set in the
   Docker image), so a fit no longer slows the pages down. Every request slower than half a
   second and every fit (how long, which monsters were refitted, time per stage) is written to
@@ -509,7 +518,7 @@ to fill up.
   never go into a monster's base DEF, and it's never averaged. Each application (one stretch
   of Frailty on one monster) is measured on its own against the base DEF from the hits without
   it. The monster shows the range seen (for example −35% to −15%); a run uses the value measured
-  for its own application; the planner uses the weakest. A player who only ever hit a monster
+  for its own application. A player who only ever hit a monster
   under Frailty can't give it a base DEF.
 - **Data checks.** Fits that fail one aren't used, the monster's card says whose and why, and
   that player's run page tells them what to fix.

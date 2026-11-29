@@ -103,28 +103,37 @@ def _estimate(fight):
     return {"hp": total / (drop / 100), "drop": drop, "full": full, "damage": total, "start": start}
 
 
-def estimate_hp(rows, label=lambda row: row.get("target")):
-    """rows: HP_KINDS rows, oldest first, any number of uploaders and sessions.
-    Returns {monster: {hp, hp_low, hp_high, hp_basis ('estimate' or 'at least'), hp_fights}}."""
+def fight_estimates(rows, label=lambda row: row.get("target")):
+    """One estimate per fight in these rows: [(monster id, label, estimate), ...]. Fights never
+    span sessions, so this can be worked out per session and kept."""
     by_monster = defaultdict(list)
     for row in rows:
         if row.get("target") and row.get("target_id") is not None and row.get("t") is not None:
             by_monster[(row.get("uploader"), row.get("session"), row["target_id"], label(row))].append(row)
-    seen = defaultdict(list)
+    found = []
     for (_, _, target_id, name), group in by_monster.items():
         group.sort(key=lambda r: r["t"])
         for fight in _fights(group):
             estimate = _estimate(fight)
             if estimate:
-                seen[(target_id, name)].append(estimate)
+                found.append((target_id, name, estimate))
+    return found
+
+
+def combine_estimates(estimates):
+    """[(monster id, name, estimate)] from any number of sessions and uploaders ->
+    {monster: {hp, hp_low, hp_high, hp_basis ('estimate' or 'at least'), hp_fights}}."""
+    seen = defaultdict(list)
+    for target_id, name, estimate in estimates:
+        seen[(target_id, name)].append(estimate)
     # Several people in the party each log the same fight. It's one fight, so keep one account of
     # it: a full one if there is one, then whoever logged the most damage (missing damage only
     # ever reads low). Clocks differ between PCs, so "the same fight" is a start within minutes.
     found = defaultdict(list)
-    for (_, name), estimates in seen.items():
-        estimates.sort(key=lambda e: e["start"])
+    for (_, name), group in seen.items():
+        group.sort(key=lambda e: e["start"])
         fights = []
-        for estimate in estimates:
+        for estimate in group:
             if fights and estimate["start"] - fights[-1][0]["start"] <= SAME_FIGHT_SECONDS:
                 fights[-1].append(estimate)
             else:
@@ -144,3 +153,9 @@ def estimate_hp(rows, label=lambda row: row.get("target")):
             best = ordered[min(int(0.75 * len(ordered)), len(ordered) - 1)]
             out[name] = {"hp": best, "hp_low": best, "hp_high": None, "hp_basis": "at least", "hp_fights": len(estimates)}
     return out
+
+
+def estimate_hp(rows, label=lambda row: row.get("target")):
+    """rows: HP_KINDS rows, oldest first, any number of uploaders and sessions.
+    Returns {monster: {hp, hp_low, hp_high, hp_basis ('estimate' or 'at least'), hp_fights}}."""
+    return combine_estimates(fight_estimates(rows, label))

@@ -29,7 +29,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from .advice import advise, build_profiles, profiles_text
-from .analysis import analyze, parse_tp_bonus
+from .analysis import analyze, collect_digests, parse_tp_bonus
 from .conditions import loadouts
 from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy, infer_cast_debuffs
@@ -43,7 +43,7 @@ STATIC = Path(__file__).parent / "static"
 ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions: Dia casts
 MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
-RESULT_VERSION = 2   # bump when a saved analysis from the previous code can't be served as it is
+RESULT_VERSION = 3   # bump when a saved analysis from the previous code can't be served as it is
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
 ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/SortieLog/main/SortieLog.lua"
@@ -108,13 +108,17 @@ def _fit(store, args, tp_bonus, level_diff, report, on_rows):
     target, session, uploader, minutes = args
     started = time.time()
     since = time.time() - minutes * 60 if minutes else None
-    rows = store.query(ANALYSIS_KINDS, target, session, since, uploader=uploader)
-    on_rows(len(rows))
-    result = analyze(rows, tp_bonus, level_diff, report, cache=store)
     if args == (None, None, None, None):
-        # HP needs every damage row, so it's worked out here with the fit and never by a page request.
-        report("HP estimates", 0.99)
-        result["hp"] = _hp(store, build_profiles(result))
+        # All data: merge each session's saved tallies; only sessions with new rows are read again.
+        digests, redone = collect_digests(store, tp_bonus, report)
+        rows = range(sum(d["rows"] for d in digests))
+        on_rows(len(rows))
+        result = analyze(None, tp_bonus, level_diff, report, cache=store, digests=digests)
+        result.update(sessions=len(digests), sessions_read=redone)
+    else:
+        rows = store.query(ANALYSIS_KINDS, target, session, since, uploader=uploader)
+        on_rows(len(rows))
+        result = analyze(rows, tp_bonus, level_diff, report, cache=store)
     result.update(rows=len(rows), computed_at=time.time(), fit_seconds=time.time() - started, version=RESULT_VERSION)
     return result
 
@@ -520,8 +524,16 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
 
     @app.get("/api/players")
     def players(request: Request):
-        store = request.app.state.store
-        return store.players(all_runs(store))
+        # From the saved run list, so this never reads the hit rows.
+        found = {}
+        for run in all_runs(request.app.state.store):
+            if not run.get("player"):
+                continue
+            entry = found.setdefault((run["uploader"], run["player"]),
+                                     {"uploader": run["uploader"], "player": run["player"], "last": 0, "runs": 0})
+            entry["runs"] += 1
+            entry["last"] = max(entry["last"], run["last"] or 0)
+        return sorted(found.values(), key=lambda p: -p["last"])
 
     @app.get("/api/runs")
     def runs(request: Request, uploader: str | None = None):

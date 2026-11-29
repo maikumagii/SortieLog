@@ -110,7 +110,10 @@ def build_profiles(result):
             label = "DEF" if item["kind"] == "DEF" else "Evasion"
             notes.append(f"{label}: {item['player']}'s numbers aren't used ({item['reason']}).")
             flagged.setdefault(item["player"], []).append({"kind": item["kind"], "reason": item["reason"]})
+        seen = (result.get("seen") or {}).get(name) or {}
         profiles[name] = {
+            "zones": seen.get("zones") or [], "last_seen": seen.get("last") or None,
+            "hits": seen.get("hits") or 0, "swings": seen.get("swings") or 0,
             "flagged": flagged,
             "def_state": d.get("state") or "learning", "eva_state": e.get("state") or "learning",
             "def_measured_by": d.get("measured_by") or [], "eva_measured_by": e.get("measured_by") or [],

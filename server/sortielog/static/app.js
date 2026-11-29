@@ -162,7 +162,7 @@ async function live(token) {
     : advice ? advice.messages.map((m) => `<div>${esc(m)}</div>`).join("") : `<div class="muted">Still learning this monster. Keep hitting it.</div>`;
   const command = advice && advice.ws_command ? `<div class="tip"><span class="cmd"><code>//${esc(advice.ws_command)}</code>
     <button class="button small" data-copy="//${esc(advice.ws_command)}">Copy</button></span></div>` : "";
-  $("live").innerHTML = `<div class="card" style="margin-bottom:1.4rem"><div class="row"><span class="live-dot"></span><h3 style="margin:0">Right now: ${esc(mine.target)}</h3>
+  $("live").innerHTML = `<div class="card" style="margin-bottom:1.4rem"><div class="row"><span class="live-dot"></span><h3 style="margin:0">Right now: <a class="link" href="${monsterHref(mine.target)}">${esc(mine.target)}</a></h3>
     <span class="muted small">${esc(mine.context === "none" ? "no debuffs on it" : mine.context.replaceAll(";", ", "))}</span></div>
     <div style="margin-top:.5rem">${lines}</div>${command}</div>`;
 }
@@ -370,7 +370,7 @@ function monsterCard(t) {
         <td class="r num">${a.swings ? `${num(a.observed_low)}–${num(a.observed_high)}%` : "?"}</td></tr>`).join("")}</table></div>
       <p class="muted small">"Expected" comes from your logged Accuracy against the monster's Evasion. Counting misses in one run is too noisy to act on, so it's only shown as a check.</p>`;
   }
-  return `<div class="card"><div class="monster-head"><h3>${esc(t.target)}</h3>${known(t.known)}<span class="spacer"></span>
+  return `<div class="card"><div class="monster-head"><h3><a class="link" href="${monsterHref(t.target)}">${esc(t.target)}</a></h3>${known(t.known)}<span class="spacer"></span>
       <span class="muted small">${num(t.weapon_skills)} weapon skills · ${num(t.swings)} swings</span></div>
     ${conditionsBlock(t.conditions)}
     <div class="meters">${meters.join("")}</div><div class="list">${tips}</div>
@@ -422,138 +422,137 @@ async function runPage(token, uploader, session) {
   }));
 }
 
-// ---------------------------------------------------------------- monsters and the planner
-const CLASSES = { "1h": ["One-handed", 3.625, 3.25, 99], h2h: ["Hand-to-hand", 3.875, 3.5, 99], gkt: ["Great katana", 3.875, 3.5, 95],
-                  "2h": ["Two-handed", 4.125, 3.75, 95], scythe: ["Scythe", 4.375, 4.0, 95] };
-const plan = Object.assign({ attack: "", accuracy: "", sub: "", cls: "1h", tags: {}, from: null }, store.get("slog-plan") || {});
-
-function planResult(p) {
-  const [, capRatio, cap, hitCap] = CLASSES[plan.cls];
-  const on = plan.tags[p.target] || [];
-  const out = [];
-  if (p.def && Number(plan.attack) > 0) {
-    let def = p.def;
-    on.forEach((tag) => { if (p.def_effects[tag] != null) def *= 1 + p.def_effects[tag] / 100; });
-    // A variable debuff counts at the weakest strength measured, so the plan doesn't promise too much.
-    on.forEach((tag) => { if ((p.def_variable || {})[tag]) def *= 1 + p.def_variable[tag].weakest / 100; });
-    const attack = Number(plan.attack), need = capRatio * def, ratio = attack / def;
-    if (ratio >= capRatio) {
-      const pdl = Math.max((ratio - 0.375) / cap - 1, 0) * 100;
-      out.push(`<div><span class="badge good">High buff</span> You'd be at the pDIF cap (its DEF ${num(def)}, cap needs ${num(need)} Attack). Up to <b>${num(pdl)}% PDL</b> pays off; more Attack doesn't.</div>`);
-    } else {
-      out.push(`<div><span class="badge warn">Not high buff</span> <b>${num(need - attack)} Attack short</b> of the pDIF cap (its DEF ${num(def)}, cap needs ${num(need)}). PDL does nothing here: bring Attack and WSD.</div>`);
-    }
-  } else if (!p.def) out.push(`<div class="muted">Its DEF isn't known yet, so the Attack side can't be planned.</div>`);
-  const eva0 = p.eva ?? p.eva_max;
-  if (eva0 != null && Number(plan.accuracy) > 0) {
-    let eva = eva0;
-    on.forEach((tag) => { if (p.eva_effects[tag] != null) eva += p.eva_effects[tag]; });
-    const acc = Number(plan.accuracy), need = eva + 2 * (hitCap - 75), rate = Math.min(Math.max(75 + (acc - eva) / 2, 20), hitCap);
-    const most = p.eva == null ? "at most " : "";
-    out.push(acc >= need
-      ? `<div><span class="badge good">Hit capped</span> ${num(hitCap)}% with ${p.eva == null ? "at least " : ""}${num(acc - need)} Accuracy to spare.</div>`
-      : `<div><span class="badge warn">${num(rate)}% to hit</span> ${most}<b>${num(need - acc)} more Accuracy</b> reaches the ${num(hitCap)}% cap.</div>`);
-  }
-  if (eva0 != null && Number(plan.sub) > 0 && plan.cls === "1h") {
-    let eva = eva0;
-    on.forEach((tag) => { if (p.eva_effects[tag] != null) eva += p.eva_effects[tag]; });
-    const acc = Number(plan.sub), need = eva + 40, rate = Math.min(Math.max(75 + (acc - eva) / 2, 20), 95);
-    out.push(acc >= need
-      ? `<div><span class="badge good">Off hand capped</span> 95% with ${p.eva == null ? "at least " : ""}${num(acc - need)} Accuracy to spare.</div>`
-      : `<div><span class="badge warn">Off hand ${num(rate)}%</span> ${p.eva == null ? "at most " : ""}<b>${num(need - acc)} more Accuracy</b> on the off hand reaches its 95% cap.</div>`);
-  }
-  return out.join("") || `<div class="muted">Pick one of your buff states above to see where you'd stand.</div>`;
-}
-
-function monsterProfile(p, rates) {
-  const effects = Object.entries(p.def_effects || {}).map(([tag, pct]) => [tag, `${pct > 0 ? "+" : ""}${num(pct, 1)}% DEF`])
-    .concat(Object.entries(p.def_variable || {}).map(([tag, seen]) => [tag, `${rangeText([seen.strongest, seen.weakest])} DEF, varies by caster`]))
-    .concat(Object.entries(p.eva_effects || {}).map(([tag, off]) => [tag, `${off > 0 ? "+" : ""}${num(off)} Evasion`]));
-  const on = plan.tags[p.target] || [];
-  const toggles = effects.map(([tag, text]) => `<button class="toggle ${on.includes(tag) ? "on" : ""}" data-target="${esc(p.target)}" data-tag="${esc(tag)}">${esc(tag)} <span class="muted">${esc(text)}</span></button>`).join("");
-  const mine = rates.filter((r) => r.target === p.target && r.land_rate != null);
-  const landing = mine.length ? `<details><summary>How often debuffs land</summary><div class="tablewrap"><table><tr><th>Action</th><th class="r">Tries</th><th class="r">Landed</th><th class="r">Resisted</th><th class="r">Missed</th></tr>
-    ${mine.map((r) => `<tr><td>${esc(r.action)}</td><td class="r num">${num(r.casts)}</td><td class="r num">${num(r.land_rate)}%</td><td class="r num">${num(r.resisted + r.no_effect)}</td><td class="r num">${num(r.missed)}</td></tr>`).join("")}</table></div></details>` : "";
-  const stateText = (state, by) => state === "verified" ? " · verified" : state === "measured" ? ` · from ${by.length === 1 ? esc(by[0]) : "one player"} only` : "";
-  const def = p.def ? `<div class="stat"><span class="v num">${num(p.def)}</span><span class="muted small">DEF ${p.confident ? "" : "(rough) "}· ${num(p.def_low)}–${num(p.def_high)}${stateText(p.def_state, p.def_measured_by || [])}</span></div>`
-    : `<div class="stat"><span class="v muted">?</span><span class="muted small">DEF: ${esc((p.def_status || "need more hits").split(":")[0])}</span></div>`;
-  const eva = p.eva ? `<div class="stat"><span class="v num">${num(p.eva)}</span><span class="muted small">Evasion${stateText(p.eva_state, p.eva_measured_by || [])}</span></div>`
-    : p.eva_max ? `<div class="stat"><span class="v num">≤ ${num(p.eva_max)}</span><span class="muted small">Evasion (upper limit)</span></div>`
-    : `<div class="stat"><span class="v muted">?</span><span class="muted small">Evasion: need more swings</span></div>`;
-  const hpInfo = hpText(p);
-  const hp = hpInfo ? `<div class="stat" title="${esc(hpInfo.title)}"><span class="v num">${esc(hpInfo.value)}</span><span class="muted small">${esc(hpInfo.note)}</span></div>` : "";
-  return `<div class="card" data-monster="${esc(p.target)}"><div class="monster-head"><h3>${esc(p.target)}</h3>
-      ${monsterBadge(p)}</div>
-    <div class="stats">${def}${eva}${hp}</div>
-    ${(p.notes || []).map((n) => `<div class="note warn small">${esc(n)}</div>`).join("")}
-    ${effects.length ? `<div class="muted small">Debuffs measured on it. Tick the ones you expect to have up:</div><div class="chips" style="margin-top:.4rem">${toggles}</div>`
-                     : `<div class="muted small">No debuff has been measured on it yet.</div>`}
-    <div class="result" data-result>${planResult(p)}</div>${landing}</div>`;
-}
+// ---------------------------------------------------------------- bestiary
+const monsterHref = (name) => `#/monster/${encodeURIComponent(name)}`;
+const baseName = (name) => name.split(" @ ")[0].split(" [")[0];
 
 // Where the monster stands. DEF is final after one locked fit (Attack is read from the game);
 // Evasion needs two players who agree, because Accuracy is typed in or read from /checkparam.
-function monsterBadge(p) {
+function monsterState(p) {
   const defDone = p.def_state === "verified", evaDone = p.eva_state === "verified";
-  if (defDone && evaDone) return `<span class="badge good" title="DEF and Evasion are final. No more data is needed for this monster.">Verified</span>`;
-  if (defDone) return `<span class="badge good" title="${p.eva_state === "measured" ? "Evasion has been measured by one player and needs a second to agree." : "Evasion is still being measured."}">DEF verified</span>`;
-  return `<span class="badge ${p.confident ? "good" : "warn"}">${p.confident ? "Pinned down" : "Still learning"}</span>`;
+  if (defDone && evaDone) return { rank: 3, text: "Verified", cls: "good", title: "DEF and Evasion are final. No more data is needed for this monster." };
+  if (defDone) return { rank: 2, text: "DEF verified", cls: "good", title: p.eva_state === "measured" ? "Evasion has been measured by one player and needs a second to agree." : "Evasion is still being measured." };
+  if (p.def) return { rank: 1, text: p.confident ? "Pinned down" : "Rough", cls: p.confident ? "good" : "warn", title: "Still being measured." };
+  return { rank: 0, text: "Learning", cls: "", title: "Not enough hits logged yet." };
+}
+function monsterBadge(p) {
+  const state = monsterState(p);
+  return `<span class="badge ${state.cls}" title="${esc(state.title)}">${state.text}</span>`;
+}
+const evaText = (p) => (p.eva ? num(p.eva) : p.eva_max ? `≤ ${num(p.eva_max)}` : "?");
+
+// Columns of the list: how to print a cell and what to sort it by. Text sorts A to Z first,
+// numbers largest first; unknowns always go last.
+const COLUMNS = [
+  { id: "name", label: "Monster", text: true, key: (p) => p.target.toLowerCase(),
+    cell: (p) => `<a class="link strong" href="${monsterHref(p.target)}">${esc(p.target)}</a>` },
+  { id: "zone", label: "Zone", text: true, key: (p) => (p.zones || []).join(", ").toLowerCase() || null, cell: (p) => esc((p.zones || []).join(", ") || "?") },
+  { id: "def", label: "DEF", num: true, key: (p) => p.def || null, cell: (p) => (p.def ? `${p.confident ? "" : "~"}${num(p.def)}` : "?") },
+  { id: "eva", label: "Evasion", num: true, key: (p) => p.eva || p.eva_max || null, cell: (p) => evaText(p) },
+  { id: "hp", label: "HP", num: true, key: (p) => p.hp || null, cell: (p) => { const hp = hpText(p); return hp ? esc(hp.value) : "?"; } },
+  { id: "state", label: "Status", key: (p) => monsterState(p).rank, cell: (p) => monsterBadge(p) },
+  { id: "seen", label: "Last logged", num: true, key: (p) => p.last_seen || null, cell: (p) => (p.last_seen ? esc(ago(Date.now() / 1000 - p.last_seen)) : "?") },
+];
+const bestiary = Object.assign({ sort: "name", flip: false, q: "" }, store.get("slog-bestiary") || {});
+
+function bestiaryRows(profiles) {
+  const column = COLUMNS.find((c) => c.id === bestiary.sort) || COLUMNS[0];
+  const q = bestiary.q.trim().toLowerCase();
+  const list = profiles.filter((p) => !q || p.target.toLowerCase().includes(q) || (p.zones || []).some((z) => z.toLowerCase().includes(q)));
+  const direction = (column.text ? 1 : -1) * (bestiary.flip ? -1 : 1);
+  list.sort((a, b) => {
+    const x = column.key(a), y = column.key(b);
+    if (x == null || y == null) return (x == null) - (y == null) || a.target.localeCompare(b.target);
+    return (x < y ? -1 : x > y ? 1 : 0) * direction || a.target.localeCompare(b.target);
+  });
+  if (!list.length) return `<tr><td colspan="${COLUMNS.length}" class="muted">Nothing matches "${esc(bestiary.q)}".</td></tr>`;
+  return list.map((p) => `<tr>${COLUMNS.map((c) => `<td class="${c.num ? "r num" : ""}">${c.cell(p)}</td>`).join("")}</tr>`).join("");
+}
+function bestiaryHead() {
+  return `<tr>${COLUMNS.map((c) => {
+    const on = c.id === bestiary.sort, down = on && (c.text ? bestiary.flip : !bestiary.flip);
+    return `<th class="${c.num ? "r" : ""}" aria-sort="${on ? (down ? "descending" : "ascending") : "none"}">
+      <button class="sort ${on ? "on" : ""}" data-sort="${c.id}">${c.label}<span aria-hidden="true">${on ? (down ? " ▾" : " ▴") : ""}</span></button></th>`;
+  }).join("")}</tr>`;
 }
 
 async function monsters(token) {
   view.innerHTML = `<div class="empty">Loading…</div>`;
   let data;
-  try { data = await api("api/profiles"); } catch (e) { view.innerHTML = `<div class="empty">Couldn't load the monsters.</div>`; return; }
+  try { data = await api("api/profiles"); } catch (e) { view.innerHTML = `<div class="empty">Couldn't load the bestiary.</div>`; return; }
   if (token !== renderToken) return;
   showFit(data.fitting);
-  const list = Object.values(data.profiles).sort((a, b) => a.target.localeCompare(b.target));
-  if (!list.length) { view.innerHTML = `<h1>Monsters</h1><div class="empty">${data.status === "fitting" ? "Working out the first estimates. This takes a few minutes on a small server." : "Nothing logged yet."}</div>`; return; }
-  let sets = [];
-  if (me) { try { sets = await api(`api/loadouts?uploader=${encodeURIComponent(me.uploader)}&player=${encodeURIComponent(me.player)}`); } catch (e) {} }
-  if (token !== renderToken) return;
-  const setKey = (l) => `${l.job}|${l.weapon_class}|${l.buffs.map((b) => b.name).join(";")}`;
-  const now = Date.now() / 1000;
-  const tiles = sets.map((l, i) => `<button class="tile loadout ${plan.from === setKey(l) ? "on" : ""}" data-set="${i}">
-      <span class="top"><strong>${esc(l.job)}</strong><span class="muted small">${esc(l.weapon)} · ${num(l.hits)} hits · ${esc(ago(now - l.last))}</span></span>
-      <span class="chips">${l.buffs.map((b) => statusChip(b)).join("") || '<span class="muted small">No Attack or Accuracy buffs</span>'}</span>
-      <span class="figs"><span><b class="num">${l.ws_attack != null ? num(l.ws_attack) : l.melee_attack != null ? num(l.melee_attack) : "?"}</b><span class="muted small">${l.ws_attack != null ? "Attack (WS set)" : "Attack (melee set)"}</span></span>
-        <span><b class="num">${l.accuracy != null ? num(l.accuracy) : "?"}</b><span class="muted small">Accuracy</span></span>
-        ${l.acc_sub != null ? `<span><b class="num">${num(l.acc_sub)}</b><span class="muted small">Off hand</span></span>` : ""}</span></button>`).join("");
-  const manual = `<div class="planner"><label><span>Attack in your weapon skill set</span><input type="number" id="p-attack" inputmode="numeric" placeholder="e.g. 2275" value="${esc(plan.attack)}"></label>
-      <label><span>Accuracy</span><input type="number" id="p-accuracy" inputmode="numeric" placeholder="e.g. 1480" value="${esc(plan.accuracy)}"></label>
-      <label><span>Weapon</span><select id="p-class">${Object.entries(CLASSES).map(([k, v]) => `<option value="${k}" ${plan.cls === k ? "selected" : ""}>${v[0]}</option>`).join("")}</select></label></div>
-    <p class="muted small" style="margin:.5rem 0 0">Both are on the in-game <code>/checkparam</code> line; Attack is also on your equipment screen.</p>`;
-  const starter = sets.length
-    ? `<p class="muted small">Is it a high-buff fight for you? Pick the buffs you expect to have. The numbers are what the addon logged on you with those buffs up, so there's nothing to look up. Then tick the debuffs on each monster below.</p>
-       <div class="tiles loadouts">${tiles}</div><details class="inline" style="margin-top:.8rem"><summary>Or type the numbers yourself</summary>${manual}</details>`
-    : `<p class="muted small">Is it a high-buff fight for you? ${me ? "Once you've logged a run, your own buff states show up here to pick from." : `<a class="link" href="#/">Pick your character</a> and your own logged buff states show up here to pick from.`} Until then, type the numbers you expect to have, then tick the debuffs on each monster below.</p>${manual}`;
-  view.innerHTML = `<h1>Monsters</h1><p class="muted">What everyone's hits have taught us, and what it means for the gear you bring.</p>
-    <div class="card" style="margin-top:1rem"><h3>Plan a fight</h3>${starter}</div>
-    <div class="list rise" style="margin-top:1rem">${list.map((p) => monsterProfile(p, data.debuff_rates || [])).join("")}</div>
+  const list = Object.values(data.profiles);
+  if (!list.length) { view.innerHTML = `<h1>Bestiary</h1><div class="empty">${data.status === "fitting" ? "Working out the first estimates." : "Nothing logged yet."}</div>`; return; }
+  const done = list.filter((p) => monsterState(p).rank >= 2).length;
+  view.innerHTML = `<h1>Bestiary</h1><p class="muted">${num(list.length)} monster${list.length === 1 ? "" : "s"} measured from everyone's hits, ${num(done)} with a final DEF.</p>
+    <div class="card" style="margin-top:1rem">
+      <input type="text" id="b-find" placeholder="Find a monster or zone" value="${esc(bestiary.q)}" aria-label="Find a monster or zone" style="max-width:22rem">
+      <div class="tablewrap"><table class="bestiary"><thead id="b-head"></thead><tbody id="b-rows"></tbody></table></div></div>
     <p class="muted small" style="margin-top:1.5rem"><a class="link" href="data">Model details</a>: every fit, segment check, anomaly and damage spread behind these numbers.</p>`;
-  const refresh = () => {
-    store.set("slog-plan", plan);
-    view.querySelectorAll("[data-monster]").forEach((card) => (card.querySelector("[data-result]").innerHTML = planResult(data.profiles[card.dataset.monster])));
+  const draw = () => {
+    store.set("slog-bestiary", bestiary);
+    $("b-head").innerHTML = bestiaryHead();
+    $("b-rows").innerHTML = bestiaryRows(list);
+    view.querySelectorAll("[data-sort]").forEach((b) => (b.onclick = () => {
+      bestiary.flip = bestiary.sort === b.dataset.sort ? !bestiary.flip : false;
+      bestiary.sort = b.dataset.sort;
+      draw();
+    }));
   };
-  const typed = () => { plan.from = null; plan.sub = ""; view.querySelectorAll(".loadout").forEach((t) => t.classList.remove("on")); refresh(); };
-  $("p-attack").oninput = (e) => { plan.attack = e.target.value; typed(); };
-  $("p-accuracy").oninput = (e) => { plan.accuracy = e.target.value; typed(); };
-  $("p-class").onchange = (e) => { plan.cls = e.target.value; typed(); };
-  view.querySelectorAll(".loadout").forEach((b) => (b.onclick = () => {
-    const l = sets[Number(b.dataset.set)];
-    Object.assign(plan, { attack: Math.round(l.ws_attack ?? l.melee_attack ?? 0) || "", accuracy: l.accuracy != null ? Math.round(l.accuracy) : "",
-                          sub: l.acc_sub != null ? Math.round(l.acc_sub) : "", cls: l.weapon_class, from: setKey(l) });
-    view.querySelectorAll(".loadout").forEach((t) => t.classList.toggle("on", t === b));
-    $("p-attack").value = plan.attack; $("p-accuracy").value = plan.accuracy; $("p-class").value = plan.cls;
-    refresh();
-  }));
-  view.querySelectorAll(".toggle[data-tag]").forEach((b) => (b.onclick = () => {
-    const tags = (plan.tags[b.dataset.target] = plan.tags[b.dataset.target] || []);
-    const at = tags.indexOf(b.dataset.tag);
-    at < 0 ? tags.push(b.dataset.tag) : tags.splice(at, 1);
-    b.classList.toggle("on", at < 0);
-    refresh();
-  }));
+  $("b-find").oninput = (e) => { bestiary.q = e.target.value; store.set("slog-bestiary", bestiary); $("b-rows").innerHTML = bestiaryRows(list); };
+  draw();
+}
+
+async function monsterPage(token, name) {
+  view.innerHTML = `<div class="empty">Loading…</div>`;
+  let data;
+  try { data = await api("api/profiles"); } catch (e) { view.innerHTML = `<div class="empty">Couldn't load this monster.</div>`; return; }
+  if (token !== renderToken) return;
+  showFit(data.fitting);
+  const back = `<a class="link small" href="#/monsters">‹ Bestiary</a>`;
+  const p = data.profiles[name] || Object.values(data.profiles).find((x) => baseName(x.target) === name);
+  if (!p) { view.innerHTML = `${back}<h1>${esc(name)}</h1><div class="empty">Nothing is known about this one yet. It shows up here once someone has logged hits on it.</div>`; return; }
+  let runs = [];
+  if (me) { try { runs = await api(`api/runs?uploader=${encodeURIComponent(me.uploader)}`); } catch (e) {} }
+  if (token !== renderToken) return;
+  runs = runs.filter((r) => r.player === me.player && r.targets.includes(baseName(p.target))).slice(0, 8);
+
+  const by = (state, players) => state === "verified" ? "verified" : state === "measured" ? `from ${players.length === 1 ? esc(players[0]) : "one player"} only` : "";
+  const sub = (label, extra) => [label, extra].filter(Boolean).join(" · ");
+  const def = p.def ? `<div class="stat"><span class="v num">${p.confident ? "" : "~"}${num(p.def)}</span><span class="muted small">${sub(`DEF · ${num(p.def_low)}–${num(p.def_high)}`, by(p.def_state, p.def_measured_by || []))}</span></div>`
+    : `<div class="stat"><span class="v muted">?</span><span class="muted small">DEF: ${esc((p.def_status || "need more hits").split(":")[0])}</span></div>`;
+  const eva = p.eva ? `<div class="stat"><span class="v num">${num(p.eva)}</span><span class="muted small">${sub("Evasion", by(p.eva_state, p.eva_measured_by || []))}</span></div>`
+    : p.eva_max ? `<div class="stat"><span class="v num">≤ ${num(p.eva_max)}</span><span class="muted small">Evasion (upper limit: everyone was at the hit cap)</span></div>`
+    : `<div class="stat"><span class="v muted">?</span><span class="muted small">Evasion: need more swings</span></div>`;
+  const hpInfo = hpText(p);
+  const hp = hpInfo ? `<div class="stat" title="${esc(hpInfo.title)}"><span class="v num">${esc(hpInfo.value)}</span><span class="muted small">${esc(hpInfo.note)}</span></div>` : "";
+
+  const signed = (v, digits) => `${v > 0 ? "+" : ""}${num(v, digits)}`;
+  const effects = Object.entries(p.def_effects || {}).map(([tag, pct]) => [tag, `${signed(pct, 1)}% DEF`, ""])
+    .concat(Object.entries(p.def_variable || {}).map(([tag, seen]) => [tag, `${rangeText([seen.strongest, seen.weakest])} DEF`,
+      `Varies with who casts it. Measured ${seen.applications.length} time${seen.applications.length === 1 ? "" : "s"}.`]))
+    .concat(Object.entries(p.eva_effects || {}).map(([tag, off]) => [tag, `${signed(off)} Evasion`, ""]));
+  const debuffs = effects.length
+    ? `<div class="tablewrap"><table><tr><th>Debuff</th><th class="r">Effect</th><th></th></tr>
+        ${effects.map(([tag, text, note]) => `<tr><td>${esc(tag)}</td><td class="r num">${esc(text)}</td><td class="muted small">${esc(note)}</td></tr>`).join("")}</table></div>`
+    : `<div class="muted small">No debuff has been measured on it yet.</div>`;
+  const rates = (data.debuff_rates || []).filter((r) => r.target === p.target && r.land_rate != null);
+  const landing = rates.length ? `<div class="card"><h3>How often debuffs land</h3><div class="tablewrap"><table><tr><th>Action</th><th class="r">Tries</th><th class="r">Landed</th><th class="r">Resisted</th><th class="r">Missed</th></tr>
+    ${rates.map((r) => `<tr><td>${esc(r.action)}</td><td class="r num">${num(r.casts)}</td><td class="r num">${num(r.land_rate)}%</td><td class="r num">${num(r.resisted + r.no_effect)}</td><td class="r num">${num(r.missed)}</td></tr>`).join("")}</table></div></div>` : "";
+  const mine = runs.length ? `<div class="card"><h3>Your runs against it</h3><div class="list" style="gap:.3rem">
+    ${runs.map((r) => { const w = when(r.start); return `<a class="link" href="#/run/${encodeURIComponent(r.uploader)}/${encodeURIComponent(r.session)}">${esc(w.weekday)} ${w.day} ${esc(w.month)}, ${esc(w.time)} · ${esc(r.zones.join(", ") || "Unknown area")} · ${esc(r.jobs.join(", ") || "?")}</a>`; }).join("")}</div></div>` : "";
+  const facts = [(p.zones || []).join(", "), p.last_seen ? `last logged ${ago(Date.now() / 1000 - p.last_seen)}` : "",
+                 `${num(p.hits)} hits and ${num(p.swings)} swings logged`].filter(Boolean).join(" · ");
+
+  view.innerHTML = `${back}
+    <div class="monster-head" style="margin-top:.4rem"><h1 style="margin:0">${esc(p.target)}</h1>${monsterBadge(p)}</div>
+    <p class="muted">${esc(facts)}</p>
+    <div class="list rise" style="margin-top:1rem">
+      <div class="card"><div class="stats">${def}${eva}${hp}</div>
+        ${(p.notes || []).map((n) => `<div class="note warn small">${esc(n)}</div>`).join("")}</div>
+      <div class="card"><h3>Debuffs measured on it</h3>${debuffs}</div>
+      ${landing}${mine}</div>`;
 }
 
 // ---------------------------------------------------------------- setup, on rails
@@ -700,11 +699,12 @@ function route() {
   const token = ++renderToken;
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   const page = parts[0] || "runs";
-  document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("on", a.dataset.nav === (page === "run" ? "runs" : page)));
+  document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("on", a.dataset.nav === (page === "run" ? "runs" : page === "monster" ? "monsters" : page)));
   showWho();
   window.scrollTo(0, 0);
   if (page === "run" && parts[1] && parts[2]) runPage(token, parts[1], parts[2]);
   else if (page === "monsters") monsters(token);
+  else if (page === "monster" && parts[1]) monsterPage(token, parts.slice(1).join("/"));
   else if (page === "setup") setupPage(token);
   else home(token);
 }

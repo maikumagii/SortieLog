@@ -31,6 +31,7 @@ class Store:
                     self._conn.execute(f'ALTER TABLE events ADD COLUMN "{column}" {_sql_type(column)}')
             self._conn.execute("CREATE INDEX IF NOT EXISTS events_session ON events(session)")
             self._conn.execute("CREATE INDEX IF NOT EXISTS events_kind_target ON events(kind, target)")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS events_t ON events(t)")   # "the last few minutes" lookups
             # Retried uploads resend rows; (uploader, session, seq) identifies a row. NULL seq is never deduped.
             self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS events_dedupe ON events(uploader, session, seq)")
             # Bumped whenever stored rows are edited (not just added), so cached analyses refresh.
@@ -156,6 +157,16 @@ class Store:
             del row["changed"], row["part"]
         return rows
 
+    def session_rows(self, uploader, session):
+        """Every row of one session, oldest first (uploader and session may be None)."""
+        clauses, params = [], []
+        for column, value in (("uploader", uploader), ("session", session)):
+            clauses.append(f"{column} IS NULL" if value is None else f"{column} = ?")
+            params += [] if value is None else [value]
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(
+                "SELECT * FROM events WHERE " + " AND ".join(clauses) + " ORDER BY id", params).fetchall()]
+
     def session_sizes(self):
         """(uploader, session, rows) for every session; answered from the upload index alone."""
         with self._lock:
@@ -243,7 +254,7 @@ class Store:
     def latest_states(self, since):
         """Each player's most recent own row against a target (hits, swings, weapon skills, or the
         addon's status heartbeat), newer than `since`."""
-        sql = ("SELECT * FROM events WHERE id IN (SELECT MAX(id) FROM events WHERE is_me = 1 AND target IS NOT NULL "
+        sql = ("SELECT * FROM events WHERE id IN (SELECT MAX(id) FROM events INDEXED BY events_t WHERE is_me = 1 AND target IS NOT NULL "
                "AND kind IN ('melee', 'melee_miss', 'ws', 'state') AND t >= ? GROUP BY uploader, actor)")
         with self._lock:
             return [dict(r) for r in self._conn.execute(sql, [since]).fetchall()]

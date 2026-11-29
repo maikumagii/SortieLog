@@ -381,8 +381,15 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
         return dmg + theta[0] if use_dmg else math.exp(theta[0])
 
     def make_nll(dataset):
+        # Hits at the same Attack, debuffs and weapon DMG share their pDIF range, so that part is
+        # worked out once per group instead of once per hit. This loop is where a fit spends its time.
+        grouped = defaultdict(list)
+        for damage, attack, tag_ids, dmg in dataset:
+            grouped[(attack, tuple(tag_ids), dmg)].append(damage)
+        grouped = list(grouped.items())
+
         def nll(theta):
-            return _penalty(theta) + _data_nll(theta, dataset)
+            return _penalty(theta) + _data_nll(theta, grouped)
         return nll
 
     def _penalty(theta):
@@ -411,17 +418,28 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
                 total += 1e4 * (log_b - math.log(b_range[1])) ** 2
         return total
 
-    def _data_nll(theta, dataset):
+    def _data_nll(theta, grouped):
         log_def = theta[1]
         mix = _mix(theta[2 + n_tags], theta[3 + n_tags])
+        keep, log, exp = 1 - OUTLIER_SHARE, math.log, math.exp
         total = 0.0
-        for damage, attack, tag_ids, dmg in dataset:
+        for (attack, tag_ids, dmg), damages in grouped:
             base = base_of(theta, dmg)
-            defense = math.exp(log_def + sum(theta[2 + k] for k in tag_ids))
-            lower, upper = _bounds(attack / defense - correction)
-            density = sum(q * _pdif_density(damage / (m * base), lower, upper) / (m * base)
-                          for q, m in zip(mix, MULTIPLIERS))
-            total -= math.log((1 - OUTLIER_SHARE) * density + uniform)
+            lower, upper = _bounds(attack / exp(log_def + sum(theta[2 + k] for k in tag_ids)) - correction)
+            scale = 1.0 / ((upper - lower) * (R_HI - R_LO))
+            parts = [(q * scale / (m * base), m * base * upper, m * base * lower) for q, m in zip(mix, MULTIPLIERS)]
+            for damage in damages:
+                density = 0.0
+                for weight, top, bottom in parts:   # _pdif_density(damage / (m * base), lower, upper) / (m * base)
+                    r_lo = damage / top
+                    if r_lo < R_LO:
+                        r_lo = R_LO
+                    r_hi = R_HI
+                    if bottom > 0 and damage < R_HI * bottom:
+                        r_hi = damage / bottom
+                    if r_hi > r_lo:
+                        density += weight * log(r_hi / r_lo)
+                total -= log(keep * density + uniform)
         return total
 
     nll = make_nll(data)
@@ -645,6 +663,7 @@ def current_state(fit, samples, level_diff, weapon_class):
 
 # ---------------------------------------------------------------- fit cache and locking
 
+FIT_MAX_HITS = 1500        # a DEF fit locks from 300 hits; five times that is plenty, and fit time grows with hits
 LOCK_MIN_HITS = 300        # DEF: a fit anchored on weapon DMG, 90%+ confident within +/-5%
 LOCK_MIN_SWINGS = 400      # EVA: an estimate within +/-2%, or a hit-capped bound from 600+ swings
 LOCK_CONFIDENCE = 90.0
@@ -718,13 +737,14 @@ def _cached_fit(cache, key, samples, compute, lockable, pinned=0):
     n = len(samples)
     if cache is None:
         return compute(), {"cached": False, "locked": False}
-    data_hash = _hash_samples(key, samples)
     entry = cache.fit_get(key)
     if entry:
         limit = max(UNLOCKED_MIN, REFRESH_SHARE * entry["n"])
         frozen = bool(not entry["locked"] and (pinned == 2 or (
             pinned and entry["fit"].get("status", "").startswith(_USABLE))))
-        if entry["locked"] or frozen or entry["hash"] == data_hash or 0 <= n - entry["n"] < limit:
+        # (the fingerprint is only worked out when the cheaper tests don't settle it)
+        if (entry["locked"] or frozen or 0 < n - entry["n"] < limit
+                or (n == entry["n"] and entry["hash"] == _hash_samples(key, samples))):
             done = entry["locked"] or frozen
             info = {"cached": True, "locked": entry["locked"], "locked_n": entry["locked_n"],
                     "frozen": frozen, "fitted_n": entry["n"],
@@ -736,7 +756,7 @@ def _cached_fit(cache, key, samples, compute, lockable, pinned=0):
                 {"cached": True, "locked": False, "frozen": True, "fitted_n": 0, "refresh_after": None})
     fit = compute()
     locked = bool(lockable(fit, n))
-    cache.fit_put(key, data_hash, n, locked, n if locked else None, fit)
+    cache.fit_put(key, _hash_samples(key, samples), n, locked, n if locked else None, fit)
     return fit, {"cached": False, "locked": locked, "locked_n": n if locked else None, "new_since_lock": 0,
                  "refresh_after": None if locked else max(UNLOCKED_MIN, int(REFRESH_SHARE * n))}
 
@@ -775,11 +795,9 @@ def _eva_lockable(fit, n):
     return fit.get("status", "").startswith("hit-capped") and n >= 1.5 * LOCK_MIN_SWINGS
 
 
-def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None):
-    """One fit per player, target and weapon type. Hits with and without weapon DMG on the row
-    are fitted separately (the DMG ones as DMG + fSTR, the others within the type's range).
-    With a cache, unchanged or locked targets aren't refit."""
-    casts = cast_timelines(rows) if casts is None else casts
+def defense_samples(rows):
+    """Own non-critical main-hand hits, grouped for the DEF fits:
+    {(player, target, weapon, has weapon DMG): [sample, ...]}."""
     groups = defaultdict(list)
     for row in rows:
         if (row.get("kind") != "melee" or not row.get("is_me") or row.get("crit")
@@ -795,6 +813,16 @@ def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None):
                             "tags": relevant_tags(row, DEF_PATTERNS), "t": row.get("t") or 0,
                             "dmg": float(dmg) if dmg else None, "mob": row.get("target_id"),
                             "hpp": row.get("target_hpp")})
+    return groups
+
+
+def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None, groups=None):
+    """One fit per player, target and weapon type. Hits with and without weapon DMG on the row
+    are fitted separately (the DMG ones as DMG + fSTR, the others within the type's range).
+    With a cache, unchanged or locked targets aren't refit. `groups` (from defense_samples)
+    can be passed instead of rows."""
+    casts = cast_timelines(rows) if casts is None else casts
+    groups = defense_samples(rows) if groups is None else groups
     out = []
     keys = sorted(groups)
     pinned = _pinned_targets(cache, "DEF", level_diff)
@@ -808,6 +836,8 @@ def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None):
             report = lambda text, fraction, label=label, number=number: progress(
                 f"{label}: {text}", (number - 1 + fraction) / len(keys))
         key = f"DEF|{player}|{target}|{weapon}|{int(has_dmg)}|{level_diff}"
+        if len(samples) > FIT_MAX_HITS:   # the earliest ones, so later hits don't change what's fitted
+            samples = sorted(samples, key=lambda s: s["t"])[:FIT_MAX_HITS]
         stored = cache.fit_get(key) if cache is not None else None
         if stored and any(variable_tags({e["tag"]}) for e in stored["fit"].get("effects") or []) or (
                 stored and variable_tags(set(stored["fit"].get("folded") or []))):
@@ -969,12 +999,19 @@ def fit_evasion_one(samples, level_diff=0):
     data = [(s["hit"], s["acc"], s["cap"], [index[t] for t in s["tags"] if t in index]) for s in kept]
     shift = 2 * level_diff
 
+    # The tally: swings and hits at each (Accuracy, hit cap, debuffs up). The fit needs nothing
+    # else, so its cost depends on how many different Accuracy values there were, not on swings.
+    tally = defaultdict(lambda: [0, 0])
+    for hit, acc, cap, tag_ids in data:
+        tally[(acc, cap, tuple(tag_ids))][0 if hit else 1] += 1
+    cells = [(acc, cap, tag_ids, hits, misses) for (acc, cap, tag_ids), (hits, misses) in tally.items()]
+
     def nll(theta):
         total = 0.0
-        for hit, acc, cap, tag_ids in data:
+        for acc, cap, tag_ids, hits, misses in cells:
             evasion = theta[0] + sum(theta[1 + k] for k in tag_ids)
             rate = min(max(75 + (acc - evasion) / 2 - shift, HIT_FLOOR), cap) / 100
-            total -= math.log(rate if hit else 1 - rate)
+            total -= hits * math.log(rate) + misses * math.log(1 - rate)
         return total
 
     accs = [a for _, a, _, _ in data]
@@ -1017,7 +1054,13 @@ def fit_evasion_one(samples, level_diff=0):
         rate = min(max(75 + (acc - evasion) / 2 - shift, HIT_FLOOR), cap) / 100
         return -math.log(rate if hit else 1 - rate)
 
-    hit_curves = [[swing_nll(item, extra) for extra in EVA_GRID] for item in data]
+    curves = {}   # one curve per distinct swing, shared by every swing like it
+    hit_curves = []
+    for item in data:
+        key = (item[0], item[1], item[2], tuple(item[3]))
+        if key not in curves:
+            curves[key] = [swing_nll(item, extra) for extra in EVA_GRID]
+        hit_curves.append(curves[key])
 
     result = {"swings": len(kept), "dropped": dropped, "folded": folded, "effects": effects,
               "accuracy_check": _accuracy_check(data, point, shift),
@@ -1036,8 +1079,8 @@ def fit_evasion_one(samples, level_diff=0):
     return result
 
 
-def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None):
-    casts = cast_timelines(rows) if casts is None else casts
+def evasion_samples(rows):
+    """Own melee swings with Accuracy logged, grouped for the Evasion fits: {(player, target): [sample, ...]}."""
     groups = defaultdict(list)
     for row in rows:
         kind = row.get("kind")
@@ -1059,6 +1102,12 @@ def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None):
         groups[key].append({"hit": kind == "melee", "acc": float(acc), "cap": cap, "hand": hand,
                             "tags": relevant_tags(row, EVA_PATTERNS), "t": row.get("t") or 0,
                             "mob": row.get("target_id"), "hpp": row.get("target_hpp")})
+    return groups
+
+
+def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None, groups=None):
+    casts = cast_timelines(rows) if casts is None else casts
+    groups = evasion_samples(rows) if groups is None else groups
     out = []
     pinned = _pinned_targets(cache, "EVA", level_diff)
     for number, ((player, target), samples) in enumerate(sorted(groups.items()), 1):

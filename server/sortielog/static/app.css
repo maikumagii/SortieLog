@@ -265,3 +265,10 @@ details.inline[open] > summary { margin-bottom: .4rem; }
 @media (max-width: 560px) { .run .when { width: 4rem; } .copyrow { flex-wrap: wrap; } .copyrow .what { width: 100%; } }
 
 .note.warn { margin-top: .5rem; padding: .4rem .6rem; border-left: 3px solid var(--warn); color: var(--muted); }
+
+/* bestiary */
+.bestiary th { white-space: nowrap; }
+.bestiary td { white-space: nowrap; padding-top: .5rem; padding-bottom: .5rem; }
+.bestiary .strong { font-weight: 600; }
+button.sort { background: none; border: 0; padding: 0; font: inherit; color: var(--muted); cursor: pointer; }
+button.sort:hover, button.sort.on { color: var(--text); }
