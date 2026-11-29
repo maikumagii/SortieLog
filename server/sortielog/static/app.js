@@ -63,15 +63,18 @@ function closeMenu() {
   $("menu").hidden = true;
   $("who").setAttribute("aria-expanded", "false");
 }
-async function openMenu() {
+// The character list the menu last saw, so it opens at once; it's refreshed each time it opens.
+// (The list can take seconds while new hits are arriving on a small server.)
+let knownPlayers = null;
+function drawMenu(players) {
   const menu = $("menu");
-  let players = [];
-  try { players = await api("api/players"); } catch (e) {}
+  const at = [...menu.querySelectorAll(".menu-item")].indexOf(document.activeElement);
   const current = (p) => me && p.uploader === me.uploader && p.player === me.player;
+  const runs = (p) => (p.runs == null ? "" : `<span class="muted small"> · ${p.runs} run${p.runs === 1 ? "" : "s"}</span>`);
   menu.innerHTML = `${account.account ? `<div class="menu-head"><span class="muted small">Signed in as</span><strong>${esc(account.account)}</strong></div>` : ""}
     ${players.length ? `<div class="menu-label">${account.account ? "Your Characters" : "Characters"}</div>` : ""}
     ${players.map((p, i) => `<button class="menu-item" role="menuitemradio" aria-checked="${current(p)}" data-i="${i}">
-      <span class="avatar small">${esc(p.player[0] || "?")}</span><span class="grow">${esc(p.player)}<span class="muted small"> · ${p.runs} run${p.runs === 1 ? "" : "s"}</span></span>
+      <span class="avatar small">${esc(p.player[0] || "?")}</span><span class="grow">${esc(p.player)}${runs(p)}</span>
       ${current(p) ? '<span class="tick-mark" aria-hidden="true">✓</span>' : ""}</button>`).join("")}
     <a class="menu-item" role="menuitem" href="#/setup"><span class="avatar small plus">+</span><span class="grow">Add a Character</span></a>
     ${account.account ? `<div class="menu-sep"></div>
@@ -81,10 +84,23 @@ async function openMenu() {
   menu.querySelectorAll("a.menu-item").forEach((a) => (a.onclick = closeMenu));
   const out = menu.querySelector("[data-out]");
   if (out) out.onclick = () => { closeMenu(); signOut(); };
+  const items = [...menu.querySelectorAll(".menu-item")];
+  return at >= 0 ? items[at] : null;   // where the keyboard was, after a redraw
+}
+function openMenu() {
+  const menu = $("menu");
+  // Until the list comes back: the one from last time, or your account's characters.
+  const mine = account.account ? account.characters.map((player) => ({ uploader: account.account, player, runs: null })) : [];
+  const meantime = knownPlayers || (mine.length ? mine : me ? [Object.assign({ runs: null }, me)] : []);
+  drawMenu(meantime);
   menu.hidden = false;
   $("who").setAttribute("aria-expanded", "true");
   const first = menu.querySelector('[aria-checked="true"]') || menu.querySelector(".menu-item");
   if (first) first.focus();
+  api("api/players").then((players) => {
+    knownPlayers = players;
+    if (!menu.hidden) { const focus = drawMenu(players); if (focus) focus.focus(); }
+  }).catch(() => {});
 }
 $("who").onclick = (e) => { e.stopPropagation(); $("menu").hidden ? openMenu() : closeMenu(); };
 document.addEventListener("click", (e) => { if (!$("menu").hidden && !e.target.closest(".menuwrap")) closeMenu(); });
@@ -105,7 +121,7 @@ async function signOut() {
   button.disabled = true;
   if (page) { page.disabled = true; page.innerHTML = `<span class="spin" aria-hidden="true"></span>Signing Out…`; }
   try { await post("api/account/signout"); } catch (e) {}
-  freshKey = null; me = null; store.set("slog-player", null);
+  freshKey = null; me = null; knownPlayers = null; store.set("slog-player", null);
   account = Object.assign({}, account, { account: null, characters: [], has_key: false });
   button.disabled = false;
   signedOutNote = true;
@@ -206,7 +222,7 @@ const seenRuns = {};   // runs already listed, so a run page can show its header
 async function home(token) {
   if (account.accounts && !account.account) return signInPage(token);
   let players;
-  try { players = await api("api/players"); }
+  try { players = knownPlayers = await api("api/players"); }
   catch (e) { view.innerHTML = `<div class="empty">Couldn't reach the server. It'll retry when you reload.</div>`; return; }
   if (token !== renderToken) return;
   if (!players.length) return account.account ? noCharactersYet() : welcome();
