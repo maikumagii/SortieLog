@@ -12,17 +12,20 @@
 <body>
 <header class="topbar">
   <a class="brand" href="#/">Sortie<b>Log</b></a>
-  <nav>
-    <a href="#/" data-nav="runs">My runs</a>
-    <a href="#/monsters" data-nav="monsters">Bestiary</a>
-    <a href="#/setup" data-nav="setup">Set up</a>
-  </nav>
   <span class="spacer"></span>
+  <button id="theme" class="theme-toggle" title="Switch between dark and light"><span id="theme-icon" aria-hidden="true">☀</span> <span id="theme-word">Light</span></button>
   <button id="who" class="who" hidden></button>
-  <button id="theme" title="Switch between dark and light">Light</button>
 </header>
 <div id="fitbar" class="fitbar" hidden>
   <div class="track"><div class="fill" id="fitfill"></div></div><span id="fittext"></span>
+</div>
+<div class="tabsbar">
+  <nav class="tabs" aria-label="Sections">
+    <a class="tab" href="#/" data-nav="runs">My Runs</a>
+    <a class="tab" href="#/monsters" data-nav="monsters">Bestiary</a>
+    <a class="tab" href="#/benchmark" data-nav="benchmark">Benchmark</a>
+    <a class="tab" href="#/setup" data-nav="setup">Set Up</a>
+  </nav>
 </div>
 <main class="content" id="view"></main>
 <script src="static/app.js"></script>

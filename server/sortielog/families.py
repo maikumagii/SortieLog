@@ -5,7 +5,7 @@ either carries a Family field, or is itself the family's page (looking up "Gabbr
 "Category:Gabbrath"). Each monster is looked up once and the answer is kept in the database (a
 missing page is kept too, and tried again after a week), so the wiki sees one request per
 monster. Two groups the wiki has no pages for are fixed here (GROUPS); otherwise nothing is
-read from the name, and a monster the wiki doesn't list is "Not listed" until someone sets it
+read from the name, and a monster the wiki doesn't list is "Not Listed" until someone sets it
 by hand, which also wins over the wiki:
 
     docker compose exec sortielog python -m sortielog.admin set-family --target "Volte Monk" --family "Volte"
@@ -18,7 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-UNSORTED = "Not listed"
+UNSORTED = "Not Listed"
 
 # Groups the wiki has no pages for, decided by hand rather than guessed. The Dynamis elemental
 # Circles and Halos go together. Volte monsters look like Fomor but don't share their
@@ -32,7 +32,7 @@ def base_name(label):
 
 
 def family_of(label, overrides=None, wiki=None):
-    """Set by hand, else what the wiki lists, else one of the agreed groups, else "Not listed"."""
+    """Set by hand, else what the wiki lists, else one of the agreed groups, else "Not Listed"."""
     name = base_name(label)
     if overrides and name in overrides:
         return overrides[name]

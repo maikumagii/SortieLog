@@ -15,7 +15,8 @@ Commands (//slog ...):
   udp on|off                  Toggle live UDP push (LAN only).
   host <ip-or-name> [port]    Set the server address (default port 5140).
   token <key>|clear           Your player key (http upload, and UDP if the server requires it).
-  flag <name> [on|off]        Manual context flags (frailty, aria, sv_aria, ...).
+  flag <name> [on|off]        Manual context flags (frailty, aria, sv_aria, ...). "flag bench" marks a
+                              benchmark: a fight on something weak enough that your hits are capped.
   flags                       List active flags.  "flag clear" removes all.
   note <text>                 Write a free-text note row.
   hud on|off                  In-game advice box for your target (drag to move).
@@ -31,7 +32,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.6.5'
+_addon.version = '0.6.6'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -40,7 +41,7 @@ local res = require('resources')
 local packets = require('packets')
 local socket = require('socket')
 
-local SCHEMA_VERSION = 5   -- 5: every source of party damage on a monster is logged or totalled
+local SCHEMA_VERSION = 6   -- 6: damage totals carry a name (spell, skillchain, added effect), melee totals count rounds, party weapon skills carry TP
 local COLUMNS = {
     'v', 't', 'session', 'seq', 'zone', 'kind', 'actor', 'actor_id', 'is_me', 'target', 'target_id',
     'target_hpp', 'ws', 'damage', 'crit', 'hand', 'msg', 'tp', 'job', 'buffs', 'mob_status',
@@ -139,6 +140,16 @@ local MSG_ADDED_DAMAGE = id_set({ 161, 163, 229 })            -- "Additional eff
 local MSG_SKILLCHAIN = id_set({ 196, 223, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301,
                                 302, 732, 767, 768 })
 local MSG_SKILLCHAIN_HEAL = id_set({ 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 769, 770 })
+-- Which skillchain each of those messages announces.
+local SKILLCHAIN_NAMES = {
+    [288] = 'Light', [289] = 'Darkness', [290] = 'Gravitation', [291] = 'Fragmentation', [292] = 'Distortion',
+    [293] = 'Fusion', [294] = 'Compression', [295] = 'Liquefaction', [296] = 'Induration', [297] = 'Reverberation',
+    [298] = 'Transfixion', [299] = 'Scission', [300] = 'Detonation', [301] = 'Impaction', [302] = 'Cosmic Elucidation',
+    [732] = 'Universal Enlightenment', [767] = 'Radiance', [768] = 'Umbra',
+    [385] = 'Light', [386] = 'Darkness', [387] = 'Gravitation', [388] = 'Fragmentation', [389] = 'Distortion',
+    [390] = 'Fusion', [391] = 'Compression', [392] = 'Liquefaction', [393] = 'Induration', [394] = 'Reverberation',
+    [395] = 'Transfixion', [396] = 'Scission', [397] = 'Detonation', [398] = 'Impaction', [769] = 'Radiance', [770] = 'Umbra',
+}
 local WALL_WINDOW = 6
 
 local state = {
@@ -162,6 +173,8 @@ local state = {
     advice = nil,
     suggested = nil, suggested_since = 0, applied_mode = nil,
     last_heartbeat = 0,
+    tp_peak = {},        -- [mob_id] = highest TP seen on a party member since their last weapon skill
+    tp_hold = {},        -- [mob_id] = time before which their TP readings are ignored
     item_used = nil,     -- { id, t }: the last item you used, until it's known whether it was food
     food = nil,          -- name of the food you're under, when the addon saw you eat it
     food_zone = nil,     -- zone the food row was last logged in (it's logged again in each zone)
@@ -571,6 +584,7 @@ local function http_enqueue(line)
 end
 
 local tally_add, tally_flush   -- defined with the damage totals below
+local party_tp_used            -- defined with the action handling below
 local LEAN_KINDS = { melee = true, melee_miss = true, ranged = true, ranged_miss = true }
 
 local function emit(row)
@@ -673,13 +687,15 @@ end
 
 local TALLY_SECONDS = 30
 
-tally_add = function(actor_id, actor_name, mob, source, outcome, damage)
-    local key = actor_id .. ':' .. mob.id .. ':' .. source
+-- `name` says what it was within its source: the spell or ability, the skillchain, the added
+-- effect. Each name is totalled on its own, so the server can list them.
+tally_add = function(actor_id, actor_name, mob, source, outcome, damage, name)
+    local key = actor_id .. ':' .. mob.id .. ':' .. source .. ':' .. (name or '')
     local now = socket.gettime()
     local t = state.tally[key]
     if not t then
-        t = { actor = actor_name, actor_id = actor_id, target = mob.name, target_id = mob.id, source = source,
-              swings = 0, hits = 0, crits = 0, damage = 0, best = 0, first = now }
+        t = { actor = actor_name, actor_id = actor_id, target = mob.name, target_id = mob.id, source = source, name = name,
+              swings = 0, hits = 0, crits = 0, damage = 0, best = 0, rounds = 0, first = now }
         state.tally[key] = t
     end
     t.last = now
@@ -691,6 +707,16 @@ tally_add = function(actor_id, actor_name, mob, source, outcome, damage)
         if damage > t.best then t.best = damage end
         if outcome == 'crit' then t.crits = t.crits + 1 end
     end
+    return t
+end
+
+-- The name of your own enspell, if one is up: the game's "additional effect" message doesn't say.
+local function my_enspell()
+    local player = windower.ffxi.get_player()
+    for _, id in ipairs(player and player.buffs or {}) do
+        local buff = res.buffs[id]
+        if buff and buff.en and buff.en:match('^En%l') then return buff.en end
+    end
 end
 
 -- Skillchain and additional-effect damage riding on a hit, weapon skill or spell.
@@ -698,11 +724,12 @@ local function tally_added(actor_id, actor_name, mob, action)
     if not action.has_add_effect then return end
     local msg, amount = action.add_effect_message, action.add_effect_param or 0
     if MSG_SKILLCHAIN[msg] then
-        tally_add(actor_id, actor_name, mob, 'skillchain', 'hit', amount)
+        tally_add(actor_id, actor_name, mob, 'skillchain', 'hit', amount, SKILLCHAIN_NAMES[msg])
     elseif MSG_SKILLCHAIN_HEAL[msg] then
-        tally_add(actor_id, actor_name, mob, 'skillchain', 'hit', -amount)   -- it absorbed the element
+        tally_add(actor_id, actor_name, mob, 'skillchain', 'hit', -amount, SKILLCHAIN_NAMES[msg])   -- it absorbed the element
     elseif MSG_ADDED_DAMAGE[msg] then
-        tally_add(actor_id, actor_name, mob, 'added', 'hit', amount)
+        local name = (msg == 161 and 'Drain') or (actor_id == state.me_id and my_enspell()) or 'Unclassified'
+        tally_add(actor_id, actor_name, mob, 'added', 'hit', amount, name)
     end
 end
 
@@ -718,7 +745,9 @@ tally_flush = function(force)
                target = t.target, target_id = t.target_id, target_hpp = mob and mob.name == t.target and mob.hpp or nil,
                damage = t.damage, crit = t.crits,
                detail = ('source=%s;swings=%d;hits=%d;best=%d;seconds=%d'):format(t.source, t.swings, t.hits, t.best,
-                                                                                  math.floor(t.last - t.first + 0.5)) })
+                                                                                  math.floor(t.last - t.first + 0.5))
+                   .. (t.rounds > 0 and (';rounds=' .. t.rounds) or '')
+                   .. (t.name and (';name=' .. t.name:gsub('[;=,]', ' ')) or '') })
     end
 end
 
@@ -894,6 +923,28 @@ end
 -- Action handling
 -------------------------------------------------------------------------------
 
+-- A party member's TP when they weapon skill. The party list is the only place it shows, and it
+-- lags, so the highest TP seen since their last weapon skill is used. Readings are ignored for
+-- a few seconds after one, while the list still shows the TP they just spent.
+local function party_tp_tick(now)
+    local party = windower.ffxi.get_party() or {}
+    for key, member in pairs(party) do
+        if type(member) == 'table' and type(key) == 'string' and key:match('^[pa]%d+$') and member.mob and member.tp then
+            local id = member.mob.id
+            if id ~= state.me_id and now >= (state.tp_hold[id] or 0) and member.tp > (state.tp_peak[id] or 0) then
+                state.tp_peak[id] = member.tp
+            end
+        end
+    end
+end
+
+party_tp_used = function(actor_id)
+    local peak = state.tp_peak[actor_id]
+    state.tp_peak[actor_id] = nil
+    state.tp_hold[actor_id] = socket.gettime() + 3
+    if peak and peak >= 1000 then return math.min(peak, 3000) end
+end
+
 local function ability_name(category, param)
     if category == CAT_SPELL then
         local spell = res.spells[param]
@@ -904,13 +955,13 @@ local function ability_name(category, param)
 end
 
 -- Adds up the damage in one action packet on monsters, under the given player and source.
-local function tally_actions(act, actor_id, actor_name, source)
+local function tally_actions(act, actor_id, actor_name, source, name)
     for _, target in ipairs(act.targets or {}) do
         local mob = monster_target(target.id)
         if mob then
             for _, action in ipairs(target.actions or {}) do
                 if MSG_DAMAGE[action.message] then
-                    tally_add(actor_id, actor_name, mob, source, 'hit', action.param)
+                    tally_add(actor_id, actor_name, mob, source, 'hit', action.param, name)
                 end
                 tally_added(actor_id, actor_name, mob, action)
             end
@@ -942,7 +993,8 @@ local function handle_action(act)
     local actor_name = actor and actor.name or tostring(actor_id)
     if category ~= CAT_WS and category ~= CAT_MELEE and category ~= CAT_RANGED then
         -- Spells, abilities, steps, trust and rune moves: their damage is only totalled.
-        tally_actions(act, actor_id, actor_name, category == CAT_SPELL and 'magic' or 'ability')
+        tally_actions(act, actor_id, actor_name, category == CAT_SPELL and 'magic' or 'ability',
+                      (category == CAT_SPELL or category == CAT_JA or category == CAT_STEP) and ability_name(category, act.param) or nil)
     end
 
     if category == CAT_WS then
@@ -955,6 +1007,8 @@ local function handle_action(act)
         if is_me and state.pending_ws and state.pending_ws.ws_id == act.param
             and socket.gettime() - state.pending_ws.t < 8 then
             tp = state.pending_ws.tp
+        elseif not is_me then
+            tp = party_tp_used(actor_id)
         end
         if is_me then
             state.pending_ws = nil
@@ -991,6 +1045,7 @@ local function handle_action(act)
         if category == CAT_MELEE and not settings.log_melee then return end
         if not is_me then
             -- Party members' swings are only totalled, never logged one by one.
+            local counted = false
             for _, target in ipairs(act.targets) do
                 local mob = monster_target(target.id)
                 if mob then
@@ -1003,13 +1058,21 @@ local function handle_action(act)
                         else
                             outcome = MSG_RANGED[msg]
                         end
-                        if outcome then tally_add(actor_id, actor_name, mob, 'melee', outcome, action.param) end
+                        if outcome then
+                            local total = tally_add(actor_id, actor_name, mob, 'melee', outcome, action.param)
+                            if not counted then   -- one packet is one attack round, however many swings it holds
+                                total.rounds = total.rounds + 1
+                                counted = true
+                            end
+                        end
                         tally_added(actor_id, actor_name, mob, action)
                     end
                 end
             end
             return
         end
+        local me_now = windower.ffxi.get_player()
+        local my_tp = me_now and me_now.vitals and me_now.vitals.tp or nil
         for _, target in ipairs(act.targets) do
             local mob = monster_target(target.id)
             if mob then
@@ -1035,6 +1098,7 @@ local function handle_action(act)
                         row.crit = crit
                         row.hand = action.animation
                         row.msg = msg
+                        row.tp = my_tp   -- your TP as the round landed: the server reads TP gained per hit from it
                         emit(row)
                     end
                     tally_added(actor_id, actor_name, mob, action)
@@ -1565,6 +1629,7 @@ local function advice_tick()
     automode_step(now)
     heartbeat(now)
     food_tick(now)
+    party_tp_tick(now)
 end
 
 -------------------------------------------------------------------------------

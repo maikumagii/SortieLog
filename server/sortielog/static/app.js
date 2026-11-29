@@ -22,11 +22,13 @@ function every(ms, fn) { timers.push(setInterval(fn, ms)); }
 
 function setTheme(light) {
   if (light) document.documentElement.dataset.theme = "light"; else delete document.documentElement.dataset.theme;
-  $("theme").textContent = light ? "Dark" : "Light";
+  themeLabel(light);
   try { localStorage.setItem("slog-theme", light ? "light" : "dark"); } catch (e) {}
 }
+// The button names the theme it switches to, with its icon.
+function themeLabel(light) { $("theme-icon").textContent = light ? "☾" : "☀"; $("theme-word").textContent = light ? "Dark" : "Light"; }
 $("theme").onclick = () => setTheme(document.documentElement.dataset.theme !== "light");
-$("theme").textContent = document.documentElement.dataset.theme === "light" ? "Dark" : "Light";
+themeLabel(document.documentElement.dataset.theme === "light");
 
 function showWho() {
   const button = $("who");
@@ -88,7 +90,7 @@ async function home(token) {
   if (!me && players.length === 1) pick(players[0], false);
   if (!me) return chooser(players);
   showWho();
-  view.innerHTML = `<div id="live"></div><div class="row"><h1>${esc(me.player)}'s runs</h1></div>
+  view.innerHTML = `<div id="live"></div><div class="row"><h1>${esc(me.player)}'s Runs</h1></div>
     <p class="muted">Each run is checked against what's known about the monsters you fought.</p>
     <div class="list rise" id="runs"><div class="empty">Loading…</div></div>`;
   let runs = (await api(`api/runs?uploader=${encodeURIComponent(me.uploader)}`)).filter((r) => r.player === me.player);
@@ -114,9 +116,9 @@ function welcome() {
 }
 function howItWorks() {
   return `<div class="hiw rise">
-    <div class="card"><span class="n">1</span><h3>The addon logs your hits</h3><p class="muted small">Damage, your Attack and Accuracy, and the debuffs on the monster. It uploads by itself while you play.</p></div>
-    <div class="card"><span class="n">2</span><h3>The server learns each monster</h3><p class="muted small">From everyone's hits it works out DEF, Evasion and what each debuff really does.</p></div>
-    <div class="card"><span class="n">3</span><h3>You get a report per run</h3><p class="muted small">"About 400 Attack under the cap." "Off hand needs 74 Accuracy." And an in-game box that says the same, live.</p></div>
+    <div class="card"><span class="n">1</span><h3>The Addon Logs Your Hits</h3><p class="muted small">Damage, your Attack and Accuracy, and the debuffs on the monster. It uploads by itself while you play.</p></div>
+    <div class="card"><span class="n">2</span><h3>The Server Learns Each Monster</h3><p class="muted small">From everyone's hits it works out DEF, Evasion and what each debuff really does.</p></div>
+    <div class="card"><span class="n">3</span><h3>You Get a Report per Run</h3><p class="muted small">"About 400 Attack under the cap." "Off hand needs 74 Accuracy." And an in-game box that says the same, live.</p></div>
   </div>`;
 }
 
@@ -135,9 +137,9 @@ function runCard(run, index) {
   const more = run.targets.length > 6 ? `<span class="badge">+${run.targets.length - 6} more</span>` : "";
   return `<a class="card run" href="#/run/${encodeURIComponent(run.uploader)}/${encodeURIComponent(run.session)}">
     <div class="when"><div class="muted small">${esc(w.weekday)}</div><div class="day">${w.day}</div><div class="muted small">${esc(w.month)}</div></div>
-    <div class="body"><h3>${esc(run.zones.join(", ") || "Unknown area")} ${index === 0 ? '<span class="badge info">Latest</span>' : ""}</h3>
+    <div class="body"><h3>${esc(run.zones.join(", ") || "Unknown Area")} ${index === 0 ? '<span class="badge info">Latest</span>' : ""}</h3>
       <div class="muted small">${esc(w.time)} · ${esc(duration(run.last - run.start))} · ${esc(run.jobs.join(", ") || "?")}
-        · ${num(run.weapon_skills)} weapon skills · ${num(run.swings)} swings</div>
+        · ${num(run.weapon_skills)} Weapon Skills · ${num(run.swings)} Swings</div>
       <div class="chips" style="margin-top:.5rem">${targets}${more}</div>
       ${index === 0 ? '<div id="headline" class="list" style="margin-top:.7rem"></div>' : ""}</div>
     <div class="go">›</div></a>`;
@@ -151,7 +153,7 @@ async function headline(run, token) {
   const tips = report.headline || [];
   $("headline").innerHTML = tips.length
     ? tips.map((t) => `<div class="tip warn"><span class="title">${esc(t.title)}</span> <span class="muted small">on ${esc(t.target)}</span></div>`).join("")
-    : (report.targets.some((t) => t.suggestions.some((s) => s.level === "good")) ? `<div class="tip good"><span class="title">Nothing to change</span> <span class="muted small">you were at the caps</span></div>` : "");
+    : (report.targets.some((t) => t.suggestions.some((s) => s.level === "good")) ? `<div class="tip good"><span class="title">Nothing to Change</span> <span class="muted small">you were at the caps</span></div>` : "");
 }
 
 async function live(token) {
@@ -165,7 +167,7 @@ async function live(token) {
     : advice ? advice.messages.map((m) => `<div>${esc(m)}</div>`).join("") : `<div class="muted">Still learning this monster. Keep hitting it.</div>`;
   const command = advice && advice.ws_command ? `<div class="tip"><span class="cmd"><code>//${esc(advice.ws_command)}</code>
     <button class="button small" data-copy="//${esc(advice.ws_command)}">Copy</button></span></div>` : "";
-  $("live").innerHTML = `<div class="card" style="margin-bottom:1.4rem"><div class="row"><span class="live-dot"></span><h3 style="margin:0">Right now: <a class="link" href="${monsterHref(mine.target)}">${esc(mine.target)}</a></h3>
+  $("live").innerHTML = `<div class="card" style="margin-bottom:1.4rem"><div class="row"><span class="live-dot"></span><h3 style="margin:0">Right Now: <a class="link" href="${monsterHref(mine.target)}">${esc(mine.target)}</a></h3>
     <span class="muted small">${esc(mine.context === "none" ? "no debuffs on it" : mine.context.replaceAll(";", ", "))}</span></div>
     <div style="margin-top:.5rem">${lines}</div>${command}</div>`;
 }
@@ -173,17 +175,17 @@ async function live(token) {
 // ---------------------------------------------------------------- run report
 const PILL = {
   attack(section) {
-    if (!section || section.verdict === "few") return ["", "Too few hits"];
-    if (section.verdict === "capped") return ["good", "At the cap"];
-    if (section.verdict === "edge") return ["info", "Right at the cap"];
-    if (section.verdict === "below") return ["warn", `${num(section.short)} Attack short`];
+    if (!section || section.verdict === "few") return ["", "Too Few Hits"];
+    if (section.verdict === "capped") return ["good", "At the Cap"];
+    if (section.verdict === "edge") return ["info", "Right at the Cap"];
+    if (section.verdict === "below") return ["warn", `${num(section.short)} Attack Short`];
     return ["warn", `Capped on ${section.capped} of ${section.n}`];
   },
   hand(section) {
-    if (section.verdict === "few") return ["", "Too few swings"];
-    if (section.verdict === "capped") return ["good", "Hit rate capped"];
+    if (section.verdict === "few") return ["", "Too Few Swings"];
+    if (section.verdict === "capped") return ["good", "Hit Rate Capped"];
     const most = section.basis === "upper bound" ? "≤ " : "";
-    return ["warn", `${most}${num(Math.ceil(section.short))} Accuracy short`];
+    return ["warn", `${most}${num(Math.ceil(section.short))} Accuracy Short`];
   },
 };
 function meter(name, pill, fraction, left, right) {
@@ -199,7 +201,7 @@ function attackMeter(name, section, knowsDef) {
   return meter(name, PILL.attack(section), section.attack / section.need, `Your Attack ${num(section.attack)}`, `Cap needs ${num(section.need)}`);
 }
 function handMeter(section) {
-  const name = section.hand === "main" ? "Main hand" : "Off hand";
+  const name = section.hand === "main" ? "Main Hand" : "Off Hand";
   const seen = section.swings ? `Hit ${num(section.hits)} of ${num(section.swings)}` : "";
   if (section.verdict === "few") return meter(name, PILL.hand(section), 0, "Accuracy wasn't measured", seen);
   return meter(name, PILL.hand(section), (section.expected - 20) / (section.cap - 20), `Expected ${num(section.expected)}% of a ${num(section.cap)}% cap`, seen);
@@ -222,21 +224,21 @@ function tip(s) {
     ${s.fix ? `<div class="fix small">${esc(s.fix)}</div>` : ""}${command}</div>`;
 }
 function known(k) {
-  if (!k) return `<span class="badge">New monster: learning</span>`;
+  if (!k) return `<span class="badge">New Monster: Learning</span>`;
   const out = [];
-  if (k.def) out.push(`<span class="badge ${k.confident ? "good" : "warn"}" title="${k.confident ? "Pinned down" : "Rough: still moving"}">DEF ${num(k.def)}${k.confident ? "" : " (rough)"}</span>`);
-  else out.push(`<span class="badge" title="${esc(k.def_status || "")}">DEF not known yet</span>`);
+  if (k.def) out.push(`<span class="badge ${k.confident ? "good" : "warn"}" title="${k.confident ? "Pinned Down" : "Rough: Still Moving"}">DEF ${num(k.def)}${k.confident ? "" : " (rough)"}</span>`);
+  else out.push(`<span class="badge" title="${esc(k.def_status || "")}">DEF Not Known Yet</span>`);
   if (k.eva) out.push(`<span class="badge good">Evasion ${num(k.eva)}</span>`);
   else if (k.eva_max) out.push(`<span class="badge info" title="You hit so often that only an upper limit is known">Evasion ≤ ${num(k.eva_max)}</span>`);
-  else out.push(`<span class="badge">Evasion not known yet</span>`);
+  else out.push(`<span class="badge">Evasion Not Known Yet</span>`);
   const hp = hpText(k);
   if (hp) out.push(`<span class="badge ${k.hp_basis === "estimate" ? "good" : "info"}" title="${esc(hp.title)}">${esc(hp.short)}</span>`);
   return out.join(" ");
 }
 function contextTable(title, rows) {
   if (!rows || !rows.length) return "";
-  return `<h3 style="margin-top:1rem">${esc(title)}</h3><div class="tablewrap"><table><tr><th>Debuffs on it</th><th class="r">Hits</th><th class="r">Its DEF</th>
-    <th class="r">Your Attack</th><th class="r">Cap needs</th><th class="r">Below cap</th><th class="r">At cap</th></tr>
+  return `<h3 style="margin-top:1rem">${esc(title)}</h3><div class="tablewrap"><table><tr><th>Debuffs on It</th><th class="r">Hits</th><th class="r">Its DEF</th>
+    <th class="r">Your Attack</th><th class="r">Cap Needs</th><th class="r">Below Cap</th><th class="r">At Cap</th></tr>
     ${rows.map((c) => `<tr><td>${esc(c.context)}</td><td class="r num">${num(c.n)}</td><td class="r num">${num(c.defense)}</td><td class="r num">${num(c.attack)}</td>
       <td class="r num">${num(c.need)}</td><td class="r num">${num(c.below)}</td><td class="r num">${num(c.capped)}</td></tr>`).join("")}</table></div>`;
 }
@@ -267,106 +269,161 @@ function conditionsBlock(c) {
     : (main.map((b) => statusChip(b)).join("") || `<span class="muted small">Nothing that changes Attack, Accuracy or speed.</span>`);
   const effect = (d) => [d.def_range ? `${rangeText(d.def_range)} DEF` : "", d.eva_range ? `${rangeText(d.eva_range, "")} Eva` : "", d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : ""].filter(Boolean).join(", ");
   const debuffs = c.debuffs.map((d) => statusChip(d, effect(d))).join("") || `<span class="muted small">None were logged on it.</span>`;
-  return `<div class="conditions"><div class="side"><div class="label">On you</div><div class="chips">${buffs}</div>${c.buffs_known ? others : ""}</div>
-    <div class="side"><div class="label">On the monster</div><div class="chips">${debuffs}</div></div></div>`;
+  return `<div class="conditions"><div class="side"><div class="label">On You</div><div class="chips">${buffs}</div>${c.buffs_known ? others : ""}</div>
+    <div class="side"><div class="label">On the Monster</div><div class="chips">${debuffs}</div></div></div>`;
 }
 
-// What the group chart can show. Each measure says which players it applies to (value null =
-// nothing logged for them), how to print it, and which bar segments make it up.
-const SOURCE_NAMES = { magic: "magic", ability: "abilities", pet: "pet", skillchain: "skillchains", added: "added effects" };
-const perSecond = (damage, group) => damage / Math.max(group.minutes * 60, 1);
-const rate = (hits, tries) => (tries ? (hits / tries) * 100 : null);
-const MEASURES = [
-  { id: "total", group: "All damage", label: "Total", stacked: true, value: (p) => p.damage, text: (v) => num(v) },
-  { id: "dps", group: "All damage", label: "DPS", stacked: true, value: (p, g) => perSecond(p.damage, g), text: (v) => num(v) },
-  { id: "ws", group: "Weapon skills", label: "Total", kind: "ws", value: (p) => (p.weapon_skills ? p.ws_damage : null), text: (v) => num(v) },
-  { id: "ws-dps", group: "Weapon skills", label: "DPS", kind: "ws", value: (p, g) => (p.weapon_skills ? perSecond(p.ws_damage, g) : null), text: (v) => num(v) },
-  { id: "ws-avg", group: "Weapon skills", label: "Average", kind: "ws", value: (p) => (p.weapon_skills > p.missed ? p.average : null), text: (v) => num(v) },
-  { id: "ws-best", group: "Weapon skills", label: "Best", kind: "ws", value: (p) => (p.best ? p.best : null), text: (v) => num(v) },
-  { id: "ws-acc", group: "Weapon skills", label: "Accuracy", kind: "ws", percent: true, value: (p) => rate(p.weapon_skills - p.missed, p.weapon_skills), text: (v) => `${num(v, 1)}%`,
-    detail: (p) => `landed ${num(p.weapon_skills - p.missed)} of ${num(p.weapon_skills)}` },
-  { id: "melee", group: "Melee", label: "Total", kind: "melee", melee: true, value: (p) => (p.swings ? p.melee_damage : null), text: (v) => num(v) },
-  { id: "melee-dps", group: "Melee", label: "DPS", kind: "melee", melee: true, value: (p, g) => (p.swings ? perSecond(p.melee_damage, g) : null), text: (v) => num(v) },
-  { id: "melee-acc", group: "Melee", label: "Accuracy", kind: "melee", melee: true, percent: true, value: (p) => rate(p.hits, p.swings), text: (v) => `${num(v, 1)}%`,
-    detail: (p) => `hit ${num(p.hits)} of ${num(p.swings)} swings` },
-];
-let measureId = store.get("slog-measure") || "total";
-function measureFor(group) {
-  const usable = MEASURES.filter((m) => !m.melee || group.melee_logged);
-  return usable.find((m) => m.id === measureId) || usable[0];
+// ---------------------------------------------------------------- group damage
+// One table for the whole party. The tabs are the damage sources and double as the colour key:
+// picking one (or clicking its colour in any bar) turns the bars into that source and swaps the
+// columns for the ones that describe it. Opening a player shows that source in more depth.
+// Labels in this card are in Title Case, and nothing in it wraps: rows are one line on a shared
+// grid, and on a narrow screen the table scrolls sideways.
+const SOURCE_NAMES = { magic: "Magic", ability: "Abilities", pet: "Pets", skillchain: "Skillchains", added: "Added Effects" };
+const sourceName = (id) => SOURCE_NAMES[id] || id.charAt(0).toUpperCase() + id.slice(1);
+const pctOf = (part, whole) => (whole ? `${Math.round((part / whole) * 100)}%` : "–");
+const FOCUS = {
+  all: { label: "All Damage", value: (p) => p.damage },
+  ws: { label: "Weapon Skills", cls: "ws", value: (p) => p.ws_damage },
+  melee: { label: "Melee", cls: "melee", value: (p) => p.melee_damage },
+  other: { label: "Magic, Pets, Skillchains", cls: "other", value: (p) => p.other_damage },
+};
+const damageView = Object.assign({ focus: "all", perSecond: false }, store.get("slog-damage") || {});
+
+// The extra columns for the source in focus: [width, heading, cell(player)].
+function damageColumns(focus, view, sources) {
+  if (focus === "ws") return [["3.2rem", "Uses", (p) => num(p.weapon_skills)], ["4.8rem", "Average", (p) => (p.average ? num(p.average) : "–")], ["4.8rem", "Best", (p) => (p.best ? num(p.best) : "–")]];
+  if (focus === "melee") return [["4.5rem", "Hit Rate", (p) => pctOf(p.hits, p.swings)], ["6.5rem", "Hits", (p) => (p.swings ? `${num(p.hits)} / ${num(p.swings)}` : "–")]];
+  if (focus === "other") return sources.map((id) => ["5.2rem", sourceName(id), (p) => (p.sources[id] ? num(p.sources[id]) : "–")]);
+  return [["3.6rem", "Share", (p) => pctOf(p.damage, view.total)]];
+}
+// `text` is how many leading columns hold words (left-aligned); the rest are numbers.
+const miniTable = (heads, rows, text = 1) => `<div class="tablewrap"><table class="mini"><tr>${heads.map((h, i) => `<th class="${i >= text ? "r" : ""}">${esc(h)}</th>`).join("")}</tr>
+  ${rows.map((r) => `<tr>${r.map((c, i) => `<td class="${i >= text ? "r num" : ""}">${esc(c)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+const tileRow = (tiles) => `<div class="dtiles">${tiles.filter(Boolean).map(([value, label]) => `<div class="dtile"><b class="num">${esc(value)}</b><span>${esc(label)}</span></div>`).join("")}</div>`;
+const subhead = (text) => `<div class="subhead">${esc(text)}</div>`;
+
+// What opening a player shows. It depends on the tab, so each tab drills into its own subject.
+function damageDetail(p, focus, view, group, whole) {
+  const seconds = view.fight_seconds || view.minutes * 60;
+  if (focus === "ws") {
+    if (!p.skills || !p.skills.length) return `<p class="muted small">No weapon skills logged.</p>`;
+    const tp = p.skills.some((k) => k.tp != null);
+    return subhead(`${p.player}'s Weapon Skills`) + miniTable(["Weapon Skill", "Damage", "Share", "Uses", "Average", "Best", "Missed", "At 99,999"].concat(tp ? ["Average TP"] : []),
+      p.skills.map((k) => [k.name, num(k.damage), pctOf(k.damage, p.ws_damage), num(k.uses), k.average ? num(k.average) : "–", k.best ? num(k.best) : "–", k.missed || "–", k.capped || "–"]
+        .concat(tp ? [k.tp != null ? num(k.tp) : "–"] : []))) +
+      tileRow([[`Every ${num(seconds / Math.max(p.weapon_skills, 1))} s`, "Between Weapon Skills"], p.average_tp ? [num(p.average_tp), "Average TP Used"] : null,
+        p.tp_per_second ? [num(p.tp_per_second, 1), "TP Per Second"] : null, [pctOf(p.ws_damage, p.damage), "Of Their Damage"]]);
+  }
+  if (focus === "melee") {
+    if (!p.swings) return `<p class="muted small">No melee logged.</p>`;
+    const hands = Object.entries(p.hands || {});
+    return subhead(`${p.player}'s Melee`) + tileRow([[p.hits ? num(p.melee_damage / p.hits) : "–", "Average Hit"], p.best_hit ? [num(p.best_hit), "Best Hit"] : null,
+        p.hits ? [pctOf(p.crits || 0, p.hits), "Critical Hits"] : null, [num(p.swings / (seconds / 60)), "Swings Per Minute"], p.rounds ? [num((p.round_swings || p.swings) / p.rounds, 2), "Swings Per Round"] : null,
+        p.rounds && p.multi_rounds != null ? [pctOf(p.multi_rounds, p.rounds), "Rounds With Multi-Attack"] : null, [pctOf(p.melee_damage, p.damage), "Of Their Damage"]]) +
+      (hands.length ? miniTable(["Hand", "Damage", "Hit Rate", "Hits"], hands.map(([hand, h]) => [hand === "off" ? "Off Hand" : "Main Hand", num(h.damage), pctOf(h.hits, h.swings), `${num(h.hits)} / ${num(h.swings)}`])) : "");
+  }
+  if (focus === "other") {
+    // Each spell, skillchain and added effect by name (addon 0.6.6 on; older runs only know the source).
+    const rows = (p.named || []).filter((n) => n.damage);
+    if (!rows.length) return `<p class="muted small">Nothing but weapon skills and melee.</p>`;
+    return subhead(`${p.player}'s Other Damage`) + miniTable(["Source", "What", "Damage", "Share", "Times", "Best"],
+      rows.map((n) => [sourceName(n.source), n.name || "Not Named", num(n.damage), pctOf(n.damage, p.other_damage), n.times ? num(n.times) : "–", n.best ? num(n.best) : "–"]), 2);
+  }
+  const split = tileRow([[num(p.ws_damage), `Weapon Skills · ${pctOf(p.ws_damage, p.damage)}`], group.melee_logged ? [num(p.melee_damage), `Melee · ${pctOf(p.melee_damage, p.damage)}`] : null,
+    p.other_damage ? [num(p.other_damage), `Magic, Pets, Skillchains · ${pctOf(p.other_damage, p.damage)}`] : null]);
+  // Which monsters took it: only meaningful when the whole run is showing.
+  const dealt = !whole ? [] : Object.entries(group.targets || {}).map(([name, t]) => [name, (t.players.find((x) => x.player === p.player) || {}).damage || 0])
+    .filter((x) => x[1] > 0).sort((x, y) => y[1] - x[1]).slice(0, 5);
+  return subhead(`Where ${p.player}'s Damage Came From`) + split +
+    (dealt.length > 1 ? subhead("Most Damage Dealt To") + miniTable(["Monster", "Damage", "Share"], dealt.map(([name, damage]) => [name, num(damage), pctOf(damage, p.damage)])) : "");
 }
 
-function damageRows(group, top) {
-  const full = !!top.melee_logged, m = measureFor(top);
-  const rows = group.players.map((p) => ({ p, v: m.value(p, group) }));
-  rows.sort((a, b) => (b.v ?? -Infinity) - (a.v ?? -Infinity) || b.p.damage - a.p.damage);
-  const max = m.percent ? 100 : Math.max(...rows.map((r) => r.v || 0), 1e-9);
-  return rows.map(({ p, v }) => {
-    const ws = `${num(p.weapon_skills)} weapon skills · ${num(p.average)} average · ${num(p.best)} best${p.missed ? ` · ${num(p.missed)} missed` : ""}`;
-    const melee = full && p.swings ? ` · melee ${num(p.melee_damage)} from ${num(p.hits)} of ${num(p.swings)} swings` : "";
-    const other = full && p.other_damage ? ` · ${Object.entries(p.sources || {}).filter(([, x]) => x).sort((a, b) => b[1] - a[1]).map(([k, x]) => `${SOURCE_NAMES[k] || k} ${num(x)}`).join(", ")}` : "";
-    let bar = "";
-    if (v != null && m.stacked && full) {
-      const scale = (v / max) * 100 / Math.max(p.damage, 1e-9);
-      bar = [["ws", "Weapon skills", p.ws_damage], ["melee", "Melee", p.melee_damage], ["other", "Magic, pets, skillchains", Math.max(p.other_damage || 0, 0)]]
-        .map(([cls, name, part]) => `<div class="fill ${cls}" data-w="${part * scale}" title="${name}: ${num(part)}"></div>`).join("");
-    } else if (v != null) bar = `<div class="fill ${m.kind || "ws"}" data-w="${(v / max) * 100}"></div>`;
-    const sub = v == null ? "Nothing logged for this" : m.detail ? m.detail(p) : `${ws}${melee}${other}`;
-    const share = m.id === "total" ? `${num(p.share * 100)}%` : "";
-    return `<div class="dmg-row ${p.me ? "me" : ""} ${v == null ? "none" : ""}" title="${esc(p.player)}: ${v == null ? "nothing logged" : esc(m.text(v))}">
-      <div class="who">${esc(p.player)}${p.me ? ' <span class="badge info">You</span>' : ""}</div>
-      <div class="track">${bar}</div>
-      <div class="val num">${v == null ? "–" : esc(m.text(v))}</div><div class="pct num muted">${share}</div>
-      <div class="sub muted small">${sub}</div></div>`;
-  }).join("");
-}
-function measurePicker(group) {
-  const usable = MEASURES.filter((m) => !m.melee || group.melee_logged), current = measureFor(group);
-  const groups = [...new Set(usable.map((m) => m.group))];
-  return `<div class="measures">${groups.map((g) => `<div class="mgroup"><span class="mlabel">${esc(g)}</span>
-    ${usable.filter((m) => m.group === g).map((m) => `<button class="toggle ${m === current ? "on" : ""}" data-measure="${m.id}">${esc(m.label)}</button>`).join("")}</div>`).join("")}</div>`;
-}
-function groupLegend(group) {
-  const m = measureFor(group);
-  if (!m.stacked || !group.melee_logged) return "";
-  return `<div class="legend"><span><i class="sw ws"></i>Weapon skills</span><span><i class="sw melee"></i>Melee</span>${group.all_logged ? '<span><i class="sw other"></i>Magic, pets, skillchains</span>' : ""}</div>`;
+function damageCard(group, state) {
+  const whole = !state.monster || !group.targets[state.monster];
+  const view = whole ? group : group.targets[state.monster];
+  const usable = { all: true, ws: true, melee: !!group.melee_logged, other: group.players.some((p) => p.other_damage > 0) };
+  const focus = usable[damageView.focus] ? damageView.focus : "all";
+  const value = FOCUS[focus].value, seconds = view.fight_seconds || view.minutes * 60;
+  const players = view.players.slice().sort((x, y) => value(y) - value(x));
+  const max = Math.max(...players.map(value), 1);
+  const totals = {}; view.players.forEach((p) => Object.entries(p.sources || {}).forEach(([id, d]) => (totals[id] = (totals[id] || 0) + d)));
+  const sources = Object.keys(totals).sort((x, y) => totals[y] - totals[x]).slice(0, 3);   // the three biggest get a column; the rest are in the detail
+  const columns = damageColumns(focus, view, sources);
+  const grid = `grid-template-columns:7.5rem minmax(5rem,1fr) 6rem ${columns.map((c) => c[0]).join(" ")} 1rem`;
+  const shown = (v) => (damageView.perSecond ? num(v / seconds) : num(v));
+  const sum = view.players.reduce((total, p) => total + value(p), 0);
+  const line = focus === "all" ? `${num(view.total)} · ${duration(seconds).replace("min", "Min")} of Fighting`
+    : `${num(sum)} · ${pctOf(sum, view.total)} of All Damage` + (focus === "ws" ? ` · ${num(view.players.reduce((n, p) => n + p.weapon_skills, 0))} Weapon Skills`
+      : focus === "melee" ? ` · ${pctOf(view.players.reduce((n, p) => n + p.hits, 0), view.players.reduce((n, p) => n + p.swings, 0))} of Swings Hit` : "");
+  const bar = (p) => focus !== "all" ? `<div class="track"><div class="fill ${FOCUS[focus].cls}" data-focus="${focus}" style="width:${(value(p) / max) * 100}%"></div></div>`
+    : `<div class="track">${["ws", "melee", "other"].map((id) => (FOCUS[id].value(p) > 0 ? `<div class="fill ${id}" data-focus="${id}" title="${FOCUS[id].label}: ${num(FOCUS[id].value(p))}" style="width:${(FOCUS[id].value(p) / max) * 100}%"></div>` : "")).join("")}</div>`;
+  const monsters = Object.entries(group.targets || {}).sort((x, y) => y[1].total - x[1].total);
+  const tabs = Object.entries(FOCUS).map(([id, f]) => `<button class="toggle ${focus === id ? "on" : ""}" data-focus="${id}" ${usable[id] ? "" : `disabled title="Not logged for the whole party in this run"`}>
+    ${f.cls ? `<i class="sw ${f.cls}"></i>` : ""}${f.label}</button>`).join("");
+  return `<div class="card damage"><div class="dhead"><h3>Group Damage</h3><span class="spacer"></span>
+      ${monsters.length > 1 ? `<select data-monster aria-label="Monster"><option value="">Whole Run</option>${monsters.map(([name]) => `<option value="${esc(name)}" ${state.monster === name ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>` : ""}
+      <button class="toggle ${damageView.perSecond ? "on" : ""}" data-per-second title="Damage divided by the time spent fighting. Time between pulls isn't counted, and monsters fought together count once.">Per Second</button></div>
+    <div class="dtabs">${tabs}</div><div class="dline muted small">${esc(line)}</div>
+    <div class="dscroll"><div class="dgrid">
+      <div class="drow dhd" style="${grid}"><span>Player</span><span></span><span class="n">${damageView.perSecond ? "Per Second" : "Damage"}</span>${columns.map((c) => `<span class="n">${esc(c[1])}</span>`).join("")}<span></span></div>
+      ${players.map((p) => {
+        const open = state.open === p.player;
+        return `<div class="drow click ${p.me ? "me" : ""}" data-player="${esc(p.player)}" style="${grid}" role="button" tabindex="0" aria-expanded="${open}">
+            <span class="who">${esc(p.player)}${p.me ? ' <span class="badge info">You</span>' : ""}</span>${bar(p)}<span class="n val">${shown(value(p))}</span>
+            ${columns.map((c) => `<span class="n q">${esc(c[2](p))}</span>`).join("")}<span class="chev" aria-hidden="true">${open ? "▴" : "▾"}</span></div>
+          ${open ? `<div class="ddetail">${damageDetail(p, focus, view, group, whole)}</div>` : ""}`;
+      }).join("")}</div></div>
+    ${groupNote(group)}</div>`;
 }
 function groupNote(group) {
-  const m = measureFor(group);
-  if (m.percent) return m.kind === "ws" ? "The share of each player's weapon skills that landed. With only a few used, one miss moves this a lot."
-    : "The share of each player's melee swings that hit, over the whole fight. It's what happened, not advice: the Accuracy tips above come from logged Accuracy against the monster's Evasion.";
-  const dps = m.id.endsWith("dps") ? " DPS is damage divided by the length of the fight, in seconds, including time nobody was hitting." : "";
-  if (!group.melee_logged) return `Weapon skills are the only damage logged for everyone in this run. From addon 0.6.3 the party's melee is added too.${group.my_melee ? ` Your own melee added ${num(group.my_melee)} on top.` : ""}${dps}`;
-  return (group.all_logged ? "Everything the game reports for the whole party: weapon skills, melee, magic, abilities, pets, skillchains and added effects. Damage over time (Dia, Bio, helixes) is never reported, so it isn't in here."
-    : "Weapon skills and melee for the whole party. From addon 0.6.4 magic, pets and skillchains are added too.") + dps;
+  if (group.all_logged) return "";
+  const text = !group.melee_logged ? "Weapon skills are the only damage logged for everyone in this run. From addon 0.6.3 the party's melee is added too."
+    : "Weapon skills and melee for the whole party. Magic, pets and skillchains are added from addon 0.6.4.";
+  return `<p class="muted small" style="margin:.8rem 0 0">${text}</p>`;
 }
-function groupCard(group) {
-  if (!group || !group.players.length) return "";
-  const names = Object.keys(group.targets || {});
-  const picker = names.length > 1 ? `<div class="chips" style="margin:.6rem 0 .2rem"><button class="toggle on" data-group="">Whole run</button>
-    ${names.map((n) => `<button class="toggle" data-group="${esc(n)}">${esc(n)}</button>`).join("")}</div>` : "";
-  return `<div class="card" id="group"><div class="monster-head"><h3>${group.melee_logged ? "Group damage" : "Group weapon skill damage"}</h3><span class="spacer"></span>
-      <span class="muted small" id="group-total">${num(group.total)} in ${esc(duration(group.minutes * 60))}</span></div>${picker}${measurePicker(group)}
-    <div id="group-legend">${groupLegend(group)}</div>
-    <div class="dmg" id="group-rows">${damageRows(group, group)}</div>
-    <p class="muted small" style="margin:.8rem 0 0" id="group-note">${groupNote(group)}</p></div>`;
+// Draws the card into `el` and keeps it there: clicks change what's shown without losing the
+// monster picked or the player opened, and new data (a live run) redraws in place.
+function mountDamage(el, group, grow) {
+  const state = el.damageState || (el.damageState = { monster: "", open: null });
+  state.group = group;
+  const draw = () => { el.innerHTML = group && group.players.length ? damageCard(state.group, state) : ""; grow(); };
+  if (!el.damageBound) {
+    el.damageBound = true;
+    const act = (e) => {
+      const focus = e.target.closest("[data-focus]"), per = e.target.closest("[data-per-second]"), row = e.target.closest("[data-player]");
+      if (focus && !focus.disabled) {
+        // A segment of a bar toggles: clicking the colour already in focus goes back to everything.
+        damageView.focus = focus.classList.contains("fill") && damageView.focus === focus.dataset.focus ? "all" : focus.dataset.focus;
+      } else if (per) damageView.perSecond = !damageView.perSecond;
+      else if (row) state.open = state.open === row.dataset.player ? null : row.dataset.player;
+      else return;
+      store.set("slog-damage", damageView);
+      el.damageDraw();
+    };
+    el.addEventListener("click", act);
+    el.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-player]")) { e.preventDefault(); act(e); } });
+    el.addEventListener("change", (e) => { if (e.target.matches("[data-monster]")) { state.monster = e.target.value; el.damageDraw(); } });
+  }
+  el.damageDraw = draw;
+  draw();
 }
 
 function monsterBody(t) {
   const knowsDef = !!(t.known && t.known.def);
-  const meters = [attackMeter("Weapon skills", t.ws, knowsDef), attackMeter("Melee", t.melee, knowsDef)].concat((t.accuracy || []).map(handMeter));
+  const meters = [attackMeter("Weapon Skills", t.ws, knowsDef), attackMeter("Melee", t.melee, knowsDef)].concat((t.accuracy || []).map(handMeter));
   const tips = t.suggestions.map(tip).join("") || `<div class="muted small">Nothing to say yet: too few hits logged on this one.</div>`;
   let details = "";
   if (knowsDef) {
     details += contextTable("Weapon skills, by debuffs up", t.contexts.ws) + contextTable("Melee, by debuffs up", t.contexts.melee);
     if (t.ws && t.ws.by_name && t.ws.by_name.length) {
-      details += `<h3 style="margin-top:1rem">By weapon skill</h3><div class="tablewrap"><table><tr><th>Weapon skill</th><th class="r">Used</th><th class="r">Below cap</th><th class="r">At cap</th><th class="r">Typical damage</th></tr>
+      details += `<h3 style="margin-top:1rem">By Weapon Skill</h3><div class="tablewrap"><table><tr><th>Weapon Skill</th><th class="r">Used</th><th class="r">Below Cap</th><th class="r">At Cap</th><th class="r">Typical Damage</th></tr>
         ${t.ws.by_name.map((w) => `<tr><td>${esc(w.ws)}</td><td class="r num">${num(w.n)}</td><td class="r num">${num(w.below)}</td><td class="r num">${num(w.capped)}</td><td class="r num">${num(w.damage)}</td></tr>`).join("")}</table></div>`;
     }
     if (t.unmeasured && t.unmeasured.length) details += `<p class="muted small">Not counted (no measurement yet): ${esc(t.unmeasured.join(", "))}. Its DEF was lower than shown while these were up.</p>`;
   }
   if (t.accuracy && t.accuracy.some((a) => a.verdict !== "few")) {
-    details += `<h3 style="margin-top:1rem">Hit rate</h3><div class="tablewrap"><table><tr><th>Hand</th><th class="r">Your Accuracy</th><th class="r">Its Evasion</th><th class="r">Expected</th><th class="r">Cap</th><th class="r">You hit</th><th class="r">Which only proves</th></tr>
+    details += `<h3 style="margin-top:1rem">Hit Rate</h3><div class="tablewrap"><table><tr><th>Hand</th><th class="r">Your Accuracy</th><th class="r">Its Evasion</th><th class="r">Expected</th><th class="r">Cap</th><th class="r">You Hit</th><th class="r">Which Only Proves</th></tr>
       ${t.accuracy.filter((a) => a.verdict !== "few").map((a) => `<tr><td>${a.hand === "main" ? "Main" : "Off"}</td><td class="r num">${num(a.accuracy)}</td>
         <td class="r num">${a.basis === "upper bound" ? "≤ " : ""}${num(a.evasion)}</td><td class="r num">${num(a.expected, 1)}%</td><td class="r num">${num(a.cap)}%</td>
         <td class="r num">${a.swings ? `${num(a.hits)} / ${num(a.swings)} (${num(a.observed, 1)}%)` : "?"}</td>
@@ -375,21 +432,21 @@ function monsterBody(t) {
   }
   return `${conditionsBlock(t.conditions)}
     <div class="meters">${meters.join("")}</div><div class="list">${tips}</div>
-    ${details ? `<details><summary>Show the numbers</summary>${details}</details>` : ""}`;
+    ${details ? `<details><summary>Show the Numbers</summary>${details}</details>` : ""}`;
 }
 
 // One line that says how the monster went, so a collapsed card is still worth reading.
 function monsterVerdict(t) {
   const warn = t.suggestions.filter((s) => s.level === "warn");
   if (warn.length) return `<span class="verdict warn">${esc(warn[0].title)}${warn.length > 1 ? ` <span class="muted">+${warn.length - 1} more</span>` : ""}</span>`;
-  if (t.suggestions.some((s) => s.level === "good")) return `<span class="verdict good">At the caps</span>`;
-  return `<span class="verdict muted">Nothing to judge yet</span>`;
+  if (t.suggestions.some((s) => s.level === "good")) return `<span class="verdict good">At the Caps</span>`;
+  return `<span class="verdict muted">Nothing to Judge Yet</span>`;
 }
 // Collapsed by default; what's inside is only built when the card is first opened.
 function monsterCard(t, open) {
   return `<details class="card monster" data-label="${esc(t.target)}" ${open ? "open" : ""}>
     <summary><div class="monster-head"><h3><a class="link" href="${monsterHref(t.target)}">${esc(t.target)}</a></h3>${known(t.known)}<span class="spacer"></span>
-        <span class="muted small">${num(t.weapon_skills)} weapon skills · ${num(t.swings)} swings</span></div>
+        <span class="muted small">${num(t.weapon_skills)} Weapon Skills · ${num(t.swings)} Swings</span></div>
       <div class="row" style="margin-top:.35rem">${monsterVerdict(t)}<span class="spacer"></span><span class="muted small more"></span></div></summary>
     <div class="monster-body">${open ? monsterBody(t) : ""}</div></details>`;
 }
@@ -399,7 +456,7 @@ function foodLine(foods) {
   if (!foods || !foods.length) return "";
   return `<div class="chips" style="margin-top:.6rem">${foods.map((f) => {
     const share = f.share < 0.99 ? ` · ${Math.max(Math.round(f.share * 100), 1)}% of your hits` : "";
-    if (!f.name) return `<span class="status k-other" title="The Food status was up, but the addon didn't see you eat it (eaten before it was loaded, or an addon older than 0.6.5)."><span>Food: not identified${share}</span></span>`;
+    if (!f.name) return `<span class="status k-other" title="The Food status was up, but the addon didn't see you eat it (eaten before it was loaded, or an addon older than 0.6.5)."><span>Food: Not Identified${share}</span></span>`;
     const gives = [f.attack_text ? `Attack ${f.attack_text}` : "", f.accuracy_text ? `Accuracy ${f.accuracy_text}` : ""].filter(Boolean).join(", ");
     const worth = [f.attack != null ? `+${num(f.attack)} Attack` : "", f.accuracy != null ? `+${num(f.accuracy)} Accuracy` : ""].filter(Boolean).join(", ");
     return `<span class="status k-attack" title="${esc(gives || "No Attack or Accuracy on this food")}"><span>${esc(f.name)}</span>
@@ -420,14 +477,14 @@ async function runPage(token, uploader, session) {
         <button class="button small icon" id="r-order" aria-label="Reverse the order of the monsters" title="Reverse the order">⇅</button></div>
       <div class="list" id="r-monsters"></div><div id="r-group"></div></div>
     <p class="muted small" style="margin-top:1.5rem">Every number here is your logged Attack and Accuracy checked against the monster's DEF and Evasion with the debuffs that were up at that moment.</p>`;
-  const grow = () => requestAnimationFrame(() => view.querySelectorAll(".bar .fill, .dmg .fill").forEach((f) => (f.style.width = `${f.dataset.w}%`)));
+  const grow = () => requestAnimationFrame(() => view.querySelectorAll(".bar .fill, .damage .fill").forEach((f) => (f.style.width = `${f.dataset.w}%`)));
   const monsters = new Map();   // monster name -> { slot, entries, text, end }
   // Monsters are listed by when you last hit them: the latest at the top, unless reversed.
   let oldestFirst = store.get("slog-run-order") === "oldest";
   const reorder = () => {
     const items = [...monsters.values()];
     $("r-order-row").hidden = items.length < 2;
-    $("r-order-text").textContent = oldestFirst ? "First fought at the top" : "Last fought at the top";
+    $("r-order-text").textContent = oldestFirst ? "First Fought at the Top" : "Last Fought at the Top";
     items.sort((a, b) => ((a.end ?? Infinity) - (b.end ?? Infinity)) * (oldestFirst ? 1 : -1));
     items.forEach((item, i) => { if ($("r-monsters").children[i] !== item.slot) $("r-monsters").insertBefore(item.slot, $("r-monsters").children[i] || null); });
   };
@@ -446,12 +503,12 @@ async function runPage(token, uploader, session) {
     const warn = loaded.flatMap((t) => t.suggestions.filter((s) => s.level === "warn").map((s) => ({ title: s.title, target: t.target }))).slice(0, 3);
     let html = "";
     if (warn.length) {
-      if (loaded.length > 1 || pending) html = `<div class="card"><h3>What to change</h3><div class="list" style="margin-top:.5rem">${warn.map((s) =>
+      if (loaded.length > 1 || pending) html = `<div class="card"><h3>What to Change</h3><div class="list" style="margin-top:.5rem">${warn.map((s) =>
         `<div class="tip warn"><span class="title">${esc(s.title)}</span> <span class="muted small">on ${esc(s.target)}</span></div>`).join("")}</div></div>`;
     } else if (!pending && loaded.length) {
       html = loaded.some((t) => t.suggestions.some((s) => s.level === "good"))
-        ? `<div class="card"><div class="tip good"><div class="title">Nothing to change</div><div class="muted small">On every monster we know well enough, you were at the caps.</div></div></div>`
-        : `<div class="card"><div class="tip info"><div class="title">Still learning these monsters</div><div class="muted small">Advice appears once their DEF and Evasion are pinned down. Every hit you log gets it there faster.</div></div></div>`;
+        ? `<div class="card"><div class="tip good"><div class="title">Nothing to Change</div><div class="muted small">On every monster we know well enough, you were at the caps.</div></div></div>`
+        : `<div class="card"><div class="tip info"><div class="title">Still Learning These Monsters</div><div class="muted small">Advice appears once their DEF and Evasion are pinned down. Every hit you log gets it there faster.</div></div></div>`;
     }
     if ($("r-top").innerHTML !== html) $("r-top").innerHTML = html;
   };
@@ -459,7 +516,7 @@ async function runPage(token, uploader, session) {
     if (!monsters.has(name)) {
       const slot = document.createElement("div");
       slot.className = "list";
-      slot.innerHTML = `<div class="card monster pending"><div class="monster-head"><h3>${esc(name)}</h3><span class="spacer"></span><span class="muted small">Working it out…</span></div></div>`;
+      slot.innerHTML = `<div class="card monster pending"><div class="monster-head"><h3>${esc(name)}</h3><span class="spacer"></span><span class="muted small">Working It Out…</span></div></div>`;
       $("r-monsters").appendChild(slot);
       monsters.set(name, { slot, entries: null, text: "", end: null });
       reorder();
@@ -490,28 +547,7 @@ async function runPage(token, uploader, session) {
     const text = JSON.stringify(group || null);
     if (text === groupText) return;
     groupText = text;
-    $("r-group").innerHTML = groupCard(group);
-    if (!group) return;
-    let shown = group;
-    const draw = () => {
-      $("group-rows").innerHTML = damageRows(shown, group);
-      $("group-total").textContent = `${num(shown.total)} in ${duration(shown.minutes * 60)}`;
-      $("group-legend").innerHTML = groupLegend(group);
-      $("group-note").textContent = groupNote(group);
-      grow();
-    };
-    $("r-group").querySelectorAll("[data-group]").forEach((b) => (b.onclick = () => {
-      shown = b.dataset.group ? group.targets[b.dataset.group] : group;
-      $("r-group").querySelectorAll("[data-group]").forEach((o) => o.classList.toggle("on", o === b));
-      draw();
-    }));
-    $("r-group").querySelectorAll("[data-measure]").forEach((b) => (b.onclick = () => {
-      measureId = b.dataset.measure;
-      store.set("slog-measure", measureId);
-      $("r-group").querySelectorAll("[data-measure]").forEach((o) => o.classList.toggle("on", o === b));
-      draw();
-    }));
-    grow();
+    mountDamage($("r-group"), group, grow);
   };
   const loadOverview = async () => {
     let overview;
@@ -555,8 +591,8 @@ const baseName = (name) => name.split(" @ ")[0].split(" [")[0];
 function monsterState(p) {
   const defDone = p.def_state === "verified", evaDone = p.eva_state === "verified";
   if (defDone && evaDone) return { rank: 3, text: "Verified", cls: "good", title: "DEF and Evasion are final. No more data is needed for this monster." };
-  if (defDone) return { rank: 2, text: "DEF verified", cls: "good", title: p.eva_state === "measured" ? "Evasion has been measured by one player and needs a second to agree." : "Evasion is still being measured." };
-  if (p.def) return { rank: 1, text: p.confident ? "Pinned down" : "Rough", cls: p.confident ? "good" : "warn", title: "Still being measured." };
+  if (defDone) return { rank: 2, text: "DEF Verified", cls: "good", title: p.eva_state === "measured" ? "Evasion has been measured by one player and needs a second to agree." : "Evasion is still being measured." };
+  if (p.def) return { rank: 1, text: p.confident ? "Pinned Down" : "Rough", cls: p.confident ? "good" : "warn", title: "Still being measured." };
   return { rank: 0, text: "Learning", cls: "", title: "Not enough hits logged yet." };
 }
 function monsterBadge(p) {
@@ -571,17 +607,17 @@ const COLUMNS = [
   { id: "name", label: "Monster", text: true, key: (p) => p.target.toLowerCase(),
     cell: (p) => `<a class="link strong" href="${monsterHref(p.target)}">${esc(p.target)}</a>` },
   { id: "zone", label: "Zone", text: true, key: (p) => (p.zones || []).join(", ").toLowerCase() || null, cell: (p) => esc((p.zones || []).join(", ") || "?") },
-  { id: "family", label: "Family", text: true, key: (p) => (p.family && p.family !== "Not listed" ? p.family.toLowerCase() : null), cell: (p) => esc(p.family || "Not listed") },
+  { id: "family", label: "Family", text: true, key: (p) => (p.family && p.family !== "Not Listed" ? p.family.toLowerCase() : null), cell: (p) => esc(p.family || "Not Listed") },
   { id: "def", label: "DEF", num: true, key: (p) => p.def || null, cell: (p) => (p.def ? `${p.confident ? "" : "~"}${num(p.def)}` : "?") },
   { id: "eva", label: "Evasion", num: true, key: (p) => p.eva || p.eva_max || null, cell: (p) => evaText(p) },
   { id: "hp", label: "HP", num: true, key: (p) => p.hp || null, cell: (p) => { const hp = hpText(p); return hp ? esc(hp.value) : "?"; } },
   { id: "state", label: "Status", key: (p) => monsterState(p).rank, cell: (p) => monsterBadge(p) },
-  { id: "seen", label: "Last logged", num: true, key: (p) => p.last_seen || null, cell: (p) => (p.last_seen ? esc(ago(Date.now() / 1000 - p.last_seen)) : "?") },
+  { id: "seen", label: "Last Logged", num: true, key: (p) => p.last_seen || null, cell: (p) => (p.last_seen ? esc(ago(Date.now() / 1000 - p.last_seen)) : "?") },
 ];
 // The three ways to browse. A grouped tab leaves out the column it's grouped by.
 const TABS = [
-  { id: "zone", label: "By zone", hide: "zone", folds: true, groups: (p) => ((p.zones || []).length ? p.zones : ["Zone not logged"]), last: "Zone not logged" },
-  { id: "family", label: "By family", hide: "family", folds: true, groups: (p) => [p.family || "Not listed"], last: "Not listed" },
+  { id: "zone", label: "By Zone", hide: "zone", folds: true, groups: (p) => ((p.zones || []).length ? p.zones : ["Zone Not Logged"]), last: "Zone Not Logged" },
+  { id: "family", label: "By Family", hide: "family", folds: true, groups: (p) => [p.family || "Not Listed"], last: "Not Listed" },
   // By first letter, always open, with an index to jump with. Names that start with a digit (or anything else) go under # at the end.
   { id: "name", label: "A to Z", index: true, groups: (p) => [letterOf(p.target)], last: "#" },
 ];
@@ -648,7 +684,7 @@ async function monsters(token) {
     <div class="card" style="margin-top:1rem">
       <div class="row"><div class="chips" role="tablist" aria-label="Browse by">${TABS.map((t) => `<button class="toggle" role="tab" data-tab="${t.id}">${t.label}</button>`).join("")}</div>
         <span class="spacer"></span>
-        <input type="text" id="b-find" placeholder="Find a monster, zone or family" value="${esc(bestiary.q)}" aria-label="Find a monster, zone or family" style="max-width:18rem"></div>
+        <input type="text" id="b-find" placeholder="Find a Monster, Zone or Family" value="${esc(bestiary.q)}" aria-label="Find a monster, zone or family" style="max-width:18rem"></div>
       <div id="b-index"></div>
       <div class="tablewrap"><table class="bestiary"><thead id="b-head"></thead><tbody id="b-rows"></tbody></table></div></div>
     <p class="muted small" style="margin-top:1.5rem"><a class="link" href="data">Model details</a>: every fit, segment check, anomaly and damage spread behind these numbers.</p>`;
@@ -722,11 +758,11 @@ async function monsterPage(token, name) {
         ${effects.map(([tag, text, note]) => `<tr><td>${esc(tag)}</td><td class="r num">${esc(text)}</td><td class="muted small">${esc(note)}</td></tr>`).join("")}</table></div>`
     : `<div class="muted small">No debuff has been measured on it yet.</div>`;
   const rates = (data.debuff_rates || []).filter((r) => r.target === p.target && r.land_rate != null);
-  const landing = rates.length ? `<div class="card"><h3>How often debuffs land</h3><div class="tablewrap"><table><tr><th>Action</th><th class="r">Tries</th><th class="r">Landed</th><th class="r">Resisted</th><th class="r">Missed</th></tr>
+  const landing = rates.length ? `<div class="card"><h3>How Often Debuffs Land</h3><div class="tablewrap"><table><tr><th>Action</th><th class="r">Tries</th><th class="r">Landed</th><th class="r">Resisted</th><th class="r">Missed</th></tr>
     ${rates.map((r) => `<tr><td>${esc(r.action)}</td><td class="r num">${num(r.casts)}</td><td class="r num">${num(r.land_rate)}%</td><td class="r num">${num(r.resisted + r.no_effect)}</td><td class="r num">${num(r.missed)}</td></tr>`).join("")}</table></div></div>` : "";
-  const mine = runs.length ? `<div class="card"><h3>Your runs against it</h3><div class="list" style="gap:.3rem">
-    ${runs.map((r) => { const w = when(r.start); return `<a class="link" href="#/run/${encodeURIComponent(r.uploader)}/${encodeURIComponent(r.session)}">${esc(w.weekday)} ${w.day} ${esc(w.month)}, ${esc(w.time)} · ${esc(r.zones.join(", ") || "Unknown area")} · ${esc(r.jobs.join(", ") || "?")}</a>`; }).join("")}</div></div>` : "";
-  const facts = [p.family && p.family !== "Not listed" ? `${p.family}${p.type ? ` (${p.type})` : ""}` : "", (p.zones || []).join(", "), p.last_seen ? `last logged ${ago(Date.now() / 1000 - p.last_seen)}` : "",
+  const mine = runs.length ? `<div class="card"><h3>Your Runs Against It</h3><div class="list" style="gap:.3rem">
+    ${runs.map((r) => { const w = when(r.start); return `<a class="link" href="#/run/${encodeURIComponent(r.uploader)}/${encodeURIComponent(r.session)}">${esc(w.weekday)} ${w.day} ${esc(w.month)}, ${esc(w.time)} · ${esc(r.zones.join(", ") || "Unknown Area")} · ${esc(r.jobs.join(", ") || "?")}</a>`; }).join("")}</div></div>` : "";
+  const facts = [p.family && p.family !== "Not Listed" ? `${p.family}${p.type ? ` (${p.type})` : ""}` : "", (p.zones || []).join(", "), p.last_seen ? `last logged ${ago(Date.now() / 1000 - p.last_seen)}` : "",
                  `${num(p.hits)} hits and ${num(p.swings)} swings logged`].filter(Boolean).join(" · ");
 
   view.innerHTML = `${back}
@@ -735,8 +771,64 @@ async function monsterPage(token, name) {
     <div class="list rise" style="margin-top:1rem">
       <div class="card"><div class="stats">${def}${eva}${hp}</div>
         ${(p.notes || []).map((n) => `<div class="note warn small">${esc(n)}</div>`).join("")}</div>
-      <div class="card"><h3>Debuffs measured on it</h3>${debuffs}</div>
+      <div class="card"><h3>Debuffs Measured on It</h3>${debuffs}</div>
       ${landing}${mine}</div>`;
+}
+
+// ---------------------------------------------------------------- benchmark
+// A fight on something weak enough that every hit is capped says nothing about the monster and
+// everything about the player. One card per weapon and job.
+function benchmarkCard(b) {
+  const w = when(b.end);
+  const range = (low, high) => `${num(low)}–${num(high)}`;
+  const pct = (v, digits = 0) => (v == null ? "–" : `${num(v, digits)}%`);
+  const capped = b.capped;
+  const tiles = [
+    capped ? [range(b.base_low, b.base_high), "Normal Hit at the Cap"] : null,
+    capped && b.pdif ? [`${num(b.pdif, 2)} / ${num(b.pdif_cap, 2)}`, "pDIF / Assumed"] : null,
+    [pct(b.crit_rate, 1), "Critical Hits"],
+    capped && b.crit_multiplier ? [`× ${num(b.crit_multiplier, 2)}`, "Critical Hit Damage"] : null,
+    capped ? [pct(b.double_rate, 1), "Double Damage Hits"] : null,
+    capped && b.triple_rate ? [pct(b.triple_rate, 1), "Triple Damage Hits"] : null,
+    capped && b.other_multiples && b.other_multiples["2.5"] ? [pct(b.other_multiples["2.5"], 1), "Hits at 2.5 Times"] : null,
+    [pct(b.hit_rate, 1), "Hit Rate"],
+    b.swings_per_round ? [num(b.swings_per_round, 2), "Swings Per Round"] : null,
+    b.tp_per_hit ? [num(b.tp_per_hit, 1), "TP Per Hit"] : null,
+  ];
+  const hands = Object.entries(b.multi || {});
+  const multi = hands.length ? subhead("Swings in One Round") + miniTable(["Hand", "1 Swing", "2 Swings", "3 Swings", "4 or More"],
+    hands.map(([hand, seen]) => [hand === "off" ? "Off Hand" : "Main Hand"].concat(["1", "2", "3", "4"].map((n) => (seen[n] ? pct(seen[n], 1) : "–"))))) : "";
+  const steps = (k) => !capped ? "–" : !k.steps ? (k.counted >= 15 ? "Can't Tell" : "Too Few") : k.steps.length === 1 ? "None Seen"
+    : k.steps.map((s) => `${s.extra ? `+${s.extra}` : "None"} ${pct(s.share * 100)}`).join(" · ");
+  const skills = (b.weapon_skills || []).length ? subhead("Weapon Skills") + miniTable(["Weapon Skill", "Uses", "Typical", "Extra Hits"],
+    b.weapon_skills.map((k) => [k.name, num(k.uses), k.typical ? num(k.typical) : "–", steps(k)])) : "";
+  const note = !capped ? `<div class="note warn small">Your hits weren't capped on ${esc(b.target)}, so the damage figures are left out. The rates below don't depend on it.</div>`
+    : b.pdif && b.pdif < b.pdif_cap * 0.97 ? `<div class="note warn small">The pDIF in effect is lower than the ${num(b.pdif_cap, 2)} the site assumes. Check the weapon DMG logged (${num(b.weapon_dmg)}), or the monster wasn't weak enough for maximum fSTR.</div>`
+    : b.pdif && b.damage_limit > 1 ? `<div class="muted small" style="margin-top:.5rem">That's ${num(b.damage_limit, 1)}% over the base cap, which is what damage limit+ gear adds.</div>` : "";
+  return `<div class="card bench"><div class="monster-head"><h3>${esc(b.weapon || "Unknown Weapon")}</h3>
+      ${b.weapon_dmg ? `<span class="badge">DMG ${num(b.weapon_dmg)}</span>` : ""}<span class="badge">${esc(b.job || "?")}</span>
+      <span class="badge ${capped ? "good" : "warn"}">${capped ? "Capped" : "Not Capped"}</span><span class="spacer"></span>
+      <span class="muted small nowrap">${esc(b.target)} · ${num(b.rounds)} Rounds · ${esc(w.weekday)} ${w.day} ${esc(w.month)}</span></div>
+    ${(b.buffs || []).length ? `<div class="chips" style="margin-top:.5rem">${b.buffs.slice(0, 8).map((name) => `<span class="status k-other"><span>${esc(name)}</span></span>`).join("")}</div>` : ""}
+    ${tileRow(tiles)}${note}${multi}${skills}</div>`;
+}
+async function benchmarkPage(token) {
+  if (!me) { view.innerHTML = `<h1>Benchmark</h1><div class="empty"><a class="link" href="#/">Pick your character</a> first.</div>`; return; }
+  view.innerHTML = `<h1>Benchmark</h1><div class="empty">Loading…</div>`;
+  let data;
+  try { data = await api(`api/benchmark?uploader=${encodeURIComponent(me.uploader)}&player=${encodeURIComponent(me.player)}`); }
+  catch (e) { view.innerHTML = `<h1>Benchmark</h1><div class="empty">Couldn't load your benchmarks.</div>`; return; }
+  if (token !== renderToken) return;
+  const how = `<div class="card"><h3>How to Run One</h3>
+      <ol class="steps-list"><li>Find a monster well below you that still survives a few rounds. Your Attack needs to be about four times its DEF.</li>
+        <li>Mark the fight: <span class="cmd"><code>//slog flag bench</code><button class="button small" data-copy="//slog flag bench">Copy</button></span></li>
+        <li>Fight for about 500 attack rounds, weapon skills included, in the gear and buffs you want measured.</li>
+        <li>Unmark it: <span class="cmd"><code>//slog flag bench off</code><button class="button small" data-copy="//slog flag bench off">Copy</button></span></li></ol>
+      <p class="muted small" style="margin:.4rem 0 0">A fight where your hits turn out to be capped is picked up without the flag too. The flag also keeps the monster out of the Bestiary.</p></div>`;
+  const list = data.benchmarks || [];
+  view.innerHTML = `<h1>Benchmark</h1><p class="muted">What ${esc(me.player)}'s hits say about ${esc(me.player)}, measured on something too weak to matter.</p>
+    <div class="list rise" style="margin-top:1rem">${list.map(benchmarkCard).join("") || `<div class="card"><div class="tip info"><div class="title">No Benchmark Yet</div>
+      <div class="muted small">Nothing of yours has been logged with capped hits so far.</div></div></div>`}${how}</div>`;
 }
 
 // ---------------------------------------------------------------- setup, on rails
@@ -794,7 +886,7 @@ async function setupPage(token) {
   const host = `http://${location.host}`;
   let body = "";
   if (name === "welcome") {
-    body = `<div class="banner"><div class="stars"></div><h1>Let's get your runs in</h1>
+    body = `<div class="banner"><div class="stars"></div><h1>Let's Get Your Runs In</h1>
       <p>Five short steps: copy one folder, paste your key, type four lines in game. About three minutes.</p>
       <button class="button primary" id="s-next">Start</button></div>${howItWorks()}`;
   } else if (name === "files") {
@@ -829,7 +921,7 @@ async function setupPage(token) {
     rows.push(copyRow("Start uploading", "//slog http on"));
     body = `${dots}<p class="question">Type these in game</p><p class="muted">Once. The addon remembers them, so you never enter the key again.</p>
       <div class="list" style="margin-top:1rem">${rows.join("")}</div>
-      <div class="card" style="margin-top:1rem"><h3>Load it every time</h3><p class="muted small">Add this line to <code>Windower/scripts/init.txt</code> and you can forget about it:</p>
+      <div class="card" style="margin-top:1rem"><h3>Load It Every Time</h3><p class="muted small">Add this line to <code>Windower/scripts/init.txt</code> and you can forget about it:</p>
         ${copyRow("In init.txt", "lua load sortielog")}</div>
       ${setupNav("Done, I typed them", true)}`;
   } else if (name === "fight") {
@@ -840,13 +932,13 @@ async function setupPage(token) {
       ${setupNav("Skip for now", true)}`;
   } else {
     const player = setup.arrived && setup.arrived.player;
-    body = `<div class="banner"><div class="stars"></div><h1>You're all set</h1>
+    body = `<div class="banner"><div class="stars"></div><h1>You're All Set</h1>
       <p>${player ? `${esc(player)}'s hits are arriving.` : "Your hits will show up as soon as you fight."} After a run, come back here for the report.</p>
       <a class="button primary" href="#/" id="s-finish">See my runs</a></div>
       <h2>Worth knowing</h2><div class="hiw rise">
-        <div class="card"><h3>The in-game box</h3><p class="muted small">Once a monster is known, a small box shows how far you are from the caps, live. Drag it anywhere. <code>//slog hud off</code> hides it.</p></div>
-        <div class="card"><h3>Let it pick your set</h3><p class="muted small"><code>//slog automode on</code> switches your WeaponskillMode between capped and not-capped sets by itself.</p></div>
-        <div class="card"><h3>Hard modes</h3><p class="muted small">Before a hard-mode fight type <code>//slog flag hard</code> (or <code>v25</code>) so it's learned as its own monster. <code>//slog flag clear</code> after.</p></div>
+        <div class="card"><h3>The In-Game Box</h3><p class="muted small">Once a monster is known, a small box shows how far you are from the caps, live. Drag it anywhere. <code>//slog hud off</code> hides it.</p></div>
+        <div class="card"><h3>Let It Pick Your Set</h3><p class="muted small"><code>//slog automode on</code> switches your WeaponskillMode between capped and not-capped sets by itself.</p></div>
+        <div class="card"><h3>Hard Modes</h3><p class="muted small">Before a hard-mode fight type <code>//slog flag hard</code> (or <code>v25</code>) so it's learned as its own monster. <code>//slog flag clear</code> after.</p></div>
       </div>`;
   }
   view.innerHTML = `<div class="setup">${body}</div>`;
@@ -889,6 +981,7 @@ function route() {
   if (page === "run" && parts[1] && parts[2]) runPage(token, parts[1], parts[2]);
   else if (page === "monsters") monsters(token);
   else if (page === "monster" && parts[1]) monsterPage(token, parts.slice(1).join("/"));
+  else if (page === "benchmark") benchmarkPage(token);
   else if (page === "setup") setupPage(token);
   else home(token);
 }

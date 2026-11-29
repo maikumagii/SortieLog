@@ -98,6 +98,68 @@ def _detail(row):
     return out
 
 
+ROUND_GAP = 0.08     # swings logged this close together came from one attack round (one packet)
+
+
+def _attack_rounds(swings):
+    """(rounds, rounds with a multi-attack) from a player's own swings as (time, hand).
+    Every swing of one attack round is logged in the same instant. A round normally has one
+    swing per hand, so a second swing from the same hand is Double, Triple or Quadruple Attack
+    (or the weapon's own "occasionally attacks twice")."""
+    rounds = multi = 0
+    current, last = [], None
+    for t, hand in sorted(swings) + [(None, None)]:
+        if t is None or (last is not None and t - last > ROUND_GAP):
+            if current:
+                rounds += 1
+                multi += any(current.count(h) > 1 for h in (0, 1))
+            current = []
+        if t is not None:
+            current.append(hand)
+            last = t
+    return rounds, multi
+
+
+FIGHT_GAP = 20.0     # seconds without a hit on a monster before its next hit starts a new fight
+MIN_FIGHT = 10.0     # the shortest time damage is ever divided by
+
+
+def fight_seconds(rows):
+    """Time spent actually fighting: each monster's fights (hits with no gap longer than
+    FIGHT_GAP), with fights that overlap counted once. Four monsters pulled together for a
+    minute are one minute, and the walk between pulls isn't counted at all. Party totals cover a
+    stretch of time ("seconds=28"), so a fight's edges are only known to within that."""
+    by_monster = defaultdict(list)
+    for r in rows:
+        if r.get("t") is None:
+            continue
+        try:
+            seconds = float(_detail(r).get("seconds", 0)) if r.get("kind") in ("party_melee", "party_damage") else 0.0
+        except (TypeError, ValueError):
+            seconds = 0.0
+        by_monster[(r.get("target"), r.get("target_id"))].append((r["t"] - seconds, r["t"]))
+    fights = []
+    for spans in by_monster.values():
+        spans.sort()
+        start, end = spans[0]
+        for a, b in spans[1:]:
+            if a - end > FIGHT_GAP:
+                fights.append((start, end))
+                start, end = a, b
+            else:
+                end = max(end, b)
+        fights.append((start, end))
+    total, reached = 0.0, None
+    for a, b in sorted(fights):
+        if reached is None or a > reached:
+            total += b - a
+            reached = b
+        elif b > reached:
+            total += b - reached
+            reached = b
+    return max(total, MIN_FIGHT)
+
+
 def group_damage(rows, label=lambda row: row.get("target")):
     """Damage per player, over the run and per monster. rows: everything one uploader logged in
     a session, so each hit appears once. Weapon skills are logged for everyone; melee is logged
@@ -106,41 +168,89 @@ def group_damage(rows, label=lambda row: row.get("target")):
     def summarise(group):
         times = [r["t"] for r in group]
         span = max(max(times) - min(times), 60.0)
-        players = defaultdict(lambda: {"ws": [], "ws_used": 0, "melee": 0, "other": 0, "sources": Counter(),
-                                       "swings": 0, "hits": 0, "me": False})
+        fighting = fight_seconds(group)
+        new_player = lambda: {"ws": [], "ws_used": 0, "melee": 0, "other": 0, "sources": Counter(), "swings": 0, "hits": 0,
+                              "me": False, "skills": defaultdict(lambda: {"uses": 0, "hits": [], "tp": []}),
+                              "source_detail": defaultdict(lambda: {"times": 0, "best": 0}), "best_hit": 0, "crits": 0,
+                              "named": defaultdict(lambda: {"damage": 0, "times": 0, "best": 0}), "rounds": 0, "round_swings": 0, "own": [],
+                              "hands": defaultdict(lambda: {"damage": 0, "swings": 0, "hits": 0})}
+        players = defaultdict(new_player)
         for r in group:
             p = players[r.get("actor") or "?"]
             p["me"] = p["me"] or bool(r.get("is_me"))
             kind, damage = r["kind"], r.get("damage") or 0
             if kind in ("ws", "ws_miss"):
                 p["ws_used"] += 1
+                skill = p["skills"][r.get("ws") or "Unknown"]
+                skill["uses"] += 1
                 if kind == "ws" and damage:
                     p["ws"].append(damage)
+                    skill["hits"].append(damage)
+                if r.get("tp") is not None:
+                    skill["tp"].append(r["tp"])
             elif kind == "party_damage":
+                detail = _detail(r)
+                source = detail.get("source") or "other"
                 p["other"] += damage
-                p["sources"][_detail(r).get("source") or "other"] += damage
+                p["sources"][source] += damage
+                count = detail.get("hits", 0) if isinstance(detail.get("hits", 0), int) else 0
+                best = detail.get("best", 0) if isinstance(detail.get("best", 0), int) else 0
+                # By source, and (from addon 0.6.6) by what it was: the spell, the skillchain, the added effect.
+                for seen in (p["source_detail"][source], p["named"][(source, str(detail.get("name") or ""))]):
+                    seen["times"] += count
+                    seen["best"] = max(seen["best"], best)
+                p["named"][(source, str(detail.get("name") or ""))]["damage"] += damage
             elif kind == "party_melee":
                 detail = _detail(r)
                 p["melee"] += damage
                 p["swings"] += detail.get("swings", 0)
                 p["hits"] += detail.get("hits", 0)
+                p["best_hit"] = max(p["best_hit"], detail.get("best", 0) if isinstance(detail.get("best", 0), int) else 0)
+                p["crits"] += r.get("crit") or 0
+                if isinstance(detail.get("rounds"), int) and detail["rounds"] > 0:   # addon 0.6.6 on
+                    p["rounds"] += detail["rounds"]
+                    p["round_swings"] += detail.get("swings", 0)
             else:
                 p["melee"] += damage
                 p["swings"] += 1
                 p["hits"] += kind == "melee"
+                p["best_hit"] = max(p["best_hit"], damage)
+                p["crits"] += 1 if r.get("crit") else 0
+                p["own"].append((r["t"], r.get("hand") or 0))
+                hand = p["hands"]["off" if r.get("hand") == 1 else "main"]
+                hand["damage"] += damage
+                hand["swings"] += 1
+                hand["hits"] += kind == "melee"
         total = sum(sum(p["ws"]) + p["melee"] + p["other"] for p in players.values())
         out = []
         for actor, p in players.items():
             ws = sum(p["ws"])
             damage = ws + p["melee"] + p["other"]
+            skills = [{"name": name, "uses": k["uses"], "damage": sum(k["hits"]), "missed": k["uses"] - len(k["hits"]),
+                       "average": sum(k["hits"]) / len(k["hits"]) if k["hits"] else 0, "best": max(k["hits"], default=0),
+                       "capped": sum(1 for d in k["hits"] if d >= 99999),
+                       "tp": sum(k["tp"]) / len(k["tp"]) if k["tp"] else None} for name, k in p["skills"].items()]
+            rounds, multi = _attack_rounds(p["own"]) if p["own"] else (p["rounds"], None)
+            spent = [tp for k in p["skills"].values() for tp in k["tp"]]
+            average_tp = sum(spent) / len(spent) if spent else None
             out.append({"player": actor, "me": p["me"], "damage": damage, "ws_damage": ws, "melee_damage": p["melee"],
+                        "rounds": rounds, "multi_rounds": multi, "average_tp": average_tp,
+                        # Swings in the rounds that were counted (party totals only count rounds from addon 0.6.6).
+                        "round_swings": len(p["own"]) if p["own"] else p["round_swings"],
+                        # TP spent on weapon skills over the time fighting: what they were gaining.
+                        "tp_per_second": average_tp * p["ws_used"] / fighting if average_tp else None,
+                        "named": sorted(({"source": source, "name": name, **seen} for (source, name), seen in p["named"].items()),
+                                        key=lambda n: -n["damage"]),
                         "other_damage": p["other"], "sources": dict(p["sources"]),
+                        "source_detail": {name: dict(seen, damage=p["sources"][name]) for name, seen in p["source_detail"].items()},
                         "weapon_skills": p["ws_used"], "missed": p["ws_used"] - len(p["ws"]),
                         "average": ws / len(p["ws"]) if p["ws"] else 0, "best": max(p["ws"], default=0),
-                        "swings": p["swings"], "hits": p["hits"],
+                        "skills": sorted(skills, key=lambda k: -k["damage"]),
+                        "swings": p["swings"], "hits": p["hits"], "best_hit": p["best_hit"], "crits": p["crits"],
+                        "hands": {name: dict(hand) for name, hand in p["hands"].items()} if len(p["hands"]) > 1 else {},
                         "share": damage / total if total else 0, "per_minute": damage / (span / 60)})
         out.sort(key=lambda p: -p["damage"])
-        return {"players": out, "total": total, "minutes": span / 60}
+        return {"players": out, "total": total, "minutes": span / 60, "fight_seconds": fighting}
 
     party = any(r.get("kind") in ("party_melee", "party_damage") for r in rows)
     kinds = {"ws", "ws_miss"} | ({"party_melee", "party_damage", "melee", "melee_miss"} if party else set())

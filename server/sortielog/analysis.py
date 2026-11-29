@@ -9,6 +9,7 @@ is attack sensitivity: if damage rises with more attack buffs, you are not cappe
 from collections import defaultdict
 from statistics import median
 
+from .benchmark import candidates, flagged
 from .hp import combine_estimates, fight_estimates
 from .rates import debuff_rates
 from .variants import variant_of
@@ -136,7 +137,7 @@ def _attack_sensitivity(samples):
 # is then a merge of digests plus the fits, and a restart or a new upload only has to digest the
 # sessions that got new rows instead of reading every row again.
 
-DIGEST_VERSION = 1   # bump when digest_rows changes what it keeps
+DIGEST_VERSION = 2   # bump when digest_rows changes what it keeps
 SEP = "\x1f"
 
 
@@ -166,6 +167,9 @@ def _labeller(digests):
 def digest_rows(rows, tp_bonus=None):
     """rows: every row of one session (or any set of rows), oldest first. Returns a JSON-able dict."""
     tp_bonus = tp_bonus or {}
+    bench = candidates(rows)
+    # A fight logged as a benchmark says nothing reliable about the monster, so it stays out of the rest.
+    rows = [r for r in rows if not flagged(r)]
     zones = sorted({(r["target"], r["zone"]) for r in rows if r.get("target") and r.get("zone")})
     rows = [dict(r, target=_encode(r)) if r.get("target") else r for r in rows]
     rows, dia_tagged = infer_cast_debuffs(rows)
@@ -202,7 +206,7 @@ def digest_rows(rows, tp_bonus=None):
     rows, filled = fill_accuracy(rows)
     tags = lambda s: ";".join(sorted(s["tags"]))
     return {
-        "v": DIGEST_VERSION, "zones": zones, "dia": dia_tagged, "filled": filled, "hp": hp,
+        "v": DIGEST_VERSION, "bench": bench, "zones": zones, "dia": dia_tagged, "filled": filled, "hp": hp,
         "rows": sum(1 for r in rows if r.get("kind") in ("ws", "melee", "melee_miss", "party_action")),
         "ws": [list(key) + [g["values"], g["samples"], g["capped_hits"]] for key, g in ws_groups.items()],
         "melee": [list(key) + [values] for key, values in melee_groups.items()],
@@ -326,6 +330,8 @@ def collect_digests(store, tp_bonus=None, progress=None):
                 progress(f"reading new rows: {session or 'no session'} ({count} rows)", number / len(sizes) * 0.05)
             entry = (wanted, digest_rows(store.session_rows(uploader, session), tp_bonus))
             store.saved_put("digest", key, *entry)
+            # Kept on its own, small, so the benchmark page can find its sessions without the digests.
+            store.saved_put("bench", key, wanted, entry[1]["bench"])
             redone += 1
         digests.append(entry[1])
     return digests, redone

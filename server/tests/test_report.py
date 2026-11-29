@@ -281,7 +281,7 @@ def test_a_family_can_be_set_by_hand_and_nothing_is_guessed_from_the_name(tmp_pa
     import sortielog.app as app_module
     from sortielog.admin import main
     from sortielog.families import family_of
-    assert family_of("Demisang Monk") == "Not listed" and family_of("Locus Dire Bat") == "Not listed"
+    assert family_of("Demisang Monk") == "Not Listed" and family_of("Locus Dire Bat") == "Not Listed"
     assert family_of("Volte Monk @ Dynamis - Jeuno [D]") == "Volte"            # the two groups agreed by hand
     assert family_of("Air Circle") == family_of("Light Halo") == "Circles and Halos"
     assert family_of("Volte Monk", None, {"Volte Monk": {"family": "Fomor"}}) == "Fomor"   # the wiki would still win
@@ -295,7 +295,7 @@ def test_a_family_can_be_set_by_hand_and_nothing_is_guessed_from_the_name(tmp_pa
                 break
             time.sleep(0.05)
         bat = profiles["profiles"]["Locus Dire Bat"]
-        assert bat["family"] == "Not listed" and bat["zones"] == ["King Ranperre's Tomb"]
+        assert bat["family"] == "Not Listed" and bat["zones"] == ["King Ranperre's Tomb"]
         assert main(["--db", path, "set-family", "--target", "Locus Dire Bat", "--family", "Bat"]) == 0
         assert client.get("/api/profiles").json()["profiles"]["Locus Dire Bat"]["family"] == "Bat"
         assert client.get("/api/timings").json()["wiki"]["enabled"] is False
@@ -318,7 +318,7 @@ def test_families_are_looked_up_once_and_kept(tmp_path):
     wiki = {name: found for name, (_, found) in store.saved_all("wiki").items()}
     assert family_of("Triboulex [hard]", None, wiki) == "Defiant"
     assert family_of("Volte Monk", None, wiki) == "Volte"                        # no page: one of the agreed groups
-    assert family_of("Demisang Monk", None, wiki) == "Not listed"                # no page, and no guessing from the name
+    assert family_of("Demisang Monk", None, wiki) == "Not Listed"                # no page, and no guessing from the name
     assert family_of("Triboulex", {"Triboulex": "Sortie bosses"}, wiki) == "Sortie bosses"
     def offline(name):
         raise OSError("no network")
@@ -356,3 +356,59 @@ def test_a_run_is_served_in_pieces_and_only_the_changed_monster_is_rebuilt(tmp_p
         client.post("/ingest", json=[swing(i, t=now + i, target="Leech", target_id=2) for i in range(10, 13)], headers={"X-Token": "k1"})
         again = client.get("/api/report", params=ask).json()
         assert set(built) == {"Leech"} and {t["target"]: t["swings"] for t in again["targets"]} == {"Locus Dire Bat": 6, "Leech": 7}
+
+
+def test_group_damage_breaks_down_weapon_skills_melee_and_other_sources():
+    rows = [weapon_skill(1, 2275), weapon_skill(2, 2275, damage=99999), weapon_skill(3, 2275, ws="Evisceration", damage=18000, tp=1500),
+            dict(weapon_skill(4, 2275, ws="Evisceration"), kind="ws_miss", damage=None)]
+    rows += [swing(i, crit=int(i == 10)) for i in range(10, 16)] + [swing(16, hit=False, hand=1), swing(17, hand=1, damage=120)]
+    rows.append(dict(swing(20), kind="party_melee", is_me=0, actor="Valsur", damage=9000, crit=3,
+                     detail="source=melee;swings=40;hits=36;best=410;seconds=30"))
+    rows.append(dict(swing(21), kind="party_damage", is_me=0, actor="Valsur", damage=30000,
+                     detail="source=skillchain;swings=2;hits=2;best=17000;seconds=12"))
+    group = build_report(rows, {"Locus Dire Bat": PROFILE})["group"]
+    me = next(p for p in group["players"] if p["me"])
+    stroke, evis = me["skills"]
+    assert (stroke["name"], stroke["uses"], stroke["damage"], stroke["best"], stroke["capped"]) == ("Ruthless Stroke", 2, 125999, 99999, 1)
+    assert (evis["uses"], evis["missed"], evis["average"], evis["tp"]) == (2, 1, 18000, 1500)
+    assert me["best_hit"] == 240 and me["crits"] == 1
+    assert me["hands"]["off"] == {"damage": 120, "swings": 2, "hits": 1} and me["hands"]["main"]["swings"] == 6
+    other = next(p for p in group["players"] if not p["me"])
+    assert other["best_hit"] == 410 and other["crits"] == 3 and other["hands"] == {}
+    assert other["source_detail"]["skillchain"] == {"times": 2, "best": 17000, "damage": 30000}
+
+
+def test_time_fighting_counts_overlapping_monsters_once_and_skips_the_walk_between():
+    from sortielog.conditions import fight_seconds
+    hit = lambda t, mob: {"kind": "melee", "t": float(t), "target": f"Mob {mob}", "target_id": mob}
+    pull = [hit(t, mob) for mob in (1, 2, 3, 4) for t in range(1000, 1061, 5)]       # four monsters, one minute
+    assert fight_seconds(pull) == 60
+    later = [hit(t, 5) for t in range(1400, 1431, 5)]                                 # a 30 s fight after a 6 min walk
+    assert fight_seconds(pull + later) == 90
+    again = [hit(t, 1) for t in range(2000, 2021, 5)]                                 # the first monster's name again, much later
+    assert fight_seconds(pull + again) == 80
+    total = {"kind": "party_melee", "t": 3030.0, "target": "Mob 9", "target_id": 9, "detail": "source=melee;swings=30;hits=28;best=300;seconds=28"}
+    assert fight_seconds([total]) == 28                                               # a party total covers the stretch it sums
+    assert fight_seconds([hit(5000, 1)]) == 10                                        # never less than ten seconds
+
+
+def test_other_damage_is_named_and_melee_knows_its_rounds():
+    from sortielog.conditions import _attack_rounds
+    # Three rounds: main + off, main twice (a double attack) + off, and one swing alone.
+    assert _attack_rounds([(10.00, 0), (10.01, 1), (12.00, 0), (12.00, 0), (12.01, 1), (14.0, 0)]) == (3, 1)
+    rows = [weapon_skill(1, 2275, tp=1200), weapon_skill(2, 2275, tp=1800, t=1030.0)]
+    rows += [swing(10, t=1005.00), swing(11, t=1005.00), swing(12, t=1005.01, hand=1), swing(13, t=1008.0)]
+    party = lambda seq, detail, **extra: dict(swing(seq), is_me=0, actor="Valsur", accuracy=None, attack=None, detail=detail, **extra)
+    rows.append(party(20, "source=melee;swings=60;hits=55;best=410;seconds=30;rounds=40", kind="party_melee", damage=20000, crit=4))
+    rows.append(party(21, "source=skillchain;swings=2;hits=2;best=17000;seconds=12;name=Light", kind="party_damage", damage=30000))
+    rows.append(party(22, "source=magic;swings=3;hits=3;best=9000;seconds=20;name=Thunder VI", kind="party_damage", damage=21000))
+    rows.append(party(23, "source=added;swings=9;hits=9;best=80;seconds=25;name=Unclassified", kind="party_damage", damage=600))
+    rows.append(dict(weapon_skill(24, 2275, tp=2100, damage=40000), is_me=0, actor="Valsur"))
+    group = build_report(rows, {"Locus Dire Bat": PROFILE})["group"]
+    me = next(p for p in group["players"] if p["me"])
+    other = next(p for p in group["players"] if not p["me"])
+    assert (me["rounds"], me["multi_rounds"]) == (2, 1) and me["average_tp"] == 1500
+    assert round(me["tp_per_second"] * group["fight_seconds"]) == 3000        # two weapon skills, 1,200 + 1,800 TP
+    assert (other["rounds"], other["round_swings"], other["multi_rounds"]) == (40, 60, None) and other["average_tp"] == 2100
+    assert [(n["source"], n["name"], n["damage"], n["times"]) for n in other["named"]] == [
+        ("skillchain", "Light", 30000, 2), ("magic", "Thunder VI", 21000, 3), ("added", "Unclassified", 600, 9)]

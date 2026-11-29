@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .advice import advise, build_profiles, profiles_text
 from .analysis import analyze, collect_digests, parse_tp_bonus
+from .benchmark import benchmarks
 from .conditions import loadouts
 from .families import base_name, family_of, look_up
 from .hp import HP_KINDS, estimate_hp
@@ -45,7 +46,7 @@ ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions
 MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
 RESULT_VERSION = 3   # bump when a saved analysis from the previous code can't be served as it is
-REPORT_VERSION = 3   # bump when build_report's output changes, so saved reports are rebuilt once
+REPORT_VERSION = 6   # bump when build_report's output changes, so saved reports are rebuilt once
 PREBUILD_RUNS = 40   # how many of the latest runs get their report prepared after each fit
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
@@ -706,6 +707,32 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         store = request.app.state.store
         return {"target": target,
                 "entries": monster_piece(store, profiles_with_hp(store, full_result(store)), uploader, session, target)}
+
+    benchmark_cache = {}
+
+    @app.get("/api/benchmark")
+    def player_benchmarks(request: Request, uploader: str, player: str | None = None):
+        """A player's benchmarks: fights where their hits were capped (or that they flagged), and
+        what those say about them. The sessions to read are found when sessions are digested, so
+        only those are read, and the answer is kept until one of them changes."""
+        ensure_worker(request)
+        store = request.app.state.store
+        full_result(store)   # keeps the digests (and with them the benchmark sessions) up to date
+        found = {key.split("\n", 1)[1]: (sig, items) for key, (sig, items) in store.saved_all("bench").items()
+                 if key.startswith(uploader + "\n") and any(not player or item[0] == player for item in items)}
+        sig = tuple(sorted((session, entry[0]) for session, entry in found.items()))
+        cached = benchmark_cache.get((uploader, player))
+        if cached is None or cached[0] != sig:
+            rows, names = [], set()
+            for session, (_, items) in found.items():
+                wanted = {item[1] for item in items if not player or item[0] == player}
+                names |= wanted
+                rows += [r for r in store.session_rows(uploader, session)
+                         if r.get("target") in wanted and (not player or r.get("actor") == player)]
+            if len(benchmark_cache) > 100:
+                benchmark_cache.clear()
+            cached = benchmark_cache[(uploader, player)] = (sig, benchmarks(rows, names))
+        return {"benchmarks": cached[1], "flag": "bench"}
 
     loadout_cache = {}
 

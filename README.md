@@ -561,6 +561,33 @@ to fill up.
   server also prepares the latest 40 runs in the background. Each monster is a collapsed card
   with a one-line verdict; its details are drawn when you open it. Monsters are listed by when
   you last hit them, the latest at the top; the ⇅ button reverses that and is remembered.
+- **Group damage.** One table on each run page. The tabs (All Damage, Weapon Skills, Melee,
+  Magic/Pets/Skillchains) are also the colour key: picking one, or clicking its colour in a
+  bar, turns the bars into that source and swaps the columns. Opening a player drills into
+  the tab's subject: each weapon skill they used (uses, average, best, missed, hits at 99,999,
+  average TP), their melee (average and best hit, critical hits, swings per round, how often a
+  round had a multi-attack, main and off hand), or each spell, skillchain and added effect by
+  name. Rows never wrap; on a phone the table scrolls sideways.
+- **Per Second uses time spent fighting.** Each monster's fights (hits no more than 20 s apart)
+  are timed, and fights that overlap count once. Four monsters pulled together for a minute
+  are one minute, and the walk between pulls isn't counted. Party totals cover a stretch of
+  time, so a fight's edges are known to within about 30 seconds.
+- **What the addon adds from 0.6.6:** spell and ability names, skillchain names and added
+  effects (your own enspell by name, anyone else's as "Unclassified") on the damage totals;
+  attack rounds on the party's melee totals, for swings per round; and each party member's
+  TP when they weapon skill, read from the party list as the highest value since their last
+  one. Multi-attack on your own swings needs no addon change: swings logged in the same
+  instant are one round, and a second swing from the same hand is a multi-attack.
+- **Benchmark.** A fight on something weak enough that every hit is at the pDIF cap says
+  nothing about the monster and everything about you. Mark one with `//slog flag bench`
+  (and `//slog flag bench off` after); a fight whose hits turn out to be capped is picked up
+  without the flag too. "Capped" is checked, not assumed: normal hits must fall in a band 5%
+  wide. The **Benchmark** tab then shows, per weapon and job: the normal hit at the cap, the
+  pDIF in effect against the one the site assumes, critical hit rate and damage, how often
+  hits deal double or triple damage, hit rate, how many swings each hand makes in a round,
+  TP per hit (addon 0.6.6 logs your TP on each swing), and for each weapon skill whether its
+  damage shows the steps an extra hit adds. Flagged fights stay out of the bestiary.
+  `/api/benchmark?uploader=&player=` returns the same.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
 
