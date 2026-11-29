@@ -274,10 +274,18 @@ details.inline[open] > summary { margin-bottom: .4rem; }
 .drow .who { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .drow .n { text-align: right; font-variant-numeric: tabular-nums; }
 .drow .val { font-weight: 600; }
-.drow .q, .drow .chev { color: var(--muted); }
-.drow .chev { font-size: .75rem; text-align: right; }
+.drow .q { color: var(--muted); }
+/* Open and close: a round chevron that turns when the player is open. */
+.drow .chev { display: grid; place-items: center; justify-self: end; width: 1.75rem; height: 1.75rem; border-radius: 50%;
+  color: var(--muted); background: var(--surface-2); transition: transform .15s, background .15s, color .15s; }
+.drow.click:hover .chev { color: var(--text); background: color-mix(in srgb, var(--accent) 22%, var(--surface-2)); }
+.drow.open { background: color-mix(in srgb, var(--accent) 9%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+.drow.open .chev { transform: rotate(180deg); color: var(--accent-text); background: var(--accent); }
+.drow .who { padding-left: .35rem; }
+.damage .dhint { margin: .5rem 0 0; }
+@media (prefers-reduced-motion: reduce) { .drow .chev { transition: none; } }
 .drow .track { display: flex; gap: 2px; height: 10px; border-radius: 5px; background: var(--surface-2); overflow: hidden; }
-.drow .fill { height: 100%; flex: none; border-radius: 3px; cursor: pointer; }
+.drow .fill { height: 100%; flex: none; border-radius: 3px; }
 .drow:not(.me) .fill { opacity: .8; }
 .ddetail { padding: .2rem 0 .8rem; }
 .subhead { font-size: .78rem; font-weight: 600; color: var(--muted); margin: .5rem 0 .2rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

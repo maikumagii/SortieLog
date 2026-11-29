@@ -604,6 +604,9 @@ function damageDetail(p, focus, view, group, whole) {
     (dealt.length > 1 ? subhead("Most Damage Dealt To") + miniTable(["Monster", "Damage", "Share"], dealt.map(([name, damage]) => [name, num(damage), pctOf(damage, p.damage)])) : "");
 }
 
+// Yours, whoever logged the run.
+const isMine = (p) => (account.accounts ? account.characters.includes(p.player) : p.me);
+
 function damageCard(group, state) {
   const support = state.support || {};
   const none = { players: [], targets: {}, total: 0, minutes: 1 };
@@ -616,18 +619,20 @@ function damageCard(group, state) {
   const view = side ? Object.assign({ fight_seconds: group.fight_seconds, minutes: group.minutes }, support[FOCUS[focus].support]) : whole ? group : group.targets[state.monster];
   const value = FOCUS[focus].value, seconds = view.fight_seconds || view.minutes * 60;
   const players = view.players.slice().sort((x, y) => value(y) - value(x));
+  if (state.open === undefined) state.open = (players.find(isMine) || {}).player || null;   // yours starts open, until you close it
   const max = Math.max(...players.map(value), 1);
   const totals = {}; (side ? [] : view.players).forEach((p) => Object.entries(p.sources || {}).forEach(([id, d]) => (totals[id] = (totals[id] || 0) + d)));
   const sources = Object.keys(totals).sort((x, y) => totals[y] - totals[x]).slice(0, 3);   // the three biggest get a column; the rest are in the detail
   const columns = side ? side.columns : damageColumns(focus, view, sources);
-  const grid = `grid-template-columns:7.5rem minmax(${side ? 3 : 5}rem,1fr) ${side ? 5 : 6}rem ${columns.map((c) => c[0]).join(" ")} 1rem`;
+  const grid = `grid-template-columns:7.5rem minmax(${side ? 3 : 5}rem,1fr) ${side ? 5 : 6}rem ${columns.map((c) => c[0]).join(" ")} 1.9rem`;
   const shown = (v) => (damageView.perSecond ? num(v / seconds) : num(v));
   const sum = view.players.reduce((total, p) => total + value(p), 0);
   const line = side ? side.line : focus === "all" ? `${num(view.total)} · ${duration(seconds).replace("min", "Min")} of Fighting`
     : `${num(sum)} · ${pctOf(sum, view.total)} of All Damage` + (focus === "ws" ? ` · ${num(view.players.reduce((n, p) => n + p.weapon_skills, 0))} Weapon Skills`
       : focus === "melee" ? ` · ${pctOf(view.players.reduce((n, p) => n + p.hits, 0), view.players.reduce((n, p) => n + p.swings, 0))} of Swings Hit` : "");
-  const bar = (p) => focus !== "all" ? `<div class="track"><div class="fill ${FOCUS[focus].cls || "plain"}" ${side ? "" : `data-focus="${focus}"`} style="width:${(value(p) / max) * 100}%"></div></div>`
-    : `<div class="track">${["ws", "melee", "other"].map((id) => (FOCUS[id].value(p) > 0 ? `<div class="fill ${id}" data-focus="${id}" title="${FOCUS[id].label}: ${num(FOCUS[id].value(p))}" style="width:${(FOCUS[id].value(p) / max) * 100}%"></div>` : "")).join("")}</div>`;
+  // Bars are part of their row: clicking anywhere on it opens the player (the tabs switch what's shown).
+  const bar = (p) => focus !== "all" ? `<div class="track"><div class="fill ${FOCUS[focus].cls || "plain"}" style="width:${(value(p) / max) * 100}%"></div></div>`
+    : `<div class="track">${["ws", "melee", "other"].map((id) => (FOCUS[id].value(p) > 0 ? `<div class="fill ${id}" title="${FOCUS[id].label}: ${num(FOCUS[id].value(p))}" style="width:${(FOCUS[id].value(p) / max) * 100}%"></div>` : "")).join("")}</div>`;
   const monsters = Object.entries(group.targets || {}).sort((x, y) => y[1].total - x[1].total);
   const tabs = Object.entries(FOCUS).filter(([, f]) => !f.support).map(([id, f]) => `<button class="toggle ${focus === id ? "on" : ""}" data-focus="${id}" ${usable[id] ? "" : `disabled title="Not logged for the whole party in this run"`}>
     ${f.cls ? `<i class="sw ${f.cls}"></i>` : ""}${f.label}</button>`).join("");
@@ -641,13 +646,15 @@ function damageCard(group, state) {
     <div class="dscroll"><div class="dgrid">
       <div class="drow dhd" style="${grid}"><span>Player</span><span></span><span class="n">${damageView.perSecond ? "Per Second" : focus === "heal" ? "Healed" : focus === "taken" ? "Taken" : "Damage"}</span>${columns.map((c) => `<span class="n">${esc(c[1])}</span>`).join("")}<span></span></div>
       ${players.map((p) => {
+        const mine = isMine(p);
         const open = state.open === p.player;
-        const mine = account.accounts ? account.characters.includes(p.player) : p.me;   // yours, whoever logged the run
-        return `<div class="drow click ${mine ? "me" : ""}" data-player="${esc(p.player)}" style="${grid}" role="button" tabindex="0" aria-expanded="${open}">
+        return `<div class="drow click ${mine ? "me" : ""} ${open ? "open" : ""}" data-player="${esc(p.player)}" style="${grid}" role="button" tabindex="0" aria-expanded="${open}"
+              title="${open ? "Hide" : "Show"} ${esc(p.player)}'s details">
             <span class="who">${esc(p.player)}${mine ? ' <span class="badge info">You</span>' : ""}</span>${bar(p)}<span class="n val">${shown(value(p))}</span>
-            ${columns.map((c) => `<span class="n q">${esc(c[2](p))}</span>`).join("")}<span class="chev" aria-hidden="true">${open ? "▴" : "▾"}</span></div>
+            ${columns.map((c) => `<span class="n q">${esc(c[2](p))}</span>`).join("")}<span class="chev" aria-hidden="true"><svg viewBox="0 0 12 12" width="14" height="14"><path d="M2.75 4.5 6 7.75 9.25 4.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
           ${open ? `<div class="ddetail">${side ? side.detail(p) : damageDetail(p, focus, view, group, whole)}</div>` : ""}`;
       }).join("")}</div></div>
+    <p class="dhint muted small">Click a player for more.</p>
     ${side ? "" : groupNote(group)}</div>`;
 }
 function groupNote(group) {
@@ -660,7 +667,7 @@ function groupNote(group) {
 // monster picked or the player opened, and new data (a live run) redraws in place.
 function mountDamage(el, group, grow, support) {
   if (!el.damageState) damageView.focus = "all";   // a run just opened (a live redraw keeps the tab)
-  const state = el.damageState || (el.damageState = { monster: "", open: null });
+  const state = el.damageState || (el.damageState = { monster: "", open: undefined });
   state.group = group; state.support = support;
   const has = (group && group.players.length) || (support && (support.healing.players.length || support.taken.players.length));
   const draw = () => { el.innerHTML = has ? damageCard(state.group, state) : ""; grow(); };
@@ -668,10 +675,8 @@ function mountDamage(el, group, grow, support) {
     el.damageBound = true;
     const act = (e) => {
       const focus = e.target.closest("[data-focus]"), per = e.target.closest("[data-per-second]"), row = e.target.closest("[data-player]");
-      if (focus && !focus.disabled) {
-        // A segment of a bar toggles: clicking the colour already in focus goes back to everything.
-        damageView.focus = focus.classList.contains("fill") && damageView.focus === focus.dataset.focus ? "all" : focus.dataset.focus;
-      } else if (per) damageView.perSecond = !damageView.perSecond;
+      if (focus && !focus.disabled) damageView.focus = focus.dataset.focus;
+      else if (per) damageView.perSecond = !damageView.perSecond;
       else if (row) state.open = state.open === row.dataset.player ? null : row.dataset.player;
       else return;
       store.set("slog-damage", { perSecond: damageView.perSecond });
