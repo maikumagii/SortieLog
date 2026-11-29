@@ -272,6 +272,7 @@ def run_overview(prep):
     damage, and which monsters there are (with their plain names, as the run list has them)."""
     out = {"rows": len(prep["mine"]), "group": group_damage(prep["rows"], lambda r: target_label(r, prep["multi"])),
            "monsters": [{"target": label, "name": group[0].get("target"),
+                         "start": min(r["t"] for r in group if r.get("t")), "end": max(r["t"] for r in group if r.get("t")),
                          "weapon_skills": sum(1 for r in group if r["kind"] == "ws"),
                          "swings": sum(1 for r in group if r["kind"] in ("melee", "melee_miss"))}
                         for label, group in prep["by_target"].items()]}

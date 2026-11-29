@@ -4,8 +4,9 @@ The game doesn't send a monster's family, so it's looked up on BG-Wiki. A monste
 either carries a Family field, or is itself the family's page (looking up "Gabbrath" lands on
 "Category:Gabbrath"). Each monster is looked up once and the answer is kept in the database (a
 missing page is kept too, and tried again after a week), so the wiki sees one request per
-monster. Nothing is guessed from the name: a monster the wiki doesn't list is "Not listed"
-until someone sets it by hand, which also wins over the wiki:
+monster. Two groups the wiki has no pages for are fixed here (GROUPS); otherwise nothing is
+read from the name, and a monster the wiki doesn't list is "Not listed" until someone sets it
+by hand, which also wins over the wiki:
 
     docker compose exec sortielog python -m sortielog.admin set-family --target "Volte Monk" --family "Volte"
 """
@@ -19,6 +20,11 @@ import urllib.request
 
 UNSORTED = "Not listed"
 
+# Groups the wiki has no pages for, decided by hand rather than guessed. The Dynamis elemental
+# Circles and Halos go together. Volte monsters look like Fomor but don't share their
+# weaknesses, so they stay a family of their own.
+GROUPS = [(re.compile(r" (Circle|Halo)$", re.I), "Circles and Halos"), (re.compile(r"^Volte ", re.I), "Volte")]
+
 
 def base_name(label):
     """'Aminon [hard] @ Outer Ra'Kaznar' -> 'Aminon'."""
@@ -26,11 +32,14 @@ def base_name(label):
 
 
 def family_of(label, overrides=None, wiki=None):
-    """Set by hand, else what the wiki lists, else "Not listed"."""
+    """Set by hand, else what the wiki lists, else one of the agreed groups, else "Not listed"."""
     name = base_name(label)
     if overrides and name in overrides:
         return overrides[name]
-    return ((wiki or {}).get(name) or {}).get("family") or UNSORTED
+    listed = ((wiki or {}).get(name) or {}).get("family")
+    if listed:
+        return listed
+    return next((family for pattern, family in GROUPS if pattern.search(name)), UNSORTED)
 
 
 # ---------------------------------------------------------------- the wiki

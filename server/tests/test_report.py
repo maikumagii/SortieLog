@@ -281,7 +281,10 @@ def test_a_family_can_be_set_by_hand_and_nothing_is_guessed_from_the_name(tmp_pa
     import sortielog.app as app_module
     from sortielog.admin import main
     from sortielog.families import family_of
-    assert family_of("Volte Monk @ Sheol C") == "Not listed" and family_of("Locus Dire Bat") == "Not listed"
+    assert family_of("Demisang Monk") == "Not listed" and family_of("Locus Dire Bat") == "Not listed"
+    assert family_of("Volte Monk @ Dynamis - Jeuno [D]") == "Volte"            # the two groups agreed by hand
+    assert family_of("Air Circle") == family_of("Light Halo") == "Circles and Halos"
+    assert family_of("Volte Monk", None, {"Volte Monk": {"family": "Fomor"}}) == "Fomor"   # the wiki would still win
     assert family_of("Aminon [hard]", {"Aminon": "Sortie bosses"}) == "Sortie bosses"
     path = str(tmp_path / "fam.db")
     with TestClient(app_module.create_app(db_path=path, udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
@@ -314,7 +317,8 @@ def test_families_are_looked_up_once_and_kept(tmp_path):
     assert look_up(store, labels, fetch, pause=0) == (0, 0, None) and len(asked) == 2      # kept, including the miss
     wiki = {name: found for name, (_, found) in store.saved_all("wiki").items()}
     assert family_of("Triboulex [hard]", None, wiki) == "Defiant"
-    assert family_of("Volte Monk", None, wiki) == "Not listed"                   # no page, and no guessing from the name
+    assert family_of("Volte Monk", None, wiki) == "Volte"                        # no page: one of the agreed groups
+    assert family_of("Demisang Monk", None, wiki) == "Not listed"                # no page, and no guessing from the name
     assert family_of("Triboulex", {"Triboulex": "Sortie bosses"}, wiki) == "Sortie bosses"
     def offline(name):
         raise OSError("no network")

@@ -380,11 +380,15 @@ The site is built around one question: **what should I change?**
   were up.
 - **Bestiary**: every monster measured so far, with tabs to browse **by zone**, **by family**
   or **A to Z**, a search box, and columns you can sort (DEF, Evasion, HP, status, last
-  logged). Families come from BG-Wiki only; nothing is guessed from a name.
+  logged). Zones and families start collapsed: pick one to open it (a search opens whatever
+  it finds). A to Z has a letter index to jump with; names starting with a number are under #
+  at the end. Families come from BG-Wiki only; nothing is guessed from a name.
   A background thread looks each monster up once and keeps the answer in the database
-  (`SORTIELOG_WIKI=0` turns it off; `/api/timings` shows how the lookups are going). A monster
-  the wiki has no page for is "Not listed" until you set it:
-  `python -m sortielog.admin set-family --target "Volte Monk" --family "Volte"`.
+  (`SORTIELOG_WIKI=0` turns it off; `/api/timings` shows how the lookups are going). Two
+  groups the wiki has no pages for are built in: the Dynamis elemental Circles and Halos go
+  together, and Volte monsters are their own family (they look like Fomor but don't share
+  their weaknesses). Any other monster without a wiki page is "Not listed" until you set it:
+  `python -m sortielog.admin set-family --target "Demisang Monk" --family "Fomor"`.
   Each monster has its own page
   (`#/monster/<name>`): its numbers and how settled they are, each debuff's measured effect,
   how often debuffs land, and your own runs against it. Run pages link to it. Level isn't
@@ -555,7 +559,8 @@ to fill up.
   every 20 seconds: a monster with no new hits comes straight back and its card is left alone
   (open or closed), and only the one being fought is rebuilt and redrawn. After each fit the
   server also prepares the latest 40 runs in the background. Each monster is a collapsed card
-  with a one-line verdict; its details are drawn when you open it.
+  with a one-line verdict; its details are drawn when you open it. Monsters are listed by when
+  you last hit them, the latest at the top; the ⇅ button reverses that and is remembered.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
 

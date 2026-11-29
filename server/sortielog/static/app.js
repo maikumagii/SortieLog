@@ -415,10 +415,23 @@ async function runPage(token, uploader, session) {
   const run = seenRuns[`${uploader}|${session}`];
   view.innerHTML = `<p><a class="link" href="#/">‹ Runs</a></p>
     <h1 id="r-title">Run</h1><p class="muted" id="r-sub">Loading the run…</p><div id="r-food"></div>
-    <div class="list" style="margin-top:1rem"><div id="r-top"></div><div class="list" id="r-monsters"></div><div id="r-group"></div></div>
+    <div class="list" style="margin-top:1rem"><div id="r-top"></div>
+      <div class="row" id="r-order-row" hidden><span class="muted small" id="r-order-text"></span><span class="spacer"></span>
+        <button class="button small icon" id="r-order" aria-label="Reverse the order of the monsters" title="Reverse the order">⇅</button></div>
+      <div class="list" id="r-monsters"></div><div id="r-group"></div></div>
     <p class="muted small" style="margin-top:1.5rem">Every number here is your logged Attack and Accuracy checked against the monster's DEF and Evasion with the debuffs that were up at that moment.</p>`;
   const grow = () => requestAnimationFrame(() => view.querySelectorAll(".bar .fill, .dmg .fill").forEach((f) => (f.style.width = `${f.dataset.w}%`)));
-  const monsters = new Map();   // monster name -> { slot, entries, text }
+  const monsters = new Map();   // monster name -> { slot, entries, text, end }
+  // Monsters are listed by when you last hit them: the latest at the top, unless reversed.
+  let oldestFirst = store.get("slog-run-order") === "oldest";
+  const reorder = () => {
+    const items = [...monsters.values()];
+    $("r-order-row").hidden = items.length < 2;
+    $("r-order-text").textContent = oldestFirst ? "First fought at the top" : "Last fought at the top";
+    items.sort((a, b) => ((a.end ?? Infinity) - (b.end ?? Infinity)) * (oldestFirst ? 1 : -1));
+    items.forEach((item, i) => { if ($("r-monsters").children[i] !== item.slot) $("r-monsters").insertBefore(item.slot, $("r-monsters").children[i] || null); });
+  };
+  $("r-order").onclick = () => { oldestFirst = !oldestFirst; store.set("slog-run-order", oldestFirst ? "oldest" : "newest"); reorder(); };
   let expected = null, lastEnd = run ? run.last : 0;
 
   const head = (zones, player, job, start, end) => {
@@ -448,7 +461,8 @@ async function runPage(token, uploader, session) {
       slot.className = "list";
       slot.innerHTML = `<div class="card monster pending"><div class="monster-head"><h3>${esc(name)}</h3><span class="spacer"></span><span class="muted small">Working it out…</span></div></div>`;
       $("r-monsters").appendChild(slot);
-      monsters.set(name, { slot, entries: null, text: "" });
+      monsters.set(name, { slot, entries: null, text: "", end: null });
+      reorder();
     }
     const item = monsters.get(name);
     let data;
@@ -460,6 +474,7 @@ async function runPage(token, uploader, session) {
     const open = new Set([...item.slot.querySelectorAll("details.monster[open]")].map((card) => card.dataset.label));
     const first = !item.entries;
     item.entries = data.entries; item.text = text;
+    if (data.entries.length) item.end = Math.max(...data.entries.map((t) => t.end));
     const alone = (expected ? expected.length : monsters.size) === 1;
     item.slot.innerHTML = data.entries.map((t) => monsterCard(t, open.has(t.target) || (first && alone))).join("");
     item.slot.querySelectorAll("details.monster").forEach((card) => card.addEventListener("toggle", () => {
@@ -468,6 +483,7 @@ async function runPage(token, uploader, session) {
     }));
     grow();
     drawTop();
+    reorder();
   };
   let groupText = "";
   const drawGroupCard = (group) => {
@@ -511,6 +527,8 @@ async function runPage(token, uploader, session) {
     if ($("r-food").innerHTML !== food) $("r-food").innerHTML = food;
     drawGroupCard(overview.group);
     expected.filter((name) => !monsters.has(name)).forEach(loadMonster);   // one the run list didn't know about yet
+    overview.monsters.forEach((m) => { const item = monsters.get(m.name); if (item) item.end = Math.max(item.end ?? 0, m.end); });
+    reorder();
     drawTop();
   };
 
@@ -562,13 +580,17 @@ const COLUMNS = [
 ];
 // The three ways to browse. A grouped tab leaves out the column it's grouped by.
 const TABS = [
-  { id: "zone", label: "By zone", groups: (p) => ((p.zones || []).length ? p.zones : ["Zone not logged"]), last: "Zone not logged" },
-  { id: "family", label: "By family", groups: (p) => [p.family || "Not listed"], last: "Not listed" },
-  { id: "name", label: "A to Z", groups: null },
+  { id: "zone", label: "By zone", hide: "zone", folds: true, groups: (p) => ((p.zones || []).length ? p.zones : ["Zone not logged"]), last: "Zone not logged" },
+  { id: "family", label: "By family", hide: "family", folds: true, groups: (p) => [p.family || "Not listed"], last: "Not listed" },
+  // By first letter, always open, with an index to jump with. Names that start with a digit (or anything else) go under # at the end.
+  { id: "name", label: "A to Z", index: true, groups: (p) => [letterOf(p.target)], last: "#" },
 ];
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ#".split("");
+const letterOf = (name) => { const first = name.trim().charAt(0).toUpperCase(); return first >= "A" && first <= "Z" ? first : "#"; };
 const bestiary = Object.assign({ tab: "zone", sort: "name", flip: false, q: "" }, store.get("slog-bestiary") || {});
+const openGroups = { zone: new Set(), family: new Set() };   // which groups are open on each grouped tab
 const bestiaryTab = () => TABS.find((t) => t.id === bestiary.tab) || TABS[0];
-const bestiaryColumns = () => COLUMNS.filter((c) => !bestiaryTab().groups || c.id !== bestiaryTab().id);
+const bestiaryColumns = () => COLUMNS.filter((c) => c.id !== bestiaryTab().hide);
 
 function bestiaryRows(profiles) {
   const tab = bestiaryTab(), columns = bestiaryColumns();
@@ -583,12 +605,27 @@ function bestiaryRows(profiles) {
   });
   if (!list.length) return `<tr><td colspan="${columns.length}" class="muted">Nothing matches "${esc(bestiary.q)}".</td></tr>`;
   const row = (p) => `<tr>${columns.map((c) => `<td class="${c.num ? "r num" : ""}">${c.cell(p)}</td>`).join("")}</tr>`;
-  if (!tab.groups) return list.map(row).join("");
   const groups = new Map();
   list.forEach((p) => tab.groups(p).forEach((name) => groups.set(name, (groups.get(name) || []).concat([p]))));
   const names = [...groups.keys()].sort((a, b) => (a === tab.last) - (b === tab.last) || a.localeCompare(b));
-  return names.map((name) => `<tr class="group"><th colspan="${columns.length}" scope="colgroup">${esc(name)} <span class="muted">${num(groups.get(name).length)}</span></th></tr>
-    ${groups.get(name).map(row).join("")}`).join("");
+  // Groups start closed: you pick the zone or family first, then open it. A search opens what it finds.
+  if (!tab.folds) return names.map((name) => `<tr class="group" id="letter-${name === "#" ? "num" : name}"><th colspan="${columns.length}" scope="colgroup">${esc(name)}
+    <span class="muted">${num(groups.get(name).length)}</span></th></tr>${groups.get(name).map(row).join("")}`).join("");
+  const opened = openGroups[tab.id];
+  return names.map((name) => {
+    const open = !!q || opened.has(name);
+    return `<tr class="group"><th colspan="${columns.length}" scope="colgroup"><button class="grouptoggle" data-group="${esc(name)}" aria-expanded="${open}">
+      <span aria-hidden="true">${open ? "▾" : "▸"}</span> ${esc(name)} <span class="muted">${num(groups.get(name).length)}</span></button></th></tr>
+    ${open ? groups.get(name).map(row).join("") : ""}`;
+  }).join("");
+}
+// The jump index for the A to Z tab: every letter, with the ones that have no monster greyed out.
+function bestiaryIndex() {
+  if (!bestiaryTab().index) return "";
+  return `<div class="letters" role="navigation" aria-label="Jump to a letter">${LETTERS.map((letter) => {
+    const id = `letter-${letter === "#" ? "num" : letter}`;
+    return `<button class="letter" data-letter="${id}" ${document.getElementById(id) ? "" : "disabled"}>${letter}</button>`;
+  }).join("")}</div>`;
 }
 function bestiaryHead() {
   return `<tr>${bestiaryColumns().map((c) => {
@@ -612,6 +649,7 @@ async function monsters(token) {
       <div class="row"><div class="chips" role="tablist" aria-label="Browse by">${TABS.map((t) => `<button class="toggle" role="tab" data-tab="${t.id}">${t.label}</button>`).join("")}</div>
         <span class="spacer"></span>
         <input type="text" id="b-find" placeholder="Find a monster, zone or family" value="${esc(bestiary.q)}" aria-label="Find a monster, zone or family" style="max-width:18rem"></div>
+      <div id="b-index"></div>
       <div class="tablewrap"><table class="bestiary"><thead id="b-head"></thead><tbody id="b-rows"></tbody></table></div></div>
     <p class="muted small" style="margin-top:1.5rem"><a class="link" href="data">Model details</a>: every fit, segment check, anomaly and damage spread behind these numbers.</p>`;
   const draw = () => {
@@ -620,14 +658,31 @@ async function monsters(token) {
     view.querySelectorAll("[data-tab]").forEach((b) => { const on = b.dataset.tab === bestiaryTab().id; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
     $("b-head").innerHTML = bestiaryHead();
     $("b-rows").innerHTML = bestiaryRows(list);
+    $("b-index").innerHTML = bestiaryIndex();
     view.querySelectorAll("[data-sort]").forEach((b) => (b.onclick = () => {
       bestiary.flip = bestiary.sort === b.dataset.sort ? !bestiary.flip : false;
       bestiary.sort = b.dataset.sort;
       draw();
     }));
   };
-  view.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { bestiary.tab = b.dataset.tab; draw(); }));
-  $("b-find").oninput = (e) => { bestiary.q = e.target.value; store.set("slog-bestiary", bestiary); $("b-rows").innerHTML = bestiaryRows(list); };
+  view.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => {
+    bestiary.tab = b.dataset.tab;
+    if (bestiaryTab().index) { bestiary.sort = "name"; bestiary.flip = false; }   // A to Z opens in name order
+    draw();
+  }));
+  $("b-rows").onclick = (e) => {
+    const button = e.target.closest("[data-group]");
+    if (!button) return;
+    const opened = openGroups[bestiaryTab().id];
+    opened.has(button.dataset.group) ? opened.delete(button.dataset.group) : opened.add(button.dataset.group);
+    $("b-rows").innerHTML = bestiaryRows(list);
+  };
+  $("b-find").oninput = (e) => { bestiary.q = e.target.value; store.set("slog-bestiary", bestiary); $("b-rows").innerHTML = bestiaryRows(list); $("b-index").innerHTML = bestiaryIndex(); };
+  $("b-index").onclick = (e) => {
+    const button = e.target.closest("[data-letter]");
+    const row = button && document.getElementById(button.dataset.letter);
+    if (row) row.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   draw();
 }
 

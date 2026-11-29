@@ -285,3 +285,11 @@ details.monster[open] > summary { margin-bottom: .6rem; }
 .card.pending { opacity: .6; }
 .bestiary tr.group th { padding-top: 1.1rem; font-size: .8rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--text); border-bottom-color: var(--accent); }
 .bestiary tr.group th .muted { font-weight: 500; margin-left: .3rem; }
+button.grouptoggle { background: none; border: 0; padding: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; cursor: pointer; width: 100%; text-align: left; }
+button.grouptoggle:hover { color: var(--accent); }
+.bestiary tr.group th { padding-top: .7rem; padding-bottom: .55rem; }
+.letters { display: flex; flex-wrap: wrap; gap: .15rem; margin-top: .7rem; }
+button.letter { min-width: 1.7rem; padding: .2rem .3rem; border-radius: 6px; border: 1px solid transparent; background: none; font: inherit; font-weight: 600; color: var(--accent); cursor: pointer; }
+button.letter:hover:not(:disabled) { border-color: var(--accent); }
+button.letter:disabled { color: var(--muted); opacity: .45; cursor: default; }
+.bestiary tr.group { scroll-margin-top: 4.5rem; }
