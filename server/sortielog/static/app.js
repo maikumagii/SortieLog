@@ -386,8 +386,8 @@ function monsterVerdict(t) {
   return `<span class="verdict muted">Nothing to judge yet</span>`;
 }
 // Collapsed by default; what's inside is only built when the card is first opened.
-function monsterCard(t, index, open) {
-  return `<details class="card monster" data-monster="${index}" ${open ? "open" : ""}>
+function monsterCard(t, open) {
+  return `<details class="card monster" data-label="${esc(t.target)}" ${open ? "open" : ""}>
     <summary><div class="monster-head"><h3><a class="link" href="${monsterHref(t.target)}">${esc(t.target)}</a></h3>${known(t.known)}<span class="spacer"></span>
         <span class="muted small">${num(t.weapon_skills)} weapon skills · ${num(t.swings)} swings</span></div>
       <div class="row" style="margin-top:.35rem">${monsterVerdict(t)}<span class="spacer"></span><span class="muted small more"></span></div></summary>
@@ -407,65 +407,125 @@ function foodLine(foods) {
   }).join("")}</div>`;
 }
 
+// A run is asked for in pieces, each filling its own part of the page as it arrives: the overview
+// (who, when, food, group damage) and one request per monster. Nothing waits for anything else,
+// and while the run is still going the pieces are asked for again and only what changed is redrawn.
 async function runPage(token, uploader, session) {
-  // What the run list already told us goes up straight away; the report fills in when it arrives.
+  const query = `uploader=${encodeURIComponent(uploader)}&session=${encodeURIComponent(session)}`;
   const run = seenRuns[`${uploader}|${session}`];
-  if (run) {
-    const rw = when(run.start);
-    view.innerHTML = `<p><a class="link" href="#/">‹ Runs</a></p>
-      <h1>${esc(run.zones.join(", ") || "Run")}</h1>
-      <p class="muted">${esc(run.player || "")} · ${esc(run.jobs.join(", ") || "?")} · ${esc(rw.full)}, ${esc(rw.time)} · ${esc(duration(run.last - run.start))}</p>
-      <div class="list" style="margin-top:1rem">${run.targets.map((name) => `<div class="card monster pending"><div class="monster-head"><h3>${esc(name)}</h3>
-        <span class="spacer"></span><span class="muted small">Working it out…</span></div></div>`).join("")}</div>`;
-  } else {
-    view.innerHTML = `<div class="empty">Loading the run…</div>`;
-  }
-  let report;
-  try { report = await api(`api/report?uploader=${encodeURIComponent(uploader)}&session=${encodeURIComponent(session)}`); }
-  catch (e) { view.innerHTML = `<div class="empty">That run couldn't be loaded. <a class="link" href="#/">Back to runs</a></div>`; return; }
-  if (token !== renderToken) return;
-  showFit(report.fitting);
-  if (!report.targets.length) { view.innerHTML = `<p><a class="link" href="#/">‹ Runs</a></p><div class="empty">Nothing of yours was logged in this run.</div>`; return; }
-  const w = when(report.start);
-  const head = report.headline || [];
-  // With one monster its own card says it all; the summary earns its place only across several.
-  const top = head.length
-    ? (report.targets.length > 1 ? `<div class="card"><h3>What to change</h3><div class="list" style="margin-top:.5rem">${head.map((s) =>
-        `<div class="tip warn"><span class="title">${esc(s.title)}</span> <span class="muted small">on ${esc(s.target)}</span></div>`).join("")}</div></div>` : "")
-    : report.targets.some((t) => t.suggestions.some((s) => s.level === "good"))
-      ? `<div class="card"><div class="tip good"><div class="title">Nothing to change</div><div class="muted small">On every monster we know well enough, you were at the caps.</div></div></div>`
-      : `<div class="card"><div class="tip info"><div class="title">Still learning these monsters</div><div class="muted small">Advice appears once their DEF and Evasion are pinned down. Every hit you log gets it there faster.</div></div></div>`;
   view.innerHTML = `<p><a class="link" href="#/">‹ Runs</a></p>
-    <h1>${esc((report.zones || []).join(", ") || "Run")}</h1>
-    <p class="muted">${esc(report.player || "")} · ${esc(report.job || "?")} · ${esc(w.full)}, ${esc(w.time)} · ${esc(duration(report.end - report.start))}</p>
-    ${foodLine(report.food)}
-    <div class="list rise" style="margin-top:1rem">${top}${report.targets.map((t, i) => monsterCard(t, i, report.targets.length === 1)).join("")}${groupCard(report.group)}</div>
+    <h1 id="r-title">Run</h1><p class="muted" id="r-sub">Loading the run…</p><div id="r-food"></div>
+    <div class="list" style="margin-top:1rem"><div id="r-top"></div><div class="list" id="r-monsters"></div><div id="r-group"></div></div>
     <p class="muted small" style="margin-top:1.5rem">Every number here is your logged Attack and Accuracy checked against the monster's DEF and Evasion with the debuffs that were up at that moment.</p>`;
   const grow = () => requestAnimationFrame(() => view.querySelectorAll(".bar .fill, .dmg .fill").forEach((f) => (f.style.width = `${f.dataset.w}%`)));
-  grow();
-  view.querySelectorAll("details.monster").forEach((card) => card.addEventListener("toggle", () => {
-    const body = card.querySelector(".monster-body");
-    if (card.open && !body.innerHTML) { body.innerHTML = monsterBody(report.targets[Number(card.dataset.monster)]); grow(); }
-  }));
-  let shown = report.group;
-  const drawGroup = () => {
-    $("group-rows").innerHTML = damageRows(shown, report.group);
-    $("group-total").textContent = `${num(shown.total)} in ${duration(shown.minutes * 60)}`;
-    $("group-legend").innerHTML = groupLegend(report.group);
-    $("group-note").textContent = groupNote(report.group);
+  const monsters = new Map();   // monster name -> { slot, entries, text }
+  let expected = null, lastEnd = run ? run.last : 0;
+
+  const head = (zones, player, job, start, end) => {
+    const w = when(start);
+    $("r-title").textContent = (zones || []).join(", ") || "Run";
+    $("r-sub").textContent = `${player || ""} · ${job || "?"} · ${w.full}, ${w.time} · ${duration(end - start)}`;
+  };
+  // What to change, across the monsters that have arrived so far.
+  const drawTop = () => {
+    const loaded = [...monsters.values()].filter((m) => m.entries).flatMap((m) => m.entries);
+    const pending = [...monsters.values()].some((m) => !m.entries);
+    const warn = loaded.flatMap((t) => t.suggestions.filter((s) => s.level === "warn").map((s) => ({ title: s.title, target: t.target }))).slice(0, 3);
+    let html = "";
+    if (warn.length) {
+      if (loaded.length > 1 || pending) html = `<div class="card"><h3>What to change</h3><div class="list" style="margin-top:.5rem">${warn.map((s) =>
+        `<div class="tip warn"><span class="title">${esc(s.title)}</span> <span class="muted small">on ${esc(s.target)}</span></div>`).join("")}</div></div>`;
+    } else if (!pending && loaded.length) {
+      html = loaded.some((t) => t.suggestions.some((s) => s.level === "good"))
+        ? `<div class="card"><div class="tip good"><div class="title">Nothing to change</div><div class="muted small">On every monster we know well enough, you were at the caps.</div></div></div>`
+        : `<div class="card"><div class="tip info"><div class="title">Still learning these monsters</div><div class="muted small">Advice appears once their DEF and Evasion are pinned down. Every hit you log gets it there faster.</div></div></div>`;
+    }
+    if ($("r-top").innerHTML !== html) $("r-top").innerHTML = html;
+  };
+  const loadMonster = async (name) => {
+    if (!monsters.has(name)) {
+      const slot = document.createElement("div");
+      slot.className = "list";
+      slot.innerHTML = `<div class="card monster pending"><div class="monster-head"><h3>${esc(name)}</h3><span class="spacer"></span><span class="muted small">Working it out…</span></div></div>`;
+      $("r-monsters").appendChild(slot);
+      monsters.set(name, { slot, entries: null, text: "" });
+    }
+    const item = monsters.get(name);
+    let data;
+    try { data = await api(`api/report/monster?${query}&target=${encodeURIComponent(name)}`); }
+    catch (e) { if (!item.entries && token === renderToken) item.slot.querySelector(".muted").textContent = "Couldn't load this one."; return; }
+    if (token !== renderToken) return;
+    const text = JSON.stringify(data.entries);
+    if (text === item.text) return;   // nothing new for this monster: leave its card (and whether it's open) alone
+    const open = new Set([...item.slot.querySelectorAll("details.monster[open]")].map((card) => card.dataset.label));
+    const first = !item.entries;
+    item.entries = data.entries; item.text = text;
+    const alone = (expected ? expected.length : monsters.size) === 1;
+    item.slot.innerHTML = data.entries.map((t) => monsterCard(t, open.has(t.target) || (first && alone))).join("");
+    item.slot.querySelectorAll("details.monster").forEach((card) => card.addEventListener("toggle", () => {
+      const body = card.querySelector(".monster-body");
+      if (card.open && !body.innerHTML) { body.innerHTML = monsterBody(item.entries.find((t) => t.target === card.dataset.label)); grow(); }
+    }));
+    grow();
+    drawTop();
+  };
+  let groupText = "";
+  const drawGroupCard = (group) => {
+    const text = JSON.stringify(group || null);
+    if (text === groupText) return;
+    groupText = text;
+    $("r-group").innerHTML = groupCard(group);
+    if (!group) return;
+    let shown = group;
+    const draw = () => {
+      $("group-rows").innerHTML = damageRows(shown, group);
+      $("group-total").textContent = `${num(shown.total)} in ${duration(shown.minutes * 60)}`;
+      $("group-legend").innerHTML = groupLegend(group);
+      $("group-note").textContent = groupNote(group);
+      grow();
+    };
+    $("r-group").querySelectorAll("[data-group]").forEach((b) => (b.onclick = () => {
+      shown = b.dataset.group ? group.targets[b.dataset.group] : group;
+      $("r-group").querySelectorAll("[data-group]").forEach((o) => o.classList.toggle("on", o === b));
+      draw();
+    }));
+    $("r-group").querySelectorAll("[data-measure]").forEach((b) => (b.onclick = () => {
+      measureId = b.dataset.measure;
+      store.set("slog-measure", measureId);
+      $("r-group").querySelectorAll("[data-measure]").forEach((o) => o.classList.toggle("on", o === b));
+      draw();
+    }));
     grow();
   };
-  view.querySelectorAll("[data-group]").forEach((b) => (b.onclick = () => {
-    shown = b.dataset.group ? report.group.targets[b.dataset.group] : report.group;
-    view.querySelectorAll("[data-group]").forEach((o) => o.classList.toggle("on", o === b));
-    drawGroup();
-  }));
-  view.querySelectorAll("[data-measure]").forEach((b) => (b.onclick = () => {
-    measureId = b.dataset.measure;
-    store.set("slog-measure", measureId);
-    view.querySelectorAll("[data-measure]").forEach((o) => o.classList.toggle("on", o === b));
-    drawGroup();
-  }));
+  const loadOverview = async () => {
+    let overview;
+    try { overview = await api(`api/report/overview?${query}`); }
+    catch (e) { if (token === renderToken && !expected) $("r-sub").innerHTML = `That run couldn't be loaded. <a class="link" href="#/">Back to runs</a>`; return; }
+    if (token !== renderToken) return;
+    showFit(overview.fitting);
+    expected = [...new Set(overview.monsters.map((m) => m.name))];
+    if (!overview.rows) { $("r-sub").textContent = "Nothing of yours was logged in this run."; return; }
+    lastEnd = overview.end;
+    head(overview.zones, overview.player, overview.job, overview.start, overview.end);
+    const food = foodLine(overview.food);
+    if ($("r-food").innerHTML !== food) $("r-food").innerHTML = food;
+    drawGroupCard(overview.group);
+    expected.filter((name) => !monsters.has(name)).forEach(loadMonster);   // one the run list didn't know about yet
+    drawTop();
+  };
+
+  if (run) {
+    head(run.zones, run.player, run.jobs.join(", "), run.start, run.last);
+    run.targets.forEach(loadMonster);
+  }
+  loadOverview();
+  // A run that's still being fought: ask again every 20 s. Each piece comes straight back
+  // unless that monster (or the run) has new rows, and only then is its section redrawn.
+  every(20000, () => {
+    if (token !== renderToken || Date.now() / 1000 - lastEnd > 900) return;
+    loadOverview();
+    [...monsters.keys()].forEach(loadMonster);
+  });
 }
 
 // ---------------------------------------------------------------- bestiary

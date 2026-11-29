@@ -246,143 +246,170 @@ def _hand_suggestion(section):
             "text": text, "fix": f"Add {most}{_fmt(short)} Accuracy on that hand to stop missing."}
 
 
-def build_report(rows, profiles, level_diff=0, modes=None, foods=None):
-    """rows: one uploader's rows for one session (REPORT_KINDS), oldest first.
-    foods: {name: {"stats"}} from the store, for what the food eaten was worth."""
-    modes = dict(DEFAULT_MODES, **(modes or {}))
+def prepare_run(rows, profiles, foods=None):
+    """The part of a run's report every section shares: the rows with Dia rebuilt from casts and
+    Accuracy filled in, split by monster. rows: one uploader's rows for one run (REPORT_KINDS),
+    oldest first. foods: {name: {"stats"}} from the store."""
     eaten = foods_eaten(rows, foods or {})
     rows, _ = infer_cast_debuffs(list(rows))
     rows, _ = fill_accuracy(rows)
     multi = {name.split(" @ ")[0].split(" [")[0] for name in profiles if " @ " in name}
     mine = [r for r in rows if r.get("is_me") and r.get("target") and r.get("kind") in ("ws", "melee", "melee_miss", "state")]
-    out = {"targets": [], "rows": len(mine), "group": group_damage(rows, lambda r: target_label(r, multi))}
-    if not mine:
-        return out
-    out["food"] = eaten
-    out.update(player=Counter(r.get("actor") for r in mine).most_common(1)[0][0],
-               job=Counter(r.get("job") for r in mine if r.get("job")).most_common(1)[0][0] if any(r.get("job") for r in mine) else None,
-               start=min(r["t"] for r in mine if r.get("t")), end=max(r["t"] for r in mine if r.get("t")),
-               zones=[z for z, _ in Counter(r.get("zone") for r in mine if r.get("zone")).most_common()])
-
     by_target = defaultdict(list)
     for row in mine:
         by_target[target_label(row, multi)].append(row)
+    head = {}
+    if mine:
+        head = dict(player=Counter(r.get("actor") for r in mine).most_common(1)[0][0],
+                    job=Counter(r.get("job") for r in mine if r.get("job")).most_common(1)[0][0] if any(r.get("job") for r in mine) else None,
+                    start=min(r["t"] for r in mine if r.get("t")), end=max(r["t"] for r in mine if r.get("t")),
+                    zones=[z for z, _ in Counter(r.get("zone") for r in mine if r.get("zone")).most_common()])
+    return {"rows": rows, "mine": mine, "multi": multi, "food": eaten, "by_target": by_target, "head": head}
 
-    for label, group in by_target.items():
-        profile = profiles.get(label) or profiles.get(group[0].get("target"))
-        level = (profile or {}).get("level_diff") or level_diff or 0
-        entry = {"target": label, "start": min(r["t"] for r in group if r.get("t")),
-                 "end": max(r["t"] for r in group if r.get("t")),
-                 "weapon_skills": sum(1 for r in group if r["kind"] == "ws"),
-                 "swings": sum(1 for r in group if r["kind"] in ("melee", "melee_miss")),
-                 "suggestions": [], "known": None}
-        weapon_class = WEAPON_CLASS.get(Counter(r.get("weapon") or "" for r in group).most_common(1)[0][0], "1h")
-        entry["weapon_class"] = weapon_class
-        entry["conditions"] = conditions(group, profile)
-        if profile:
-            entry["known"] = {k: profile.get(k) for k in ("def", "def_low", "def_high", "def_confidence", "def_status",
-                                                          "eva", "eva_max", "eva_status", "confident",
-                                                          "hp", "hp_low", "hp_high", "hp_basis", "hp_fights")}
 
-        # pDIF cap: weapon skills (WS-set Attack) and melee (TP-set Attack) separately.
-        if profile and profile.get("def"):
-            correction = 0.05 * level
-            ws = [_attack_sample(r, profile, correction) for r in group
-                  if r["kind"] == "ws" and r.get("attack") and r.get("ws") not in MAGIC_WS]
-            melee = [_attack_sample(r, profile, correction) for r in group
-                     if r["kind"] in ("melee", "melee_miss", "state") and r.get("attack")]
-            entry["ws"], entry["melee"] = _attack_section(ws), _attack_section(melee)
-            hits = [r for r in group if r["kind"] == "ws" and r.get("damage") and r.get("ws") not in MAGIC_WS]
-            ws_stats = {"n": len(hits), "damage_capped": sum(1 for r in hits if r["damage"] >= DAMAGE_CAP)} if hits else None
-            names = defaultdict(list)
-            for s in ws:
-                names[s["ws"] or "?"].append(s)
-            entry["ws"]["by_name"] = [
-                {"ws": name, "n": len(g), "below": sum(1 for s in g if s["where"] == "below"),
-                 "capped": sum(1 for s in g if s["where"] == "capped"),
-                 "damage": median(s["damage"] for s in g if s["damage"]) if any(s["damage"] for s in g) else None}
-                for name, g in sorted(names.items(), key=lambda kv: -len(kv[1]))]
-            entry["contexts"] = {"ws": _contexts(ws), "melee": _contexts(melee)}
-            entry["unmeasured"] = sorted({t for s in ws + melee for t in s["unmeasured"]})
-            entry["suggestions"] += _attack_suggestions("ws", entry["ws"], ws_stats, modes)
-            entry["suggestions"] += _attack_suggestions("melee", entry["melee"], None, modes)
-            magic = Counter(r.get("ws") for r in group if r["kind"] == "ws" and r.get("ws") in MAGIC_WS)
-            if magic:
-                used = ", ".join(f"{name} ({n})" for name, n in magic.most_common())
-                entry["ws"]["magic"] = dict(magic)
+def run_overview(prep):
+    """Everything about the run that isn't one monster's card: who and when, the food, the group's
+    damage, and which monsters there are (with their plain names, as the run list has them)."""
+    out = {"rows": len(prep["mine"]), "group": group_damage(prep["rows"], lambda r: target_label(r, prep["multi"])),
+           "monsters": [{"target": label, "name": group[0].get("target"),
+                         "weapon_skills": sum(1 for r in group if r["kind"] == "ws"),
+                         "swings": sum(1 for r in group if r["kind"] in ("melee", "melee_miss"))}
+                        for label, group in prep["by_target"].items()]}
+    if prep["mine"]:
+        out["food"] = prep["food"]
+        out.update(prep["head"])
+    return out
+
+
+def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
+    """One monster's card: where this player's hits on it sat against the caps, and what to change."""
+    modes = dict(DEFAULT_MODES, **(modes or {}))
+    profile = profiles.get(label) or profiles.get(group[0].get("target"))
+    level = (profile or {}).get("level_diff") or level_diff or 0
+    entry = {"target": label, "start": min(r["t"] for r in group if r.get("t")),
+             "end": max(r["t"] for r in group if r.get("t")),
+             "weapon_skills": sum(1 for r in group if r["kind"] == "ws"),
+             "swings": sum(1 for r in group if r["kind"] in ("melee", "melee_miss")),
+             "suggestions": [], "known": None}
+    weapon_class = WEAPON_CLASS.get(Counter(r.get("weapon") or "" for r in group).most_common(1)[0][0], "1h")
+    entry["weapon_class"] = weapon_class
+    entry["conditions"] = conditions(group, profile)
+    if profile:
+        entry["known"] = {k: profile.get(k) for k in ("def", "def_low", "def_high", "def_confidence", "def_status",
+                                                      "eva", "eva_max", "eva_status", "confident",
+                                                      "hp", "hp_low", "hp_high", "hp_basis", "hp_fights")}
+
+    # pDIF cap: weapon skills (WS-set Attack) and melee (TP-set Attack) separately.
+    if profile and profile.get("def"):
+        correction = 0.05 * level
+        ws = [_attack_sample(r, profile, correction) for r in group
+              if r["kind"] == "ws" and r.get("attack") and r.get("ws") not in MAGIC_WS]
+        melee = [_attack_sample(r, profile, correction) for r in group
+                 if r["kind"] in ("melee", "melee_miss", "state") and r.get("attack")]
+        entry["ws"], entry["melee"] = _attack_section(ws), _attack_section(melee)
+        hits = [r for r in group if r["kind"] == "ws" and r.get("damage") and r.get("ws") not in MAGIC_WS]
+        ws_stats = {"n": len(hits), "damage_capped": sum(1 for r in hits if r["damage"] >= DAMAGE_CAP)} if hits else None
+        names = defaultdict(list)
+        for s in ws:
+            names[s["ws"] or "?"].append(s)
+        entry["ws"]["by_name"] = [
+            {"ws": name, "n": len(g), "below": sum(1 for s in g if s["where"] == "below"),
+             "capped": sum(1 for s in g if s["where"] == "capped"),
+             "damage": median(s["damage"] for s in g if s["damage"]) if any(s["damage"] for s in g) else None}
+            for name, g in sorted(names.items(), key=lambda kv: -len(kv[1]))]
+        entry["contexts"] = {"ws": _contexts(ws), "melee": _contexts(melee)}
+        entry["unmeasured"] = sorted({t for s in ws + melee for t in s["unmeasured"]})
+        entry["suggestions"] += _attack_suggestions("ws", entry["ws"], ws_stats, modes)
+        entry["suggestions"] += _attack_suggestions("melee", entry["melee"], None, modes)
+        magic = Counter(r.get("ws") for r in group if r["kind"] == "ws" and r.get("ws") in MAGIC_WS)
+        if magic:
+            used = ", ".join(f"{name} ({n})" for name, n in magic.most_common())
+            entry["ws"]["magic"] = dict(magic)
+            entry["suggestions"].append({
+                "area": "ws", "level": "info", "title": f"Not judged: {used}",
+                "text": "Magic and hybrid weapon skills don't depend on Attack, the pDIF cap or PDL, so there's "
+                        "nothing to check them against here. Magic Attack Bonus, magic damage and the stat "
+                        "modifiers decide them.", "fix": ""})
+        if not profile.get("confident"):
+            entry["suggestions"].append({
+                "area": "data", "level": "info", "title": "DEF is still a rough estimate",
+                "text": f"{label}'s DEF isn't pinned down yet, so the Attack numbers here can move as more hits come in.",
+                "fix": ""})
+    elif entry["weapon_skills"] + entry["swings"] >= MIN_SAMPLES:
+        status = (profile or {}).get("def_status") or "no profile yet"
+        entry["suggestions"].append({
+            "area": "data", "level": "info", "title": "Still learning this monster's DEF",
+            "text": f"Not enough is known about {label} to say where the pDIF cap is ({status}). "
+                    "Keep logging and this fills in.", "fix": ""})
+
+    # Hit rate per hand, from logged Accuracy against EVA with the debuffs that were up.
+    evasion, basis = None, "estimate"
+    if profile:
+        evasion = profile.get("eva")
+        if evasion is None and profile.get("eva_max") is not None:
+            evasion, basis = profile["eva_max"], "upper bound"
+    if evasion is not None:
+        shift = 2 * level
+        samples = {"main": [], "off": []}
+        for r in group:
+            if r["kind"] not in ("melee", "melee_miss", "state"):
+                continue
+            eva = evasion
+            for tag in split_list(r.get("mob_status")):
+                effect = _matches(tag, profile.get("eva_effects") or {})
+                if effect is None:
+                    effect = _variable_effect(profile, tag, r, "eva")
+                if effect is not None:
+                    eva += effect
+            state = r["kind"] == "state"
+            if r.get("accuracy") is not None and (state or r.get("hand") != 1):
+                samples["main"].append((r["accuracy"], eva, shift))
+            if r.get("acc_sub") is not None and weapon_class != "h2h" and (state or r.get("hand") == 1):
+                samples["off"].append((r["acc_sub"], eva, shift))
+        entry["accuracy"] = []
+        for hand in ("main", "off"):
+            is_hand = (lambda r: r.get("hand") == 1) if hand == "off" else (lambda r: r.get("hand") != 1)
+            swings = [r for r in group if r["kind"] in ("melee", "melee_miss") and is_hand(r)]
+            if not swings and not samples[hand]:
+                continue
+            section = _hand_section(samples[hand], len(swings), sum(1 for r in swings if r["kind"] == "melee"),
+                                    weapon_class, hand, basis)
+            entry["accuracy"].append(section)
+            suggestion = _hand_suggestion(section)
+            if suggestion:
+                entry["suggestions"].append(suggestion)
+            if section.get("mismatch"):
                 entry["suggestions"].append({
-                    "area": "ws", "level": "info", "title": f"Not judged: {used}",
-                    "text": "Magic and hybrid weapon skills don't depend on Attack, the pDIF cap or PDL, so there's "
-                            "nothing to check them against here. Magic Attack Bonus, magic damage and the stat "
-                            "modifiers decide them.", "fix": ""})
-            if not profile.get("confident"):
-                entry["suggestions"].append({
-                    "area": "data", "level": "info", "title": "DEF is still a rough estimate",
-                    "text": f"{label}'s DEF isn't pinned down yet, so the Attack numbers here can move as more hits come in.",
+                    "area": "acc", "level": "info",
+                    "title": f"{'Main' if hand == 'main' else 'Off'} hand: misses don't match the estimate",
+                    "text": f"Expected {section['expected']:.0f}% but you hit {section['observed']:.0f}% of "
+                            f"{section['swings']:,} swings. An Accuracy or Evasion effect probably wasn't logged.",
                     "fix": ""})
-        elif entry["weapon_skills"] + entry["swings"] >= MIN_SAMPLES:
-            status = (profile or {}).get("def_status") or "no profile yet"
-            entry["suggestions"].append({
-                "area": "data", "level": "info", "title": "Still learning this monster's DEF",
-                "text": f"Not enough is known about {label} to say where the pDIF cap is ({status}). "
-                        "Keep logging and this fills in.", "fix": ""})
+    for flag in ((profile or {}).get("flagged") or {}).get(player, []):
+        what = "Attack or weapon DMG" if flag["kind"] == "DEF" else "Accuracy"
+        how = ("Check the weapon DMG recorded for you." if flag["kind"] == "DEF" else
+               "Let the addon read it with /checkparam after every buff, food or gear change, "
+               "and don't type it in with //slog acc unless it's current.")
+        entry["suggestions"].append({
+            "area": "data", "level": "warn", "title": f"Your logged {what} looks wrong",
+            "text": f"Your hits on {label} aren't being used for its {'DEF' if flag['kind'] == 'DEF' else 'Evasion'}: "
+                    f"{flag['reason'].replace('their', 'your').replace('them', 'you')}. "
+                    "The advice here is based on other players' numbers.", "fix": how})
+    order = {"warn": 0, "good": 1, "info": 2}
+    entry["suggestions"].sort(key=lambda s: order[s["level"]])
+    return entry
 
-        # Hit rate per hand, from logged Accuracy against EVA with the debuffs that were up.
-        evasion, basis = None, "estimate"
-        if profile:
-            evasion = profile.get("eva")
-            if evasion is None and profile.get("eva_max") is not None:
-                evasion, basis = profile["eva_max"], "upper bound"
-        if evasion is not None:
-            shift = 2 * level
-            samples = {"main": [], "off": []}
-            for r in group:
-                if r["kind"] not in ("melee", "melee_miss", "state"):
-                    continue
-                eva = evasion
-                for tag in split_list(r.get("mob_status")):
-                    effect = _matches(tag, profile.get("eva_effects") or {})
-                    if effect is None:
-                        effect = _variable_effect(profile, tag, r, "eva")
-                    if effect is not None:
-                        eva += effect
-                state = r["kind"] == "state"
-                if r.get("accuracy") is not None and (state or r.get("hand") != 1):
-                    samples["main"].append((r["accuracy"], eva, shift))
-                if r.get("acc_sub") is not None and weapon_class != "h2h" and (state or r.get("hand") == 1):
-                    samples["off"].append((r["acc_sub"], eva, shift))
-            entry["accuracy"] = []
-            for hand in ("main", "off"):
-                is_hand = (lambda r: r.get("hand") == 1) if hand == "off" else (lambda r: r.get("hand") != 1)
-                swings = [r for r in group if r["kind"] in ("melee", "melee_miss") and is_hand(r)]
-                if not swings and not samples[hand]:
-                    continue
-                section = _hand_section(samples[hand], len(swings), sum(1 for r in swings if r["kind"] == "melee"),
-                                        weapon_class, hand, basis)
-                entry["accuracy"].append(section)
-                suggestion = _hand_suggestion(section)
-                if suggestion:
-                    entry["suggestions"].append(suggestion)
-                if section.get("mismatch"):
-                    entry["suggestions"].append({
-                        "area": "acc", "level": "info",
-                        "title": f"{'Main' if hand == 'main' else 'Off'} hand: misses don't match the estimate",
-                        "text": f"Expected {section['expected']:.0f}% but you hit {section['observed']:.0f}% of "
-                                f"{section['swings']:,} swings. An Accuracy or Evasion effect probably wasn't logged.",
-                        "fix": ""})
-        for flag in ((profile or {}).get("flagged") or {}).get(out["player"], []):
-            what = "Attack or weapon DMG" if flag["kind"] == "DEF" else "Accuracy"
-            how = ("Check the weapon DMG recorded for you." if flag["kind"] == "DEF" else
-                   "Let the addon read it with /checkparam after every buff, food or gear change, "
-                   "and don't type it in with //slog acc unless it's current.")
-            entry["suggestions"].append({
-                "area": "data", "level": "warn", "title": f"Your logged {what} looks wrong",
-                "text": f"Your hits on {label} aren't being used for its {'DEF' if flag['kind'] == 'DEF' else 'Evasion'}: "
-                        f"{flag['reason'].replace('their', 'your').replace('them', 'you')}. "
-                        "The advice here is based on other players' numbers.", "fix": how})
-        order = {"warn": 0, "good": 1, "info": 2}
-        entry["suggestions"].sort(key=lambda s: order[s["level"]])
-        out["targets"].append(entry)
+
+def build_report(rows, profiles, level_diff=0, modes=None, foods=None):
+    """The whole report for a run: the overview plus every monster's card."""
+    prep = prepare_run(rows, profiles, foods)
+    out = run_overview(prep)
+    del out["monsters"]
+    out["targets"] = []
+    if not prep["mine"]:
+        return out
+    for label, group in prep["by_target"].items():
+        out["targets"].append(build_target(label, group, profiles, level_diff, modes, out["player"]))
 
     out["targets"].sort(key=lambda e: -(e["weapon_skills"] * 5 + e["swings"]))
     out["headline"] = [dict(s, target=e["target"]) for e in out["targets"] for s in e["suggestions"]

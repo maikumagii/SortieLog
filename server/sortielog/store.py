@@ -216,6 +216,13 @@ class Store:
                                [kind, key, sig, time.time(), json.dumps(value, default=list)])
             self._conn.commit()
 
+    def target_counts(self, uploader, session):
+        """{monster name: rows} for one session, so a report can tell which monsters got new rows."""
+        with self._lock:
+            return dict(self._conn.execute(
+                "SELECT target, COUNT(*) FROM events WHERE session = ? AND uploader = ? AND target IS NOT NULL "
+                "GROUP BY target", [session, uploader]).fetchall())
+
     def session_count(self, uploader, session):
         with self._lock:
             return self._conn.execute("SELECT COUNT(*) FROM events WHERE session = ? AND uploader = ?",

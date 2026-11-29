@@ -199,8 +199,8 @@ def test_a_finished_run_is_read_back_not_rebuilt(tmp_path, monkeypatch):
     import sortielog.app as app_module
     from sortielog.store import Store
     built, listed = [], []
-    real_report, real_runs = app_module.build_report, Store.runs
-    monkeypatch.setattr(app_module, "build_report", lambda *a, **k: built.append(1) or real_report(*a, **k))
+    real_report, real_runs = app_module.build_target, Store.runs
+    monkeypatch.setattr(app_module, "build_target", lambda *a, **k: built.append(1) or real_report(*a, **k))
     monkeypatch.setattr(Store, "runs", lambda self, *a, **k: listed.append(a) or real_runs(self, *a, **k))
     now = time.time()
     make = lambda: app_module.create_app(db_path=str(tmp_path / "f.db"), udp_port=0, keys={"k1": "kalali", "k2": "friend"}, tp_bonus={})
@@ -319,3 +319,32 @@ def test_families_are_looked_up_once_and_kept(tmp_path):
         raise OSError("no network")
     assert look_up(store, ["Degei"], offline, pause=0) == 0 and "Degei" not in store.saved_all("wiki")   # asked again later
     store.close()
+
+
+def test_a_run_is_served_in_pieces_and_only_the_changed_monster_is_rebuilt(tmp_path, monkeypatch):
+    import sortielog.app as app_module
+    built = []
+    real = app_module.build_target
+    monkeypatch.setattr(app_module, "build_target", lambda label, *a, **k: built.append(label) or real(label, *a, **k))
+    now = time.time()
+    rows = [swing(i, t=now + i) for i in range(6)] + [swing(i, t=now + i, target="Leech", target_id=2) for i in range(6, 10)]
+    ask = {"uploader": "kalali", "session": "s~1"}
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "pc.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        for _ in range(200):
+            if client.get("/api/profiles").json()["status"] == "ok":
+                break
+            time.sleep(0.05)
+        overview = client.get("/api/report/overview", params=ask).json()
+        assert overview["player"] == "Kalali" and sorted(m["name"] for m in overview["monsters"]) == ["Leech", "Locus Dire Bat"]
+        assert "targets" not in overview and "group" in overview
+        (bat,) = client.get("/api/report/monster", params=dict(ask, target="Locus Dire Bat")).json()["entries"]
+        assert bat["swings"] == 6
+        whole = client.get("/api/report", params=ask).json()
+        assert [t["target"] for t in whole["targets"]] == ["Locus Dire Bat", "Leech"]
+        assert sorted(set(built)) == ["Leech", "Locus Dire Bat"]   # built here or already, in the background after the fit
+        # More hits on the leech: the bat's card is read back, only the leech's is built again.
+        built.clear()
+        client.post("/ingest", json=[swing(i, t=now + i, target="Leech", target_id=2) for i in range(10, 13)], headers={"X-Token": "k1"})
+        again = client.get("/api/report", params=ask).json()
+        assert set(built) == {"Leech"} and {t["target"]: t["swings"] for t in again["targets"]} == {"Locus Dire Bat": 6, "Leech": 7}

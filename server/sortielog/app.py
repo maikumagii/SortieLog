@@ -34,7 +34,7 @@ from .conditions import loadouts
 from .families import base_name, family_of, look_up
 from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy, infer_cast_debuffs
-from .report import REPORT_KINDS, build_report
+from .report import REPORT_KINDS, build_target, prepare_run, run_overview
 from .variants import target_label
 from .schema import normalize
 from .store import Store
@@ -567,44 +567,90 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def runs(request: Request, uploader: str | None = None):
         return [r for r in all_runs(request.app.state.store) if not uploader or r["uploader"] == uploader]
 
-    reports = {}
+    # A run's report is kept in pieces: an overview (who, when, food, the group's damage) and one
+    # piece per monster. Each piece is saved with what it was built from, so it's read back until
+    # that changes: a monster's piece when that monster gets new rows or its estimates move, the
+    # overview when the run gets new rows. The page asks for the pieces one at a time and fills
+    # each section in as it arrives.
+    pieces, prepared, prepare_lock = {}, {}, threading.Lock()
 
-    def report_sig(rows, revision, known, built):
-        """What a report depends on: its run's rows and the profiles of the monsters it covers."""
+    def profile_hash(known, labels):
         multi = {name.split(" @ ")[0].split(" [")[0] for name in known if " @ " in name}
         used = []
-        for label in sorted({t["target"] for t in (built or {}).get("targets", [])}):
+        for label in sorted(set(labels)):
             base = label.split(" @ ")[0].split(" [")[0]
             used.append([label, known.get(label), known.get(base), base in multi])
-        text = json.dumps(used, sort_keys=True, default=list)
-        return f"{REPORT_VERSION}:{rows}:{revision}:{hashlib.sha1(text.encode()).hexdigest()[:16]}"
+        return hashlib.sha1(json.dumps(used, sort_keys=True, default=list).encode()).hexdigest()[:16]
+
+    def prepared_run(store, known, uploader, session):
+        """The run's rows, read and prepared once and shared by every piece asked for around the
+        same time (requests for several monsters arrive together and wait here for one read)."""
+        rows = store.session_count(uploader, session.partition("~")[0])
+        with prepare_lock:
+            entry = prepared.get((uploader, session))
+            if entry is None or entry[0] != rows:
+                started = time.perf_counter()
+                prep = prepare_run(store.run_rows(REPORT_KINDS, uploader, session), known, store.foods())
+                while len(prepared) >= 6:
+                    prepared.pop(next(iter(prepared)))
+                entry = prepared[(uploader, session)] = (rows, prep)
+                log.info("run %s %s: read %d rows in %.2fs", uploader, session, rows, time.perf_counter() - started)
+        return entry[1]
+
+    def piece(store, key, sig_of, build):
+        """A saved piece if it's still current, else built and saved. sig_of(value or None) -> sig."""
+        cached = pieces.get(key)
+        if cached is None:
+            cached = pieces[key] = store.saved_get("piece", key)
+        if cached is not None and cached[0] == sig_of(cached[1]):
+            return cached[1]
+        value = build()
+        if len(pieces) > 2000:
+            pieces.clear()
+        pieces[key] = (sig_of(value), value)
+        store.saved_put("piece", key, *pieces[key])
+        return value
+
+    def overview_piece(store, known, uploader, session):
+        rows = store.session_count(uploader, session.partition("~")[0])
+        sig = f"{REPORT_VERSION}:{rows}:{store.revision()}"
+        return piece(store, f"{uploader}\n{session}\n", lambda value: sig,
+                     lambda: run_overview(prepared_run(store, known, uploader, session)))
+
+    def monster_piece(store, known, uploader, session, name, counts=None):
+        """The cards for one monster name in a run (more than one only when the name has variants)."""
+        counts = store.target_counts(uploader, session.partition("~")[0]) if counts is None else counts
+        revision = store.revision()
+
+        def sig_of(value):
+            labels = [entry["target"] for entry in (value or {}).get("entries", [])]
+            return f"{REPORT_VERSION}:{counts.get(name, 0)}:{revision}:{profile_hash(known, labels)}"
+
+        def build():
+            started = time.perf_counter()
+            prep = prepared_run(store, known, uploader, session)
+            entries = [build_target(label, group, known, level_diff, None, prep["head"].get("player"))
+                       for label, group in prep["by_target"].items() if group[0].get("target") == name]
+            log.info("report %s %s: built %s in %.2fs", uploader, session, name, time.perf_counter() - started)
+            return {"entries": entries}
+
+        return piece(store, f"{uploader}\n{session}\n{name}", sig_of, build)["entries"]
 
     def run_report(store, result, uploader, session):
-        """A run's report: read back if it's saved and still current, built (and saved) otherwise.
-
-        A report is saved with what it was built from: this run's row count and the profiles of
-        the monsters in it. Someone else uploading, your next run or a refit that leaves these
-        monsters alone all read the saved report back. A run still arriving is rebuilt at most
-        every 20 s."""
+        """The whole report, put together from its pieces."""
         known = profiles_with_hp(store, result)
-        rows = store.session_count(uploader, session.partition("~")[0])
-        key = f"{uploader}\n{session}"
-        cached = reports.get(key)
-        if cached is None:
-            saved = store.saved_get("report", key)
-            cached = reports[key] = (saved[0], saved[1], 0) if saved else None
-        sig = report_sig(rows, store.revision(), known, cached[1] if cached else None)
-        if cached is None or (cached[0] != sig and time.time() - cached[2] >= REPORT_TTL):
-            started = time.perf_counter()
-            built = build_report(store.run_rows(REPORT_KINDS, uploader, session), known, level_diff, foods=store.foods())
-            built.update(uploader=uploader, session=session)
-            sig = report_sig(rows, store.revision(), known, built)
-            if len(reports) > 200:
-                reports.clear()
-            cached = reports[key] = (sig, built, time.time())
-            store.saved_put("report", key, sig, built)
-            log.info("report %s %s: built from %d rows in %.2fs", uploader, session, rows, time.perf_counter() - started)
-        return cached[1]
+        overview = overview_piece(store, known, uploader, session)
+        counts = store.target_counts(uploader, session.partition("~")[0])
+        built = {k: v for k, v in overview.items() if k != "monsters"}
+        built["targets"] = []
+        for name in dict.fromkeys(m["name"] for m in overview["monsters"]):
+            built["targets"] += monster_piece(store, known, uploader, session, name, counts)
+        built["targets"].sort(key=lambda e: -(e["weapon_skills"] * 5 + e["swings"]))
+        if built["targets"]:
+            built["headline"] = [dict(s, target=e["target"]) for e in built["targets"] for s in e["suggestions"]
+                                 if s["level"] == "warn"][:3]
+        built.update(uploader=uploader, session=session)
+        return built
 
     def prebuild_reports(store, result):
         """After a fit, gets the latest runs' reports ready in the background, so opening a run
@@ -625,6 +671,23 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         result = full_result(store)
         built = run_report(store, result, uploader, session)
         return dict(built, status="fitting" if result is None else "ok", fitting=fit_status())
+
+    @app.get("/api/report/overview")
+    def report_overview(request: Request, uploader: str, session: str):
+        """The run without its monster cards: who, when, food, group damage, and which monsters to ask for."""
+        ensure_worker(request)
+        store = request.app.state.store
+        result = full_result(store)
+        overview = overview_piece(store, profiles_with_hp(store, result), uploader, session)
+        return dict(overview, status="fitting" if result is None else "ok", fitting=fit_status())
+
+    @app.get("/api/report/monster")
+    def report_monster(request: Request, uploader: str, session: str, target: str):
+        """One monster's cards in a run. Asked for separately so the page can fill each in as it's ready."""
+        ensure_worker(request)
+        store = request.app.state.store
+        return {"target": target,
+                "entries": monster_piece(store, profiles_with_hp(store, full_result(store)), uploader, session, target)}
 
     loadout_cache = {}
 

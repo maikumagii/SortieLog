@@ -340,6 +340,8 @@ Each player's rows are tagged with their key's name, and the analysis never mixe
 | GET | `/api/sessions`, `/api/targets`, `/api/uploaders` | Filters |
 | GET | `/api/profiles`, `/api/profiles.txt` | Target profiles (the `.txt` form is what the addon reads) |
 | GET | `/api/live?minutes=15` | Each player's latest state with advice and a suggested WeaponskillMode |
+| GET | `/api/report/overview?uploader=&session=` | A run without its monster cards: who, when, food, group damage, and the monsters in it |
+| GET | `/api/report/monster?uploader=&session=&target=` | One monster's cards in a run |
 | GET | `/api/timings` | Recent slow requests and what the last fits spent their time on |
 | GET | `/api/players` | Characters seen uploading their own hits |
 | GET | `/api/runs?uploader=` | A player's runs. A run is one stretch of a session in one zone (changing zone starts a new run); its id is `<session>~<part>` |
@@ -546,10 +548,14 @@ to fill up.
     whose own fit of it is off by more than 10% DEF or 40 Evasion isn't used on any monster.
   - *Agreement.* See "One player's bad numbers" above.
 - **Upload size:** about 280 bytes a row, around 1 MB an hour of fighting (2–4 kbit/s).
-- **Run pages open at once.** After each fit the server prepares the latest 40 runs' reports
-  in the background, so opening a run reads a saved report. The page shows the run's header
-  and its monsters straight away from the run list, then fills in. Each monster is a collapsed
-  card with a one-line verdict; its details are only drawn when you open it.
+- **Run pages load in pieces.** A run's report is kept as an overview (who, when, food, group
+  damage) plus one piece per monster, each saved with what it was built from. The page asks
+  for them separately (`/api/report/overview`, `/api/report/monster?target=`) and fills each
+  section in as it arrives, so nothing waits on anything else. During a run it asks again
+  every 20 seconds: a monster with no new hits comes straight back and its card is left alone
+  (open or closed), and only the one being fought is rebuilt and redrawn. After each fit the
+  server also prepares the latest 40 runs in the background. Each monster is a collapsed card
+  with a one-line verdict; its details are drawn when you open it.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
 
