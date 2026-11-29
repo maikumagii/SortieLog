@@ -19,7 +19,7 @@ from statistics import median
 from .advice import DEF_DOWN, MAGIC_WS, _matches, defense_now
 from .estimate import WEAPON_CLASS
 from .model import DEF_PATTERNS, EVA_PATTERNS
-from .potency import accuracy_gain, fit_attack, fury_tier, roll_tier, song_tier
+from .potency import accuracy_gain, aria_range, fit_attack, fury_tier, roll_tier, song_tier
 from .schema import split_list
 
 # Buff names as the game client reports them (songs are "Minuet"/"March", Geomancy and other
@@ -27,7 +27,7 @@ from .schema import split_list
 BUFF_KINDS = [
     ("multi", [r"^Honor March"]),   # Attack, Accuracy and Haste at once
     ("attack", [r"^Attack (Boost|Down)", r"Minuet", r"^Chaos Roll", r"^Berserk", r"^Warcry", r"^Last Resort",
-                r"^Food$", r"Fury", r"^STR (Boost|Down)", r"^Boost$", r"^Mighty Strikes", r"^Blood Rage", r"^Brazen Rush",
+                r"^Food$", r"Fury", r"^Aria of Passion", r"^STR (Boost|Down)", r"^Boost$", r"^Mighty Strikes", r"^Blood Rage", r"^Brazen Rush",
                 r"^Impetus", r"^Footwork", r"^Endark", r"^Hasso", r"^Innin", r"^Souleater", r"^Defense Down",
                 r"^Double-Up Chance$"]),
     ("accuracy", [r"^Accuracy (Boost|Down)", r"Madrigal", r"^Hunter's Roll", r"^Aggressor", r"^Focus",
@@ -148,6 +148,7 @@ def conditions(rows, profile=None):
                                 "roll": roll_tier(name, value), "fury": fury_tier(name, value)}
         out_buffs.append(entry)
     out_buffs.sort(key=lambda b: (order[b["kind"]], -b["share"], b["name"]))
+    aria = _aria(out_buffs)
     out_tags = []
     for name, n in tags.items():
         parts = merged[name]
@@ -174,7 +175,23 @@ def conditions(rows, profile=None):
         out_tags.append(entry)
     groups = {"dia": 0, "frailty": 1, "step": 2, "defdown": 3, "distract": 0, "qstep": 1, "torpor": 2, "evaother": 3, None: 4}
     out_tags.sort(key=lambda d: ({"def": 0, "eva": 1, "other": 2}[d["kind"]], groups[d["group"]], -d["share"], d["name"]))
-    return {"buffs": out_buffs, "debuffs": out_tags, "hits": len(hits), "buffs_known": len(with_buffs)}
+    return {"buffs": out_buffs, "debuffs": out_tags, "hits": len(hits), "buffs_known": len(with_buffs), "aria": aria}
+
+
+def _aria(buffs):
+    """[low, high, why] for an Aria of Passion on you, worked out from the other songs' fitted
+    Song+ (and noted on its chip), or None when there was none."""
+    found = [b for b in buffs if b["name"].startswith("Aria of Passion")]
+    if not found:
+        return None
+    def likely(prefix):
+        tiers = [p["tier"]["likely"] for b in buffs if b["name"].startswith(prefix) for p in b.get("song") or []
+                 if p["stat"] == "Attack" and p.get("tier") and p["tier"].get("likely") is not None]
+        return max(tiers) if tiers else None
+    low, high, why = aria_range(likely("Honor March"), likely("Valor Minuet"))
+    for b in found:
+        b["aria"] = {"low": low, "high": high, "why": why}
+    return [low, high, why]
 
 
 def _detail(row):

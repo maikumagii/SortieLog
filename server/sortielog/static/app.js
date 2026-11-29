@@ -335,10 +335,12 @@ function statusChip(item, extra) {
   const pct = Math.round(item.share * 100);
   const part = item.share != null && pct < 99 ? `<span class="up">up ${Math.max(pct, 1)}%</span>` : "";
   const what = item.group ? `${item.kind === "eva" ? "Lowers Evasion" : "Lowers DEF"}: ${GROUP_WORDS[item.group]}` : KIND_WORDS[item.kind];
-  const title = [what, item.upgraded ? `${item.upgraded[0]} upgraded by ${item.upgraded[1]}` : "", item.song ? songNote(item.song) : "", item.potency ? potencyNote(item.potency) : "", item.group ? debuffNote(item) : "",
+  const title = [what, item.upgraded ? `${item.upgraded[0]} upgraded by ${item.upgraded[1]}` : "", item.song ? songNote(item.song) : "",
+    item.aria ? `raises the damage limit (PDL), likely ${num(item.aria.low, 1)}–${num(item.aria.high, 1)}%: Loughnashade +2 to +4 and the Moonbow Whistle, from bg-wiki's table (${item.aria.why})` : "", item.potency ? potencyNote(item.potency) : "", item.group ? debuffNote(item) : "",
     item.share != null ? `up for ${Math.max(pct, 1)}% of your hits` : ""].filter(Boolean).join("\n");
-  const icon = ICONS[item.group] || (item.song ? ICONS.song : ICONS[item.kind]) || ICONS.other;
+  const icon = ICONS[item.group] || (item.song || item.aria ? ICONS.song : ICONS[item.kind]) || ICONS.other;
   if (!extra && item.song) extra = songMeasured(item.song);
+  if (!extra && item.aria) extra = item.aria.low === item.aria.high ? `+${num(item.aria.low, 1)}% PDL` : `+${num(item.aria.low, 1)}–${num(item.aria.high, 1)}% PDL`;
   if (!extra && item.potency) extra = `+${num(item.potency.value, 1)}% Atk`;
   return `<span class="status k-${item.kind}" title="${esc(title)}"><svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg>
     <span>${esc(item.name)}</span>${extra ? `<span class="fx">${esc(extra)}</span>` : ""}${part}</span>`;

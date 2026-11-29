@@ -670,4 +670,22 @@ def test_marcato_soul_voice_and_crooked_cards_are_divided_out_before_matching_ge
     plain = 124 * 1.6 + 25   # Song+6, merits and job points maxed
     assert song_tier("Valor Minuet V+Marcato", "Attack", plain * 1.5)["likely"] == 6
     assert song_tier("Valor Minuet V+SV", "Attack", plain * 2)["likely"] == 6
-    assert roll_tier("Chaos Roll 11+CC", (31.25 + 3.125 * 7) * 1.5)["likely"] == 7
+    assert roll_tier("Chaos Roll 11+CC", (31.25 + 3.125 * 7) * 1.2)["likely"] == 7
+
+
+def test_aria_of_passions_pdl_is_narrowed_by_the_other_songs():
+    from sortielog.potency import aria_range
+    assert aria_range() == (19.5, 22.1, "Moonbow Whistle +1 assumed")         # Loughnashade +2 to +4, whistle +3
+    assert aria_range(honor=4)[:2] == (19.5, 22.1)
+    assert aria_range(honor=3)[:2] == (18.2, 22.1)                             # whistle +2 or +3
+    assert aria_range(honor=4, minuet=8)[:2] == (22.1, 22.1)                   # a +4 instrument: Loughnashade's last stage
+
+
+def test_aria_of_passion_counts_toward_the_damage_limit_in_the_advice():
+    rows = [weapon_skill(i, 5000, buffs="Aria of Passion;Haste", gear_pdl=10.0) for i in range(30)]
+    (target,) = build_report(rows, {"Locus Dire Bat": PROFILE})["targets"]
+    assert target["conditions"]["aria"][:2] == [19.5, 22.1]
+    ws = target["ws"]
+    assert ws["aria"] == [19.5, 22.1] and ws["full_aria"][0] < ws["full_aria"][1]
+    (tip,) = [t for t in target["suggestions"] if t["area"] == "ws"]
+    assert "Aria of Passion was up, likely giving 19.5–22.1%" in tip["text"]

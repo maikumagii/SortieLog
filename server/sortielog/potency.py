@@ -40,7 +40,7 @@ SONG_TIERS = {
 CHAOS_ROLL = {1: 6.25, 2: 7.8125, 3: 9.375, 4: 25.0, 5: 10.9375, 6: 12.5, 7: 15.625, 8: 3.125, 9: 17.1875,
               10: 18.75, 11: 31.25}
 ROLL_PLUS, ROLL_JOB_BONUS, ROLL_MAX_PLUS = 3.125, 9.765625, 8
-CROOKED_CARDS = 1.5   # +50% on the roll it's used on (bg-wiki's 2017 page says +20%; players report +50%)
+CROOKED_CARDS = 1.2   # +20% on the roll it's used on (bg-wiki)
 # Song multipliers, applied after merits and job points: Marcato on the next song, Soul Voice on
 # every song cast while it's up.
 SONG_BOOST = {"SV": 2.0, "Marcato": 1.5}
@@ -196,3 +196,30 @@ def fury_tier(label, percent):
     if abs(expected - percent) > 4:
         return {"likely": None, "note": f"doesn't match capped skill with any Geomancy+ piece ({expected:.1f}% is closest)"}
     return {"likely": best[1], "expected": expected, "note": "assumes capped Geomancy skill"}
+
+
+# Aria of Passion: physical damage limit by its total song bonus (bg-wiki, +2 to +7). Only
+# Loughnashade can sing it (+2, +3 or +4 by its stage), plus the Moonbow Whistle (+3 for the +1);
+# no armor adds to it.
+ARIA_PDL = {2: 15.6, 3: 16.9, 4: 18.2, 5: 19.5, 6: 20.8, 7: 22.1}
+LOUGHNASHADE = (2, 3, 4)
+
+
+def aria_range(honor=None, minuet=None):
+    """(low, high, why): the PDL an Aria of Passion is most likely giving, in percent.
+
+    honor: the Song+ Honor March fitted to. Marsyas adds nothing to it, so that's the singer's
+    gear without the instrument: +4 means the Moonbow Whistle +1 (+3) and an armor piece (+1);
+    +3 means one of those is missing, so the whistle is +2 or +3. With no Honor March to go by,
+    the whistle is taken as the +1 (+3).
+    minuet: the Song+ a Minuet fitted to. Less the gear Honor March shows, that's the instrument;
+    +4 there can only be a Loughnashade at its last stage."""
+    whistle, why = (3,), "Moonbow Whistle +1 assumed"
+    if honor is not None:
+        whistle = tuple(w for w in (honor - 1, honor) if 0 <= w <= 3) or (3,)
+        why = f"Honor March fits Song+{honor}"
+    stage = LOUGHNASHADE
+    if minuet is not None and honor is not None and minuet - honor == 4:
+        stage, why = (4,), why + f", and Minuet's Song+{minuet} needs a +4 instrument"
+    bonuses = [min(max(s + w, 2), 7) for s in stage for w in whistle]
+    return ARIA_PDL[min(bonuses)], ARIA_PDL[max(bonuses)], why

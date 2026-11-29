@@ -76,7 +76,8 @@ def _defense_now(profile, tags, row=None):
     return defense_now(profile, tags, variable)
 
 
-def _attack_sample(row, profile, correction):
+def _attack_sample(row, profile, correction, aria=None):
+    """aria: (low, high) PDL an Aria of Passion is likely giving, counted when it's up on this row."""
     weapon_class = WEAPON_CLASS.get(row.get("weapon") or "", "1h")
     tags = split_list(row.get("mob_status"))
     defense, assumed, unmeasured = _defense_now(profile, tags, row)
@@ -95,8 +96,18 @@ def _attack_sample(row, profile, correction):
             # Attack it would take for every point of that damage limit to count.
             "full": None if worn is None else (cap * (1 + worn / 100) + 0.375 + correction) * defense - row["attack"],
             "def_cut": max(1 - row["attack"] / need, 0.0) * 100,
+            **_with_aria(row, aria, worn, cap, correction, defense),
             "context": ", ".join(sorted(relevant_tags(row, DEF_PATTERNS))) or "no DEF debuffs",
             "assumed": assumed, "unmeasured": unmeasured, "damage": row.get("damage"), "ws": row.get("ws")}
+
+
+def _with_aria(row, aria, worn, cap, correction, defense):
+    """Aria of Passion's likely PDL on this row, and the Attack it'd take for it and the gear's
+    PDL all to count: {"aria": (low, high), "full_aria": (with the low, with the high)}."""
+    if not aria or not any(b.startswith("Aria of Passion") for b in split_list(row.get("buffs"))):
+        return {"aria": None, "full_aria": None}
+    need = lambda pdl: (cap * (1 + ((worn or 0) + pdl) / 100) + 0.375 + correction) * defense - row["attack"]
+    return {"aria": (aria[0], aria[1]), "full_aria": (need(aria[0]), need(aria[1]))}
 
 
 def _attack_section(samples):
@@ -119,6 +130,10 @@ def _attack_section(samples):
     worn = [s for s in samples if s["set_pdl"] is not None]
     if len(worn) >= MOSTLY * n:   # what the gear lists, when nearly every hit says which set it was made in
         out.update(set_pdl=median(s["set_pdl"] for s in worn), full=median(s["full"] for s in worn))
+    sung = [s for s in samples if s["aria"]]
+    if len(sung) >= MOSTLY * n:   # Aria of Passion up on nearly every hit
+        out.update(aria=list(sung[0]["aria"]), full_aria=[median(s["full_aria"][0] for s in sung),
+                                                          median(s["full_aria"][1] for s in sung)])
     if len(below) >= MOSTLY * n:
         out["verdict"] = "below"
     elif len(capped) >= MOSTLY * n:
@@ -192,6 +207,9 @@ def _attack_suggestions(kind, section, ws_stats, modes):
                 f"Damage limit (PDL) did nothing on those hits.")
         if section.get("set_pdl"):
             text += f" The set you made them in lists {section['set_pdl']:.0f}% PDL on its gear, and none of it counted."
+        if section.get("aria"):
+            low, high = section["aria"]
+            text += f" Aria of Passion's PDL (likely {low:.1f}–{high:.1f}%) didn't count either."
         fix = f"Add about {_fmt(short)} Attack, or lower its DEF by another {section['def_cut']:.0f}%."
         if kind == "ws":
             fix += " If you can't, trade the PDL in your weapon skill set for Attack or WSD."
@@ -208,6 +226,18 @@ def _attack_suggestions(kind, section, ws_stats, modes):
                 f"typical one (at least {pdl:.0f}% on nearly all), gear and buffs together.")
         fix = "More Attack adds nothing here. PDL past that amount is wasted too: spend those slots on WSD or stats."
         worn = section.get("set_pdl")
+        if section.get("aria"):
+            # Aria's PDL counts toward the cap like gear's: what's left to fill is for the gear.
+            low, high = section["aria"]
+            short_low, short_high = (max(v, 0) for v in section["full_aria"])
+            text += f" Aria of Passion was up, likely giving {low:.1f}–{high:.1f}% of that."
+            if short_high > 0:
+                gear = f"your set's {worn:.0f}% and " if worn else ""
+                fix = (f"About {_fmt(_round_to(short_low, 10))}–{_fmt(_round_to(short_high, 10))} more Attack would make "
+                       f"{gear}Aria's all count. Otherwise trade the spare PDL for WSD or stats.")
+            else:
+                fix = "More Attack adds nothing here: your set's PDL and Aria's both count in full."
+            worn = None   # said above, with Aria included
         if worn is not None and worn > section["pdl"] + 1:
             text += (f" The set you made them in lists {worn:.0f}% on its gear alone, so about {worn - section['pdl']:.0f}% of it "
                      f"went unused.")
@@ -361,9 +391,10 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
     # pDIF cap: weapon skills (WS-set Attack) and melee (TP-set Attack) separately.
     if profile and profile.get("def"):
         correction = 0.05 * level
-        ws = [_attack_sample(r, profile, correction) for r in group
+        aria = entry["conditions"].get("aria")
+        ws = [_attack_sample(r, profile, correction, aria) for r in group
               if r["kind"] == "ws" and r.get("attack") and r.get("ws") not in MAGIC_WS]
-        melee = [_attack_sample(r, profile, correction) for r in group
+        melee = [_attack_sample(r, profile, correction, aria) for r in group
                  if r["kind"] in ("melee", "melee_miss", "state") and r.get("attack")]
         entry["ws"], entry["melee"] = _attack_section(ws), _attack_section(melee)
         hits = [r for r in group if r["kind"] == "ws" and r.get("damage") and r.get("ws") not in MAGIC_WS]
