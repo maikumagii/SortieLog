@@ -80,7 +80,7 @@ def _attack_sample(row, profile, correction, aria=None):
     """aria: (low, high) PDL an Aria of Passion is likely giving, counted when it's up on this row."""
     weapon_class = WEAPON_CLASS.get(row.get("weapon") or "", "1h")
     tags = split_list(row.get("mob_status"))
-    defense, assumed, unmeasured = _defense_now(profile, tags, row)
+    defense, unmeasured = _defense_now(profile, tags, row)
     cap, cap_ratio = PDIF_CAP.get(weapon_class, 3.25), RATIO_CAP.get(weapon_class, 3.625)
     ratio = row["attack"] / defense - correction
     need = (cap_ratio + correction) * defense
@@ -98,7 +98,7 @@ def _attack_sample(row, profile, correction, aria=None):
             "def_cut": max(1 - row["attack"] / need, 0.0) * 100,
             **_with_aria(row, aria, worn, cap, correction, defense),
             "context": ", ".join(sorted(relevant_tags(row, DEF_PATTERNS))) or "no DEF debuffs",
-            "assumed": assumed, "unmeasured": unmeasured, "damage": row.get("damage"), "ws": row.get("ws")}
+            "unmeasured": unmeasured, "damage": row.get("damage"), "ws": row.get("ws")}
 
 
 def _with_aria(row, aria, worn, cap, correction, defense):
@@ -409,7 +409,6 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
             for name, g in sorted(names.items(), key=lambda kv: -len(kv[1]))]
         entry["contexts"] = {"ws": _contexts(ws), "melee": _contexts(melee)}
         entry["unmeasured"] = sorted({t for s in ws + melee for t in s["unmeasured"]})
-        entry["assumed"] = sorted({t for s in ws + melee for t in s["assumed"]})
         entry["suggestions"] += _attack_suggestions("ws", entry["ws"], ws_stats, modes)
         entry["suggestions"] += _attack_suggestions("melee", entry["melee"], None, modes)
         magic = Counter(r.get("ws") for r in group if r["kind"] == "ws" and r.get("ws") in MAGIC_WS)

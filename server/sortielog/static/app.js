@@ -43,20 +43,88 @@ function themeLabel(light) { $("theme-icon").textContent = light ? "☾" : "☀"
 $("theme").onclick = () => setTheme(document.documentElement.dataset.theme !== "light");
 themeLabel(document.documentElement.dataset.theme === "light");
 
-// The account button in the bar: your name when signed in, "Sign In" when not, hidden when the server has no accounts.
+// The bar has one place for you: a menu button with your character (or your account name until you
+// pick one). It opens a dropdown to switch characters, reach your key and password, or sign out.
+// A plain "Sign In" link stands in for it when accounts are on and nobody is signed in.
 function showAccount() {
   const link = $("acct");
-  link.hidden = !account.accounts;
-  link.textContent = account.account || "Sign In";
-  link.href = account.account ? "#/account" : "#/signin";
+  link.hidden = !account.accounts || !!account.account;
+  link.textContent = "Sign In";
 }
 function showWho() {
   const button = $("who");
-  button.hidden = !me || (account.accounts && !account.account);
-  if (me) button.innerHTML = `<span class="avatar small">${esc(me.player[0] || "?")}</span>${esc(me.player)} <span class="small">▾</span>`;
+  const label = me ? me.player : account.account;
+  button.hidden = !label || (account.accounts && !account.account);
+  if (label) button.innerHTML = `<span class="avatar small">${esc(label[0] || "?")}</span>${esc(label)} <span class="small caret" aria-hidden="true">▾</span>`;
+  button.title = account.account ? `Signed in as ${account.account}` : "Switch character";
+  if (button.hidden) closeMenu();
 }
-$("who").title = "Switch player";
-$("who").onclick = () => { me = null; store.set("slog-player", null); showWho(); location.hash = "#/"; route(); };
+function closeMenu() {
+  $("menu").hidden = true;
+  $("who").setAttribute("aria-expanded", "false");
+}
+async function openMenu() {
+  const menu = $("menu");
+  let players = [];
+  try { players = await api("api/players"); } catch (e) {}
+  const current = (p) => me && p.uploader === me.uploader && p.player === me.player;
+  menu.innerHTML = `${account.account ? `<div class="menu-head"><span class="muted small">Signed in as</span><strong>${esc(account.account)}</strong></div>` : ""}
+    ${players.length ? `<div class="menu-label">${account.account ? "Your Characters" : "Characters"}</div>` : ""}
+    ${players.map((p, i) => `<button class="menu-item" role="menuitemradio" aria-checked="${current(p)}" data-i="${i}">
+      <span class="avatar small">${esc(p.player[0] || "?")}</span><span class="grow">${esc(p.player)}<span class="muted small"> · ${p.runs} run${p.runs === 1 ? "" : "s"}</span></span>
+      ${current(p) ? '<span class="tick-mark" aria-hidden="true">✓</span>' : ""}</button>`).join("")}
+    <a class="menu-item" role="menuitem" href="#/setup"><span class="avatar small plus">+</span><span class="grow">Add a Character</span></a>
+    ${account.account ? `<div class="menu-sep"></div>
+    <a class="menu-item" role="menuitem" href="#/account"><span class="grow">Upload Key &amp; Password</span></a>
+    <button class="menu-item" role="menuitem" data-out><span class="grow">Sign Out</span></button>` : ""}`;
+  menu.querySelectorAll("button[data-i]").forEach((b) => (b.onclick = () => { closeMenu(); location.hash = "#/"; pick(players[Number(b.dataset.i)]); }));
+  menu.querySelectorAll("a.menu-item").forEach((a) => (a.onclick = closeMenu));
+  const out = menu.querySelector("[data-out]");
+  if (out) out.onclick = () => { closeMenu(); signOut(); };
+  menu.hidden = false;
+  $("who").setAttribute("aria-expanded", "true");
+  const first = menu.querySelector('[aria-checked="true"]') || menu.querySelector(".menu-item");
+  if (first) first.focus();
+}
+$("who").onclick = (e) => { e.stopPropagation(); $("menu").hidden ? openMenu() : closeMenu(); };
+document.addEventListener("click", (e) => { if (!$("menu").hidden && !e.target.closest(".menuwrap")) closeMenu(); });
+document.addEventListener("keydown", (e) => {
+  if ($("menu").hidden) return;
+  if (e.key === "Escape") { closeMenu(); $("who").focus(); return; }
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const items = [...$("menu").querySelectorAll(".menu-item")];
+  const at = items.indexOf(document.activeElement);
+  items[(at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+  e.preventDefault();
+});
+// Signing out needs no answer from /api/me: once the cookie is gone you're nobody, so the page
+// switches straight to the sign-in form, with a line saying it worked.
+async function signOut() {
+  const button = $("who"), page = $("a-out");
+  button.innerHTML = `<span class="spin" aria-hidden="true"></span>Signing Out…`;
+  button.disabled = true;
+  if (page) { page.disabled = true; page.innerHTML = `<span class="spin" aria-hidden="true"></span>Signing Out…`; }
+  try { await post("api/account/signout"); } catch (e) {}
+  freshKey = null; me = null; store.set("slog-player", null);
+  account = Object.assign({}, account, { account: null, characters: [], has_key: false });
+  button.disabled = false;
+  signedOutNote = true;
+  go("#/");
+}
+let signedOutNote = false;   // shown once on the sign-in page after signing out
+
+// Lock a form while its request is out (null unlocks it). The submit button shows a spinner and what's happening.
+function busy(form, label) {
+  const on = label != null;
+  form.setAttribute("aria-busy", on);
+  form.querySelectorAll("input, button, select, textarea").forEach((el) => (el.disabled = on));
+  const button = form.querySelector('button[type="submit"]');
+  if (!button) return;
+  if (on) { button.dataset.label = button.textContent; button.innerHTML = `<span class="spin" aria-hidden="true"></span>${esc(label)}`; }
+  else if (button.dataset.label) button.textContent = button.dataset.label;
+}
+// Go to a page and draw it once (setting the hash alone draws it, unless it's already there).
+function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
 function showFit(fitting) {
   $("fitbar").hidden = !fitting;
@@ -189,13 +257,39 @@ async function live(token) {
   const mine = (data.players || []).find((p) => me && p.uploader === me.uploader && p.player === me.player && p.age < 180);
   if (!mine) { $("live").innerHTML = ""; return; }
   const advice = mine.advice;
-  const lines = advice && !advice.messages.length ? `<div class="muted">Waiting for your Attack and Accuracy to come through.</div>`
-    : advice ? advice.messages.map((m) => `<div>${esc(m)}</div>`).join("") : `<div class="muted">Still learning this monster. Keep hitting it.</div>`;
-  const command = advice && advice.ws_command ? `<div class="tip"><span class="cmd"><code>//${esc(advice.ws_command)}</code>
-    <button class="button small" data-copy="//${esc(advice.ws_command)}">Copy</button></span></div>` : "";
-  $("live").innerHTML = `<div class="card" style="margin-bottom:1.4rem"><div class="row"><span class="live-dot"></span><h3 style="margin:0">Right Now: <a class="link" href="${monsterHref(mine.target)}">${esc(mine.target)}</a></h3>
-    <span class="muted small">${esc(mine.context === "none" ? "no debuffs on it" : mine.context.replaceAll(";", ", "))}</span></div>
-    <div style="margin-top:.5rem">${lines}</div>${command}</div>`;
+  const body = !advice ? `<div class="muted">Still learning this monster. Keep hitting it.</div>`
+    : !advice.messages.length ? `<div class="muted">Waiting for your Attack and Accuracy to come through.</div>` : liveTiles(advice);
+  $("live").innerHTML = `<div class="card live-card"><div class="row"><span class="live-dot"></span><h3 style="margin:0">Right Now: <a class="link" href="${monsterHref(mine.target)}">${esc(mine.target)}</a></h3>
+    <span class="muted small">${esc(mine.context === "none" ? "no debuffs on it" : mine.context.replaceAll(";", ", "))}</span></div>${body}</div>`;
+}
+
+// One tile per thing to check: Attack against the pDIF cap, each hand's hit rate, the WS set.
+function liveTiles(a) {
+  const tile = (label, cls, value, note, extra = "") => `<div class="live-tile ${cls}"><div class="label">${esc(label)}</div>
+    <div class="value num">${value}</div><div class="muted small">${note}</div>${extra}</div>`;
+  const tiles = [];
+  if (a.attack != null) {
+    tiles.push(a.attack_short > 0
+      ? tile("Attack", "warn", `${num(a.attack_short)} short`, `of the pDIF cap · PDL won't help yet`)
+      : tile("Attack", "good", "Capped", `up to ${num(a.pdl_useful)}% PDL useful`));
+  }
+  for (const hand of ["main", "off"]) {
+    const short = a[`acc_short_${hand}`];
+    if (short == null) continue;
+    const most = a.eva_basis === "upper bound";
+    tiles.push(short > 0
+      ? tile(hand === "main" ? "Main Hand" : "Off Hand", "warn", `${num(a[`hit_${hand}`])}%`, `${most ? "up to " : ""}+${num(Math.ceil(short))} ACC to cap`)
+      : tile(hand === "main" ? "Main Hand" : "Off Hand", "good", "Capped", `${num(-short)} ACC spare${most ? " at most" : ""}`));
+  }
+  if (a.ws_mode) {
+    const cmd = `//${a.ws_command}`;
+    tiles.push(tile(`WS · ${a.ws_name}`, a.ws_capped ? "good" : "warn", esc(a.ws_mode),
+      a.ws_capped ? `capped · up to ${num(a.ws_pdl_useful)}% PDL useful` : `${num(a.ws_attack_short)} ATK short of cap`,
+      `<span class="cmd"><code>${esc(cmd)}</code><button class="button small" data-copy="${esc(cmd)}">Copy</button></span>`));
+  }
+  const unmeasured = a.unmeasured && a.unmeasured.length
+    ? `<p class="muted small" style="margin:.6rem 0 0">Not counted yet (no measurement): ${esc(a.unmeasured.join(", "))}. Its DEF is lower than shown.</p>` : "";
+  return `<div class="live-tiles">${tiles.join("")}</div>${unmeasured}`;
 }
 
 // ---------------------------------------------------------------- run report
@@ -367,7 +461,7 @@ function conditionsBlock(c) {
     <div class="chips">${rest.map((b) => statusChip(b)).join("")}</div></details>` : "";
   const buffs = !c.buffs_known ? `<span class="muted small">Not logged for this run.</span>`
     : (main.map((b) => statusChip(b)).join("") || `<span class="muted small">Nothing that changes Attack, Accuracy or speed.</span>`);
-  const effect = (d) => [d.def_range ? `${rangeText(d.def_range)} DEF` : "", d.eva_range ? `${rangeText(d.eva_range, "")} Eva` : "", d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF${d.def_assumed ? " (bg-wiki)" : ""}` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : d.eva_possible ? `${num(d.eva_possible[0])} to ${num(d.eva_possible[1])} Eva (could be)` : ""].filter(Boolean).join(", ");
+  const effect = (d) => [d.def_range ? `${rangeText(d.def_range)} DEF` : "", d.eva_range ? `${rangeText(d.eva_range, "")} Eva` : "", d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : d.eva_possible ? `${num(d.eva_possible[0])} to ${num(d.eva_possible[1])} Eva (could be)` : ""].filter(Boolean).join(", ");
   const debuffs = c.debuffs.map((d) => statusChip(d, effect(d))).join("") || `<span class="muted small">None were logged on it.</span>`;
   return `<div class="conditions"><div class="side"><div class="label">On You</div><div class="chips">${buffs}</div>${c.buffs_known ? others : ""}</div>
     <div class="side"><div class="label">On the Monster</div><div class="chips">${debuffs}</div></div></div>`;
@@ -568,7 +662,6 @@ function monsterBody(t) {
       details += `<h3 style="margin-top:1rem">By Weapon Skill</h3><div class="tablewrap"><table><tr><th>Weapon Skill</th><th class="r">Used</th><th class="r">Below Cap</th><th class="r">At Cap</th><th class="r">Typical Damage</th></tr>
         ${t.ws.by_name.map((w) => `<tr><td>${esc(w.ws)}</td><td class="r num">${num(w.n)}</td><td class="r num">${num(w.below)}</td><td class="r num">${num(w.capped)}</td><td class="r num">${num(w.damage)}</td></tr>`).join("")}</table></div>`;
     }
-    if (t.assumed && t.assumed.length) details += `<p class="muted small">Not measured on this monster yet, so counted at their fixed bg-wiki value: ${esc(t.assumed.join(", "))}.</p>`;
     if (t.unmeasured && t.unmeasured.length) details += `<p class="muted small">Not counted (no measurement yet): ${esc(t.unmeasured.join(", "))}. Its DEF was lower than shown while these were up.</p>`;
   }
   if (t.accuracy && t.accuracy.some((a) => a.verdict !== "few")) {
@@ -1103,6 +1196,7 @@ function signInPage(token) {
   const open = account.signup !== "closed";
   view.innerHTML = `<div class="banner"><div class="stars"></div><h1>SortieLog</h1>
       <p>Find out whether you're hitting the damage cap and the hit cap on each boss, and what to change if you aren't.</p></div>
+    ${signedOutNote ? `<p class="notice good-text" role="status">You're signed out.</p>` : ""}
     <div class="auth rise">
       <form class="card" id="f-in"><h3>Sign In</h3>
         <label><span>Name</span><input type="text" name="name" autocomplete="username" required></label>
@@ -1125,22 +1219,32 @@ function signInPage(token) {
       : `<div class="card"><h3>New Accounts Are Closed</h3><p class="muted small">Ask whoever runs this server for one.</p></div>`}
     </div>
     <p class="muted small" style="margin-top:1.2rem">The <a class="link" href="#/monsters">Bestiary</a> is open to everyone, signed in or not.</p>`;
-  const submit = (form, path, after) => form && (form.onsubmit = async (e) => {
+  // The form locks and its button says what's happening until the next page is up, so a click
+  // always shows. On a mistake it unlocks with the reason, keeping what was typed.
+  const submit = (form, path, working, after) => form && (form.onsubmit = async (e) => {
     e.preventDefault();
+    if (form.getAttribute("aria-busy") === "true") return;
     const data = Object.fromEntries(new FormData(form).entries());
     const error = form.querySelector("[data-error]");
     error.textContent = "";
+    busy(form, working);
     try {
       const answer = await post(path, data);
       if (answer.key) freshKey = answer.key;
       await loadAccount();
       after();
-    } catch (problem) { error.textContent = problem.detail || "That didn't work. Try again."; }
+    } catch (problem) {
+      busy(form, null);
+      error.textContent = problem.detail || "That didn't work. Try again.";
+      const password = form.querySelector('input[type="password"]');
+      if (problem.status === 401 && password) password.select();
+    }
   });
-  submit($("f-in"), "api/account/signin", () => { location.hash = "#/"; route(); });
-  submit($("f-reset"), "api/account/reset", () => { location.hash = "#/"; route(); });
+  submit($("f-in"), "api/account/signin", "Signing In…", () => go("#/"));
+  submit($("f-reset"), "api/account/reset", "Saving…", () => go("#/"));
+  signedOutNote = false;
   $("f-in").querySelector("details").addEventListener("toggle", (e) => { $("f-reset").hidden = !e.target.open; });
-  submit($("f-up"), "api/account/signup", () => { location.hash = "#/account"; route(); });
+  submit($("f-up"), "api/account/signup", "Creating…", () => go("#/account"));
 }
 
 function accountPage(token) {
@@ -1171,12 +1275,7 @@ function accountPage(token) {
     try { await post("api/account/password", Object.fromEntries(new FormData(e.target).entries())); e.target.reset(); note.className = "small good-text"; note.textContent = "Password changed."; }
     catch (problem) { note.className = "err small"; note.textContent = problem.detail || "That didn't work."; }
   };
-  $("a-out").onclick = async () => {
-    try { await post("api/account/signout"); } catch (e) {}
-    freshKey = null; me = null; store.set("slog-player", null);
-    await loadAccount();
-    location.hash = "#/"; route();
-  };
+  $("a-out").onclick = signOut;
 }
 
 // ---------------------------------------------------------------- setup, on rails

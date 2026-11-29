@@ -68,6 +68,24 @@ a { color: inherit; text-decoration: none; }
 .topbar button:hover { background: var(--bar-tint-hover); }
 .topbar .theme-toggle { border-radius: 8px; }
 .who { display: inline-flex; align-items: center; gap: .45rem; padding-left: .3rem !important; }
+.who[aria-expanded="true"] { background: var(--bar-tint-hover) !important; }
+.who .caret { display: inline-block; transition: transform .15s; }
+.who[aria-expanded="true"] .caret { transform: rotate(180deg); }
+
+/* The account dropdown under the menu button. Uses the page's surface colors so it follows the theme. */
+.menuwrap { position: relative; }
+.menu { position: absolute; right: 0; top: calc(100% + .4rem); min-width: 15rem; max-width: calc(100vw - 2rem); padding: .35rem;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / .35); z-index: 10; }
+.menu-head { display: flex; flex-direction: column; padding: .45rem .6rem .55rem; border-bottom: 1px solid var(--border); margin-bottom: .3rem; }
+.menu-label { padding: .35rem .6rem .2rem; font-size: .72rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.menu-sep { height: 1px; background: var(--border); margin: .3rem 0; }
+.topbar .menu-item, .menu-item { display: flex; align-items: center; gap: .6rem; width: 100%; padding: .45rem .6rem; border-radius: 8px;
+  background: none; color: var(--text); font: inherit; font-size: .9rem; text-align: left; cursor: pointer; text-decoration: none; }
+.topbar .menu-item:hover, .menu-item:hover, .menu-item:focus-visible { background: var(--surface-2); outline: none; }
+.menu-item .grow { flex: 1; min-width: 0; }
+.menu-item .avatar.plus { background: var(--surface-2); color: var(--gold); }
+.menu-item .tick-mark { color: var(--accent); font-weight: 700; }
 
 /* The server is fitting: a thin bar under the top bar, never a blank page. */
 .fitbar { display: flex; align-items: center; gap: .75rem; padding: .35rem 1.25rem; background: var(--surface); border-bottom: 1px solid var(--border);
@@ -362,3 +380,23 @@ details.trash .trash-list .card { background: var(--surface-2); }
 .gearset details summary { cursor: pointer; color: var(--accent); font-size: .88rem; }
 .jobhead { font-size: 1rem; margin: .6rem 0 -.2rem; color: var(--muted); font-weight: 600; }
 .nowrap { white-space: nowrap; }
+
+/* Working: a small spinner inside a button while its request is out. */
+.spin { display: inline-block; width: .85em; height: .85em; margin-right: .45rem; vertical-align: -.1em; border-radius: 50%;
+  border: 2px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2s; } }
+form[aria-busy="true"] { cursor: progress; }
+.notice { margin: .9rem 0 .2rem; font-weight: 600; }
+
+.live-card { margin-bottom: 1.4rem; }
+.live-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .7rem; margin-top: .8rem; }
+.live-tile { padding: .6rem .8rem; border-radius: 10px; background: var(--surface-2); border-left: 3px solid var(--border); min-width: 0; }
+.live-tile.good { border-left-color: var(--good); } .live-tile.warn { border-left-color: var(--warn); }
+.live-tile .label { font-size: .72rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-tile .value { font-size: 1.3rem; font-weight: 600; margin: .1rem 0; }
+.live-tile.good .value { color: var(--good); } .live-tile.warn .value { color: var(--warn); }
+.live-tile .cmd { display: flex; align-items: center; gap: .4rem; margin-top: .45rem; padding: .15rem .2rem .15rem .5rem; border-radius: 6px;
+  background: var(--surface); max-width: 100%; }
+.live-tile .cmd code { font-size: .78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

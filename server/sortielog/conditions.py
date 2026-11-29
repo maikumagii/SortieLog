@@ -158,11 +158,9 @@ def conditions(rows, profile=None):
             entry["upgraded"] = parts   # Dia with Light Shot on top
         if profile:
             if kind == "def" and not (len(parts) == 1 and name.startswith("Light Shot")):
-                found, assumed, _ = defense_now({"def": 100.0, "def_effects": profile.get("def_effects") or {}}, parts)
+                found, _ = defense_now({"def": 100.0, "def_effects": profile.get("def_effects") or {}}, parts)
                 if found != 100.0:
                     entry["def"] = round(found - 100.0, 2)
-                    if assumed:
-                        entry["def_assumed"] = True   # fixed bg-wiki value, not measured here yet
             entry["eva"] = _matches(name, profile.get("eva_effects") or {})
         if group == "torpor":
             entry["eva_possible"] = list(torpor_range(name))

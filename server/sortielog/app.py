@@ -254,29 +254,35 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         items = payload if isinstance(payload, list) else [payload]
         if not all(isinstance(item, dict) for item in items):
             raise HTTPException(status_code=400, detail="expected an object or a list of objects")
-        name = auth.from_request(request, items[0].get("token") if items else None)
-        return {"accepted": request.app.state.store.insert([normalize(item) for item in items], name)}
+        name = await asyncio.to_thread(auth.from_request, request, items[0].get("token") if items else None)
+        accepted = await asyncio.to_thread(lambda: request.app.state.store.insert([normalize(item) for item in items], name))
+        return {"accepted": accepted}
 
     @app.post("/ingest/csv")
     async def ingest_csv(request: Request):
         # Read the whole body before checking the key: answering 401 mid-upload makes the
         # server close the connection, which Cloudflare reports as a 502 instead of the 401.
         body = await read_body(request)
-        name = auth.from_request(request)
-        text = body.decode("utf-8", errors="replace")
-        rows = [normalize(row) for row in csv.DictReader(io.StringIO(text))]
-        return {"received": len(rows), "accepted": request.app.state.store.insert(rows, name)}
+        name = await asyncio.to_thread(auth.from_request, request)
+
+        def work():
+            rows = [normalize(row) for row in csv.DictReader(io.StringIO(body.decode("utf-8", errors="replace")))]
+            return {"received": len(rows), "accepted": request.app.state.store.insert(rows, name)}
+        return await asyncio.to_thread(work)
 
     @app.post("/ingest/v2")
     async def ingest_v2(request: Request):
         """The addon's compact upload (see rules.py). It decodes to the same rows as the CSV."""
         body = await read_body(request)   # read fully before checking the key, as for CSV
-        name = auth.from_request(request)
-        try:
-            rows = [normalize(row) for row in decode(body.decode("utf-8", errors="replace"))]
-        except (ValueError, IndexError) as problem:
-            raise HTTPException(status_code=400, detail=f"couldn't read the upload: {problem}")
-        return {"received": len(rows), "accepted": request.app.state.store.insert(rows, name)}
+        name = await asyncio.to_thread(auth.from_request, request)
+
+        def work():
+            try:
+                rows = [normalize(row) for row in decode(body.decode("utf-8", errors="replace"))]
+            except (ValueError, IndexError) as problem:
+                raise HTTPException(status_code=400, detail=f"couldn't read the upload: {problem}")
+            return {"received": len(rows), "accepted": request.app.state.store.insert(rows, name)}
+        return await asyncio.to_thread(work)
 
     @app.get("/api/rules.txt", response_class=PlainTextResponse)
     def rules_txt():
@@ -343,24 +349,27 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             raise HTTPException(status_code=403, detail="New accounts are closed.")
         throttle(request)
         data = await body_json(request)
-        store = request.app.state.store
-        name, password = clean_name(data.get("name")), str(data.get("password") or "")
-        if not name:
-            raise HTTPException(status_code=400, detail="Pick a name of 3 to 20 letters, numbers or underscores.")
-        if len(password) < MIN_PASSWORD:
-            raise HTTPException(status_code=400, detail=f"Use a password of at least {MIN_PASSWORD} characters.")
-        if invite_code and not hmac.compare_digest(str(data.get("invite") or ""), invite_code):
-            raise HTTPException(status_code=403, detail="That invite code isn't right.")
-        # A name that already has uploads belongs to whoever holds its upload key.
-        fixed = {uploader: key for key, uploader in auth.keys.items()}
-        if (name in fixed or store.uploader_exists(name)) and not (
-                name in fixed and hmac.compare_digest(str(data.get("key") or ""), fixed[name])):
-            raise HTTPException(status_code=409, detail="That name already has uploads. Enter its upload key to claim it.")
-        key = new_key()
-        if not store.account_create(name, hash_password(password), digest(key)):
-            raise HTTPException(status_code=409, detail="That name is taken.")
-        start_session(request, response, name)
-        return {"account": name, "key": key}
+
+        def work():
+            store = request.app.state.store
+            name, password = clean_name(data.get("name")), str(data.get("password") or "")
+            if not name:
+                raise HTTPException(status_code=400, detail="Pick a name of 3 to 20 letters, numbers or underscores.")
+            if len(password) < MIN_PASSWORD:
+                raise HTTPException(status_code=400, detail=f"Use a password of at least {MIN_PASSWORD} characters.")
+            if invite_code and not hmac.compare_digest(str(data.get("invite") or ""), invite_code):
+                raise HTTPException(status_code=403, detail="That invite code isn't right.")
+            # A name that already has uploads belongs to whoever holds its upload key.
+            fixed = {uploader: key for key, uploader in auth.keys.items()}
+            if (name in fixed or store.uploader_exists(name)) and not (
+                    name in fixed and hmac.compare_digest(str(data.get("key") or ""), fixed[name])):
+                raise HTTPException(status_code=409, detail="That name already has uploads. Enter its upload key to claim it.")
+            key = new_key()
+            if not store.account_create(name, hash_password(password), digest(key)):
+                raise HTTPException(status_code=409, detail="That name is taken.")
+            start_session(request, response, name)
+            return {"account": name, "key": key}
+        return await asyncio.to_thread(work)
 
     @app.post("/api/account/signin")
     async def signin(request: Request, response: Response):
@@ -368,13 +377,16 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             raise HTTPException(status_code=404, detail="Accounts aren't in use on this server.")
         throttle(request)
         data = await body_json(request)
-        found = request.app.state.store.account(clean_name(data.get("name")) or "")
-        # Checking a password even when there's no such account keeps the two cases the same speed.
-        good = check_password(str(data.get("password") or ""), found["password"] if found else hash_password("x"))
-        if not found or not good:
-            raise HTTPException(status_code=401, detail="That name and password don't match.")
-        start_session(request, response, found["name"])
-        return {"account": found["name"]}
+
+        def work():
+            found = request.app.state.store.account(clean_name(data.get("name")) or "")
+            # Checking a password even when there's no such account keeps the two cases the same speed.
+            good = check_password(str(data.get("password") or ""), found["password"] if found else hash_password("x"))
+            if not found or not good:
+                raise HTTPException(status_code=401, detail="That name and password don't match.")
+            start_session(request, response, found["name"])
+            return {"account": found["name"]}
+        return await asyncio.to_thread(work)
 
     @app.post("/api/account/reset")
     async def reset_password(request: Request, response: Response):
@@ -384,20 +396,23 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             raise HTTPException(status_code=404, detail="Accounts aren't in use on this server.")
         throttle(request)
         data = await body_json(request)
-        store = request.app.state.store
-        found = store.account(clean_name(data.get("name")) or "")
-        key, fresh = str(data.get("key") or ""), str(data.get("password") or "")
-        fixed = {uploader: secret for secret, uploader in auth.keys.items()}
-        holds = bool(found and key) and (hmac.compare_digest(digest(key), found["key_hash"] or "")
-                                         or hmac.compare_digest(key, fixed.get(found["name"], "")))
-        if not holds:
-            raise HTTPException(status_code=401, detail="That name and upload key don't match.")
-        if len(fresh) < MIN_PASSWORD:
-            raise HTTPException(status_code=400, detail=f"Use a password of at least {MIN_PASSWORD} characters.")
-        store.account_update(found["name"], password=hash_password(fresh))
-        store.web_session_drop(account=found["name"])
-        start_session(request, response, found["name"])
-        return {"account": found["name"]}
+
+        def work():
+            store = request.app.state.store
+            found = store.account(clean_name(data.get("name")) or "")
+            key, fresh = str(data.get("key") or ""), str(data.get("password") or "")
+            fixed = {uploader: secret for secret, uploader in auth.keys.items()}
+            holds = bool(found and key) and (hmac.compare_digest(digest(key), found["key_hash"] or "")
+                                             or hmac.compare_digest(key, fixed.get(found["name"], "")))
+            if not holds:
+                raise HTTPException(status_code=401, detail="That name and upload key don't match.")
+            if len(fresh) < MIN_PASSWORD:
+                raise HTTPException(status_code=400, detail=f"Use a password of at least {MIN_PASSWORD} characters.")
+            store.account_update(found["name"], password=hash_password(fresh))
+            store.web_session_drop(account=found["name"])
+            start_session(request, response, found["name"])
+            return {"account": found["name"]}
+        return await asyncio.to_thread(work)
 
     @app.post("/api/account/signout")
     def signout(request: Request, response: Response):
@@ -419,20 +434,23 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
 
     @app.post("/api/account/password")
     async def change_password(request: Request, response: Response):
-        name = viewer(request)
+        name = await asyncio.to_thread(viewer, request)
         if not name:
             raise HTTPException(status_code=401, detail="Sign in first.")
         throttle(request)
         data = await body_json(request)
-        store = request.app.state.store
-        if not check_password(str(data.get("current") or ""), store.account(name)["password"]):
-            raise HTTPException(status_code=401, detail="That isn't your current password.")
-        if len(str(data.get("new") or "")) < MIN_PASSWORD:
-            raise HTTPException(status_code=400, detail=f"Use a password of at least {MIN_PASSWORD} characters.")
-        store.account_update(name, password=hash_password(str(data["new"])))
-        store.web_session_drop(account=name)   # every browser signs in again, this one straight away
-        start_session(request, response, name)
-        return {"account": name}
+
+        def work():
+            store = request.app.state.store
+            if not check_password(str(data.get("current") or ""), store.account(name)["password"]):
+                raise HTTPException(status_code=401, detail="That isn't your current password.")
+            if len(str(data.get("new") or "")) < MIN_PASSWORD:
+                raise HTTPException(status_code=400, detail=f"Use a password of at least {MIN_PASSWORD} characters.")
+            store.account_update(name, password=hash_password(str(data["new"])))
+            store.web_session_drop(account=name)   # every browser signs in again, this one straight away
+            start_session(request, response, name)
+            return {"account": name}
+        return await asyncio.to_thread(work)
 
     @app.get("/api/sessions")
     def sessions(request: Request, uploader: str | None = None):
