@@ -589,7 +589,9 @@ class Store:
             self._conn.execute(
                 "UPDATE jobs SET state = CASE WHEN again = 1 THEN 'queued' WHEN ? IS NULL THEN 'done' ELSE 'error' END, "
                 "requested = CASE WHEN again = 1 THEN ? ELSE requested END, again = 0, finished = ?, "
-                "seconds = ? - started, error = ?, fraction = CASE WHEN ? IS NULL THEN 1 ELSE fraction END, eta = 0, "
+                "seconds = ? - started, error = ?, eta = CASE WHEN again = 1 THEN NULL ELSE 0 END, "
+                "fraction = CASE WHEN again = 1 THEN 0 WHEN ? IS NULL THEN 1 ELSE fraction END, "
+                "stage = CASE WHEN again = 1 THEN NULL ELSE stage END, "
                 "updated = ? WHERE id = ?", [error, now, now, now, error, error, now, job_id])
             self._conn.commit()
 

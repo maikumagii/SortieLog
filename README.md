@@ -255,6 +255,12 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
+That starts two containers from one image: `sortielog`, the web app (pages, uploads, sign-in),
+and `engine`, which does the slow work (fits, run reports, benchmarks, wiki lookups). The web app
+never works anything out while a page waits: it reads what the engine saved and asks it for what's
+missing, and the page shows a bar with the time left until it's ready. `docker compose logs -f
+engine` shows each job and how long it took.
+
 `.env` settings:
 
 | Variable | Meaning |
@@ -264,7 +270,8 @@ docker compose logs -f
 | `SORTIELOG_KEYS` | `name:key` pairs, one per player. Generate a key with `openssl rand -hex 24` (keep keys to letters and digits) |
 | `SORTIELOG_TP_BONUS` | Optional TP bonus per WS for fTP normalization, e.g. `Black Halo=250` |
 | `SORTIELOG_LEVEL_DIFF` | Level correction for DEF/EVA: monster level minus yours (0 = off) |
-| `SORTIELOG_FIT_PROCESS` | `1` (set in the Docker image) runs fits in their own process so pages stay quick while estimates update |
+| `SORTIELOG_ENGINE` | `external` (set for the web app in `docker-compose.yml`): the `engine` service does the work. `inline` (the default elsewhere) runs it on threads in the web app, for local runs |
+| `SORTIELOG_JOB_WAIT` | Seconds a request waits for a job it asked for before answering with its progress (default 1), so a quick one never shows a bar |
 | `SORTIELOG_SLOW_MS` | Requests slower than this many milliseconds are logged (default 500) |
 
 ### Maintenance commands
@@ -556,16 +563,19 @@ to fill up.
   rows a pass with nothing new went from 2.6 s to 0.1 s. The Evasion fit runs on counts (swings
   and hits at each Accuracy value), so its cost doesn't grow with swings. A DEF fit uses at most
   the first 1,500 hits of a group; it locks from 300.
-- **Where the time goes:** fits run in their own process (`SORTIELOG_FIT_PROCESS=1`, set in the
-  Docker image), so a fit no longer slows the pages down. Every request slower than half a
-  second and every fit (how long, which monsters were refitted, time per stage) is written to
-  the log: `docker compose logs sortielog | grep -E "slow request|fit "`. The same is at
-  `/api/timings`.
+- **Where the time goes:** everything slow runs in the `engine` service, never in a page
+  request, so a fit or a big run's report doesn't slow the site down. It has two lanes: one for
+  what a page is waiting on (a run's report, your benchmarks) and one for the rest (refits,
+  preparing recent runs), so a report never waits behind a fit. Each job writes how far along it
+  is; the time left comes from how long that kind of job took per row before, then from how fast
+  this one is going. `/api/jobs` lists them. Every request slower than half a second is in the
+  web app's log (`docker compose logs sortielog | grep "slow request"`), every job and fit in the
+  engine's (`docker compose logs engine`). The same is at `/api/timings`.
 - **Finished runs are read back, not rebuilt.** The run list and each run's report are saved in
   the database with what they were built from. A run's report is built again only when that run
   gets new rows or the estimates for a monster in it change; a restart, another player's upload
   or your next run leave it alone. HP estimates are worked out with the fit, never by a page.
-  The log says when one is built (`report <player> <run>: built from N rows in Ns`).
+  The engine's log says when one is built (`report <player> <run>: built <monster> in Ns from N rows`).
 - **Several people uploading the same run** don't count anything twice. Monster DEF and EVA
   use only each player's own hits, which nobody else logs. A fight seen by six uploaders is one
   fight for the HP estimate (the fullest account is kept), and a debuff cast seen by six is one

@@ -18,8 +18,10 @@ def test_a_job_is_asked_for_once_and_a_waiting_page_moves_it_up(tmp_path):
     # Asked for again while running: only when what it should be built from has moved on.
     assert store.job_request("monster", "k", ["a"], lane="now", sig="1")["again"] == 0
     assert store.job_request("monster", "k", ["a"], lane="now", sig="2")["again"] == 1
+    store.job_progress(again["id"], "working out Bat", 0.9, 3)
     store.job_finish(again["id"])
-    assert store.job_get("monster", "k")["state"] == "queued"   # once more, for the newer data
+    requeued = store.job_get("monster", "k")
+    assert requeued["state"] == "queued" and requeued["fraction"] == 0 and requeued["stage"] is None   # once more, from the start
     store.job_finish(store.job_claim("now")["id"])
     assert store.job_get("monster", "k")["state"] == "done"
     store.close()
