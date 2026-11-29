@@ -634,12 +634,17 @@ def test_report_reads_only_new_rows_once_a_run_is_prepared(tmp_path, caplog, mon
     params = {"uploader": "kalali", "session": "s"}
     with TestClient(app_module.create_app(db_path=str(tmp_path / "p.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
         client.post("/ingest", json=rows[:300], headers={"X-Token": "k1"})
+        for _ in range(200):   # the first fit decides the zone split; a report built before it would be read again after
+            if client.get("/api/analysis").json().get("status") != "fitting":
+                break
+            time.sleep(0.05)
         client.get("/api/report", params=params)
         client.post("/ingest", json=rows[300:], headers={"X-Token": "k1"})
         with caplog.at_level(logging.INFO, logger="sortielog"):
             client.get("/api/report", params=params)
         stored = client.app.state.store.run_rows(REPORT_KINDS, "kalali", "s")
-    assert any("new row(s)" in m for m in caplog.messages) and not any("reading all" in m for m in caplog.messages)
+    about = [m for m in caplog.messages if m.startswith("run kalali s:")]   # not the other runs a prebuild may read
+    assert any("new row(s)" in m for m in about) and not any("reading all" in m for m in about)
     prep = extended[-1]
     whole = prepare_run(stored, {f"{name} @ zone": {} for name in prep["multi"]})   # the same zone split
     assert len(prep["rows"]) == len(rows)

@@ -17,13 +17,18 @@ def _sql_type(column):
 
 
 class Store:
+    """The database. Each thread reads through a connection of its own, so a long read never
+    holds up anyone else (SQLite in WAL mode lets readers run alongside a writer). Writes in one
+    process take turns on a lock; between processes (the web app and the engine) SQLite takes
+    turns itself, waiting up to busy_timeout for the other's write to finish."""
+
     def __init__(self, path):
-        self._lock = threading.Lock()
-        self._conn = sqlite3.connect(path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
+        self._path = path
+        self._write = threading.Lock()
+        self._local = threading.local()
+        self._closed = False
+        with self._write:
             self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
             columns = ", ".join(f'"{c}" {_sql_type(c)}' for c in COLUMNS)
             self._conn.execute(
                 f"CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, received REAL, uploader TEXT, {columns})")
@@ -63,8 +68,25 @@ class Store:
                                "UNIQUE (uploader, run))")
             self._conn.commit()
         self.rejected = 0
-        self._foods = None
-        self._items = None
+        self._foods = self._items = None
+        self._foods_read = self._items_read = 0.0
+
+    @property
+    def _conn(self):
+        """This thread's connection, opened the first time it's needed."""
+        conn = getattr(self._local, "conn", None)
+        if self._closed:   # each thread closes its own: closing one another thread is using crashes SQLite
+            if conn is not None:
+                conn.close()
+                self._local.conn = None
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        if conn is None:
+            conn = sqlite3.connect(self._path, timeout=30)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=30000")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            self._local.conn = conn
+        return conn
 
     def insert(self, rows, uploader):
         rows = [r for r in rows if r.get("kind")]
@@ -74,7 +96,7 @@ class Store:
         placeholders = ", ".join("?" for _ in range(len(COLUMNS) + 2))
         now = time.time()
         values = [[now, uploader] + [r.get(c) for c in COLUMNS] for r in rows]
-        with self._lock:
+        with self._write:
             before = self._conn.total_changes
             self._conn.executemany(f"INSERT OR IGNORE INTO events ({names}) VALUES ({placeholders})", values)
             self._conn.commit()
@@ -91,7 +113,7 @@ class Store:
         known = self.foods().get(name)
         if known is not None and (known["text"] or not text):
             return
-        with self._lock:
+        with self._write:
             self._conn.execute("INSERT OR REPLACE INTO foods VALUES (?, ?, ?, ?)",
                                [name, text, json.dumps(parse_food(text)), time.time()])
             self._conn.commit()
@@ -101,22 +123,21 @@ class Store:
         """Keeps an item's text the first time it's seen (or once its text first arrives)."""
         if not name or (name in self.items() and (self.items()[name] or not text)):
             return
-        with self._lock:
+        with self._write:
             self._conn.execute("INSERT OR REPLACE INTO items VALUES (?, ?, ?)", [name, text, time.time()])
             self._conn.commit()
         self._items = None
 
     def items(self):
-        """{item name: the game's text for it}. Read from the database once, then kept."""
-        if self._items is None:
-            with self._lock:
-                self._items = dict(self._conn.execute("SELECT name, text FROM items").fetchall())
+        """{item name: the game's text for it}. Kept, and read again every 10 s."""
+        if self._items is None or time.time() - self._items_read > 10:   # another process may have added some
+            self._items_read = time.time()
+            self._items = dict(self._conn.execute("SELECT name, text FROM items").fetchall())
         return self._items
 
     def gear_pieces(self, uploader):
         """{signature: {slot: item name}} for every set this uploader's addon has described."""
-        with self._lock:
-            rows = self._conn.execute("SELECT detail FROM events WHERE kind = 'gearset' AND uploader = ? ORDER BY id", [uploader]).fetchall()
+        rows = self._conn.execute("SELECT detail FROM events WHERE kind = 'gearset' AND uploader = ? ORDER BY id", [uploader]).fetchall()
         return dict(split_gearset(detail) for (detail,) in rows if detail)
 
     def gear_usage(self, uploader, player=None):
@@ -125,14 +146,13 @@ class Store:
                "buffs, COUNT(*) AS n, AVG(attack) AS attack, MAX(t) AS last FROM events "
                "WHERE uploader = ? AND gear IS NOT NULL AND is_me = 1 AND kind IN ('melee', 'melee_miss', 'ws')"
                + (" AND actor = ?" if player else "") + " GROUP BY job, gear, 3, 4, buffs")
-        with self._lock:
-            return [dict(r) for r in self._conn.execute(sql, [uploader] + ([player] if player else [])).fetchall()]
+        return [dict(r) for r in self._conn.execute(sql, [uploader] + ([player] if player else [])).fetchall()]
 
     def foods(self):
-        """{name: {"text", "stats"}} for every food seen. Read from the database once, then kept."""
-        if self._foods is None:
-            with self._lock:
-                rows = self._conn.execute("SELECT name, text, stats FROM foods").fetchall()
+        """{name: {"text", "stats"}} for every food seen. Kept, and read again every 10 s."""
+        if self._foods is None or time.time() - self._foods_read > 10:
+            self._foods_read = time.time()
+            rows = self._conn.execute("SELECT name, text, stats FROM foods").fetchall()
             self._foods = {name: {"text": text, "stats": json.loads(stats)} for name, text, stats in rows}
         return self._foods
 
@@ -159,8 +179,7 @@ class Store:
         if limit:
             sql += " LIMIT ?"
             params.append(int(limit))
-        with self._lock:
-            return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
     def sessions(self, uploader=None):
         sql = ("SELECT session, uploader, COUNT(*) AS events, MIN(t) AS start, MAX(t) AS last, "
@@ -170,8 +189,7 @@ class Store:
             sql += " WHERE uploader = ?"
             params.append(uploader)
         sql += " GROUP BY session, uploader ORDER BY MAX(t) DESC"
-        with self._lock:
-            return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
     # A run is one stretch of a session in one zone: changing zone starts a new run, so a Sortie,
     # the walk back and an Odyssey in the same play session are three runs. Worked out from the
@@ -185,8 +203,7 @@ class Store:
         """Each character seen uploading its own hits, most recent first."""
         sql = ("SELECT uploader, actor AS player, MAX(t) AS last, COUNT(*) AS events "
                "FROM events WHERE is_me = 1 AND actor IS NOT NULL GROUP BY uploader, actor ORDER BY MAX(t) DESC")
-        with self._lock:
-            found = [dict(r) for r in self._conn.execute(sql).fetchall()]
+        found = [dict(r) for r in self._conn.execute(sql).fetchall()]
         runs = self.runs() if runs is None else runs
         for player in found:
             player["runs"] = sum(1 for r in runs if r["uploader"] == player["uploader"] and r["player"] == player["player"])
@@ -209,8 +226,7 @@ class Store:
                "GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 AND kind IN ('ws', 'melee', 'melee_miss', 'state') "
                "THEN target END) AS targets FROM parts GROUP BY parts.session, uploader, part "
                "HAVING MAX(is_me) = 1 ORDER BY MAX(t) DESC")
-        with self._lock:
-            rows = [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+        rows = [dict(r) for r in self._conn.execute(sql, params).fetchall()]
         for row in rows:
             for column in ("zones", "jobs", "targets"):
                 row[column] = [x for x in (row[column] or "").split(",") if x]
@@ -223,8 +239,7 @@ class Store:
             return self.query(kinds, session=session, uploader=uploader)
         sql = (self._PARTS.format(where="WHERE uploader = ? AND session = ?", columns="*") +
                "SELECT * FROM parts WHERE part = ? AND kind IN (%s) ORDER BY id" % ", ".join("?" for _ in kinds))
-        with self._lock:
-            rows = [dict(r) for r in self._conn.execute(sql, [uploader, session, int(part)] + list(kinds)).fetchall()]
+        rows = [dict(r) for r in self._conn.execute(sql, [uploader, session, int(part)] + list(kinds)).fetchall()]
         for row in rows:
             del row["changed"], row["part"]
         return rows
@@ -241,29 +256,26 @@ class Store:
             sql = (self._PARTS.format(where="WHERE uploader = ? AND session = ?", columns="id, t, zone, uploader, session, kind") +
                    f"SELECT id FROM parts WHERE part = ? AND kind IN ({marks}) ORDER BY id")
             params = [uploader, session, int(part)] + list(kinds)
-        with self._lock:
-            return [r[0] for r in self._conn.execute(sql, params).fetchall()]
+        return [r[0] for r in self._conn.execute(sql, params).fetchall()]
 
     def rows_by_id(self, ids):
         """The rows with these ids, in id order."""
         out = []
-        with self._lock:
-            for start in range(0, len(ids), 500):
-                chunk = list(ids[start:start + 500])
-                out += [dict(r) for r in self._conn.execute(
-                    "SELECT * FROM events WHERE id IN (%s)" % ", ".join("?" for _ in chunk), chunk).fetchall()]
+        for start in range(0, len(ids), 500):
+            chunk = list(ids[start:start + 500])
+            out += [dict(r) for r in self._conn.execute(
+                "SELECT * FROM events WHERE id IN (%s)" % ", ".join("?" for _ in chunk), chunk).fetchall()]
         return sorted(out, key=lambda r: r["id"])
 
     # ---- accounts
 
     def account(self, name):
-        with self._lock:
-            row = self._conn.execute("SELECT name, password, key_hash, created, excluded FROM accounts WHERE name = ?", [name]).fetchone()
+        row = self._conn.execute("SELECT name, password, key_hash, created, excluded FROM accounts WHERE name = ?", [name]).fetchone()
         return dict(row) if row else None
 
     def account_create(self, name, password_hash, key_hash):
         """False if the name is taken."""
-        with self._lock:
+        with self._write:
             before = self._conn.total_changes
             self._conn.execute("INSERT OR IGNORE INTO accounts (name, password, key_hash, created, excluded) VALUES (?, ?, ?, ?, 0)",
                                [name, password_hash, key_hash, time.time()])
@@ -272,7 +284,7 @@ class Store:
 
     def account_update(self, name, **fields):
         allowed = {k: v for k, v in fields.items() if k in ("password", "key_hash", "excluded")}
-        with self._lock:
+        with self._write:
             self._conn.execute("UPDATE accounts SET " + ", ".join(f"{k} = ?" for k in allowed) + " WHERE name = ?",
                                list(allowed.values()) + [name])
             if "excluded" in allowed:   # the fits have to be worked out again without (or with) this account
@@ -280,31 +292,27 @@ class Store:
             self._conn.commit()
 
     def account_for_key(self, key_hash):
-        with self._lock:
-            row = self._conn.execute("SELECT name FROM accounts WHERE key_hash = ?", [key_hash]).fetchone()
+        row = self._conn.execute("SELECT name FROM accounts WHERE key_hash = ?", [key_hash]).fetchone()
         return row[0] if row else None
 
     def excluded_accounts(self):
-        with self._lock:
-            return {r[0] for r in self._conn.execute("SELECT name FROM accounts WHERE excluded = 1").fetchall()}
+        return {r[0] for r in self._conn.execute("SELECT name FROM accounts WHERE excluded = 1").fetchall()}
 
     def uploader_exists(self, name):
-        with self._lock:
-            return self._conn.execute("SELECT 1 FROM events WHERE uploader = ? LIMIT 1", [name]).fetchone() is not None
+        return self._conn.execute("SELECT 1 FROM events WHERE uploader = ? LIMIT 1", [name]).fetchone() is not None
 
     def web_session_put(self, token_hash, account, expires):
-        with self._lock:
+        with self._write:
             self._conn.execute("DELETE FROM web_sessions WHERE expires < ?", [time.time()])
             self._conn.execute("INSERT OR REPLACE INTO web_sessions VALUES (?, ?, ?)", [token_hash, account, expires])
             self._conn.commit()
 
     def web_session_account(self, token_hash):
-        with self._lock:
-            row = self._conn.execute("SELECT account FROM web_sessions WHERE hash = ? AND expires > ?", [token_hash, time.time()]).fetchone()
+        row = self._conn.execute("SELECT account FROM web_sessions WHERE hash = ? AND expires > ?", [token_hash, time.time()]).fetchone()
         return row[0] if row else None
 
     def web_session_drop(self, token_hash=None, account=None):
-        with self._lock:
+        with self._write:
             if account:
                 self._conn.execute("DELETE FROM web_sessions WHERE account = ?", [account])
             else:
@@ -313,7 +321,7 @@ class Store:
 
     def run_slugs(self, uploader, runs, make):
         """{run id: slug} for these runs of one uploader, making a slug (with make()) for any that lack one."""
-        with self._lock:
+        with self._write:
             known = dict(self._conn.execute("SELECT run, slug FROM run_slugs WHERE uploader = ?", [uploader]).fetchall())
             missing = [run for run in runs if run not in known]
             for run in missing:
@@ -324,8 +332,7 @@ class Store:
         return known
 
     def run_for_slug(self, slug):
-        with self._lock:
-            row = self._conn.execute("SELECT uploader, run FROM run_slugs WHERE slug = ?", [slug]).fetchone()
+        row = self._conn.execute("SELECT uploader, run FROM run_slugs WHERE slug = ?", [slug]).fetchone()
         return (row[0], row[1]) if row else None
 
     def session_rows(self, uploader, session):
@@ -334,49 +341,42 @@ class Store:
         for column, value in (("uploader", uploader), ("session", session)):
             clauses.append(f"{column} IS NULL" if value is None else f"{column} = ?")
             params += [] if value is None else [value]
-        with self._lock:
-            return [dict(r) for r in self._conn.execute(
-                "SELECT * FROM events WHERE " + " AND ".join(clauses) + " ORDER BY id", params).fetchall()]
+        return [dict(r) for r in self._conn.execute(
+            "SELECT * FROM events WHERE " + " AND ".join(clauses) + " ORDER BY id", params).fetchall()]
 
     def session_sizes(self):
         """(uploader, session, rows) for every session; answered from the upload index alone."""
-        with self._lock:
-            return [tuple(r) for r in self._conn.execute(
-                "SELECT uploader, session, COUNT(*) FROM events GROUP BY uploader, session").fetchall()]
+        return [tuple(r) for r in self._conn.execute(
+            "SELECT uploader, session, COUNT(*) FROM events GROUP BY uploader, session").fetchall()]
 
     def saved_all(self, kind):
-        with self._lock:
-            rows = self._conn.execute("SELECT key, sig, value FROM saved WHERE kind = ?", [kind]).fetchall()
+        rows = self._conn.execute("SELECT key, sig, value FROM saved WHERE kind = ?", [kind]).fetchall()
         return {key: (sig, json.loads(value)) for key, sig, value in rows}
 
     def saved_get(self, kind, key):
-        with self._lock:
-            row = self._conn.execute("SELECT sig, value FROM saved WHERE kind = ? AND key = ?", [kind, key]).fetchone()
+        row = self._conn.execute("SELECT sig, value FROM saved WHERE kind = ? AND key = ?", [kind, key]).fetchone()
         return (row[0], json.loads(row[1])) if row else None
 
     def saved_put(self, kind, key, sig, value):
-        with self._lock:
+        with self._write:
             self._conn.execute("INSERT OR REPLACE INTO saved VALUES (?, ?, ?, ?, ?)",
                                [kind, key, sig, time.time(), json.dumps(value, default=list)])
             self._conn.commit()
 
     def target_counts(self, uploader, session):
         """{monster name: rows} for one session, so a report can tell which monsters got new rows."""
-        with self._lock:
-            return dict(self._conn.execute(
-                "SELECT target, COUNT(*) FROM events WHERE session = ? AND uploader = ? AND target IS NOT NULL "
-                "GROUP BY target", [session, uploader]).fetchall())
+        return dict(self._conn.execute(
+            "SELECT target, COUNT(*) FROM events WHERE session = ? AND uploader = ? AND target IS NOT NULL "
+            "GROUP BY target", [session, uploader]).fetchall())
 
     def session_count(self, uploader, session):
-        with self._lock:
-            return self._conn.execute("SELECT COUNT(*) FROM events WHERE session = ? AND uploader = ?",
-                                      [session, uploader]).fetchone()[0]
+        return self._conn.execute("SELECT COUNT(*) FROM events WHERE session = ? AND uploader = ?",
+                                  [session, uploader]).fetchone()[0]
 
     def uploader_summary(self, uploader):
         sql = ("SELECT COUNT(*) AS events, MAX(t) AS last, MAX(received) AS received, "
                "MAX(CASE WHEN is_me = 1 THEN actor END) AS player FROM events WHERE uploader = ?")
-        with self._lock:
-            return dict(self._conn.execute(sql, [uploader]).fetchone())
+        return dict(self._conn.execute(sql, [uploader]).fetchone())
 
     def distinct(self, column, session=None):
         if column not in ("target", "uploader"):
@@ -386,12 +386,10 @@ class Store:
         if session:
             sql += " AND session = ?"
             params.append(session)
-        with self._lock:
-            return [r[0] for r in self._conn.execute(sql + f" ORDER BY {column}", params).fetchall()]
+        return [r[0] for r in self._conn.execute(sql + f" ORDER BY {column}", params).fetchall()]
 
     def revision(self):
-        with self._lock:
-            return self._conn.execute("SELECT value FROM meta WHERE key = 'revision'").fetchone()[0]
+        return self._conn.execute("SELECT value FROM meta WHERE key = 'revision'").fetchone()[0]
 
     def set_weapon(self, actor=None, uploader=None, session=None, since=None, until=None,
                    main_dmg=None, sub_dmg=None, main_weapon=None, sub_weapon=None, overwrite=False, dry_run=False):
@@ -410,7 +408,7 @@ class Store:
             params.append(until)
         where = " AND ".join(clauses)
         changed = {}
-        with self._lock:
+        with self._write:
             for hand, dmg, name in (("main", main_dmg, main_weapon), ("sub", sub_dmg, sub_weapon)):
                 if dmg is None:
                     continue
@@ -434,54 +432,49 @@ class Store:
         addon's status heartbeat), newer than `since`."""
         sql = ("SELECT * FROM events WHERE id IN (SELECT MAX(id) FROM events INDEXED BY events_t WHERE is_me = 1 AND target IS NOT NULL "
                "AND kind IN ('melee', 'melee_miss', 'ws', 'state') AND t >= ? GROUP BY uploader, actor)")
-        with self._lock:
-            return [dict(r) for r in self._conn.execute(sql, [since]).fetchall()]
+        return [dict(r) for r in self._conn.execute(sql, [since]).fetchall()]
 
     def latest_ws(self, uploader, actor, since):
         """A player's most recent weapon skill with Attack logged (its WS-set Attack)."""
         sql = ("SELECT ws, attack, t FROM events WHERE kind = 'ws' AND is_me = 1 AND attack IS NOT NULL "
                "AND uploader IS ? AND actor IS ? AND t >= ? ORDER BY id DESC LIMIT 1")
-        with self._lock:
-            row = self._conn.execute(sql, [uploader, actor, since]).fetchone()
+        row = self._conn.execute(sql, [uploader, actor, since]).fetchone()
         return {"name": row[0], "attack": row[1], "t": row[2]} if row else None
 
     def casts_on(self, target_id, since):
         sql = "SELECT * FROM events WHERE kind = 'party_action' AND target_id = ? AND t >= ? ORDER BY t"
-        with self._lock:
-            return [dict(r) for r in self._conn.execute(sql, [target_id, since]).fetchall()]
+        return [dict(r) for r in self._conn.execute(sql, [target_id, since]).fetchall()]
 
     def save_result(self, key, signature, result):
-        with self._lock:
+        with self._write:
             self._conn.execute("INSERT OR REPLACE INTO analysis_cache VALUES (?, ?, ?, ?, ?)",
                                [key, signature[0], signature[1], time.time(), json.dumps(result, default=list)])
             self._conn.commit()
 
     def load_results(self):
-        with self._lock:
-            rows = self._conn.execute("SELECT key, count, revision, saved, result FROM analysis_cache").fetchall()
+        rows = self._conn.execute("SELECT key, count, revision, saved, result FROM analysis_cache").fetchall()
         return [(key, (count, revision), saved, json.loads(result)) for key, count, revision, saved, result in rows]
 
     def fit_get(self, key):
-        with self._lock:
-            row = self._conn.execute("SELECT hash, n, locked, locked_n, fit FROM fit_cache WHERE key = ?", [key]).fetchone()
+        row = self._conn.execute("SELECT hash, n, locked, locked_n, fit FROM fit_cache WHERE key = ?", [key]).fetchone()
         if not row:
             return None
         return {"hash": row[0], "n": row[1], "locked": bool(row[2]), "locked_n": row[3], "fit": json.loads(row[4])}
 
     def fit_put(self, key, data_hash, n, locked, locked_n, fit):
-        with self._lock:
+        with self._write:
             self._conn.execute("INSERT OR REPLACE INTO fit_cache VALUES (?, ?, ?, ?, ?, ?, ?)",
                                [key, data_hash, n, int(locked), locked_n, time.time(), json.dumps(fit, default=list)])
             self._conn.commit()
 
     def fit_delete(self, key):
-        with self._lock:
+        with self._write:
             self._conn.execute("DELETE FROM fit_cache WHERE key = ?", [key])
             self._conn.commit()
 
     def forget_fits(self, target=None):
         """Drops cached fits (all, or one target's) and bumps the revision so analyses refit."""
-        with self._lock:
+        with self._write:
             if target:
                 cursor = self._conn.execute("DELETE FROM fit_cache WHERE key LIKE ?", [f"%|{target}|%"])
             else:
@@ -492,13 +485,15 @@ class Store:
             return cursor.rowcount
 
     def locked_fits(self):
-        with self._lock:
-            return self._conn.execute("SELECT key, n, locked_n, saved FROM fit_cache WHERE locked = 1 ORDER BY key").fetchall()
+        return self._conn.execute("SELECT key, n, locked_n, saved FROM fit_cache WHERE locked = 1 ORDER BY key").fetchall()
 
     def count(self):
-        with self._lock:
-            return self._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        return self._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
 
     def close(self):
-        with self._lock:
-            self._conn.close()
+        """Closes this thread's connection; other threads close theirs the next time they use the store."""
+        conn = getattr(self._local, "conn", None)
+        self._closed = True
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
