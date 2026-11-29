@@ -57,7 +57,7 @@ function duration(seconds) {
 function ago(seconds) {
   if (seconds < 90) return "just now";
   if (seconds < 3600) return `${Math.round(seconds / 60)} minutes ago`;
-  if (seconds < 86400 * 2) return `${Math.round(seconds / 3600)} hours ago`;
+  if (seconds < 86400 * 2) { const hours = Math.round(seconds / 3600); return hours === 1 ? "1 hour ago" : `${hours} hours ago`; }
   return `${Math.round(seconds / 86400)} days ago`;
 }
 async function copy(text, button) {
@@ -76,6 +76,8 @@ document.addEventListener("click", (event) => {
 });
 
 // ---------------------------------------------------------------- home
+const seenRuns = {};   // runs already listed, so a run page can show its header before its report arrives
+
 async function home(token) {
   let players;
   try { players = await api("api/players"); }
@@ -91,6 +93,7 @@ async function home(token) {
     <div class="list rise" id="runs"><div class="empty">Loading…</div></div>`;
   let runs = (await api(`api/runs?uploader=${encodeURIComponent(me.uploader)}`)).filter((r) => r.player === me.player);
   if (token !== renderToken) return;
+  runs.forEach((r) => (seenRuns[`${r.uploader}|${r.session}`] = r));
   $("runs").innerHTML = runs.map(runCard).join("") || `<div class="empty">No runs yet. Load the addon and fight something.</div>`;
   if (runs.length) headline(runs[0], token);
   live(token);
@@ -349,7 +352,7 @@ function groupCard(group) {
     <p class="muted small" style="margin:.8rem 0 0" id="group-note">${groupNote(group)}</p></div>`;
 }
 
-function monsterCard(t) {
+function monsterBody(t) {
   const knowsDef = !!(t.known && t.known.def);
   const meters = [attackMeter("Weapon skills", t.ws, knowsDef), attackMeter("Melee", t.melee, knowsDef)].concat((t.accuracy || []).map(handMeter));
   const tips = t.suggestions.map(tip).join("") || `<div class="muted small">Nothing to say yet: too few hits logged on this one.</div>`;
@@ -370,11 +373,25 @@ function monsterCard(t) {
         <td class="r num">${a.swings ? `${num(a.observed_low)}–${num(a.observed_high)}%` : "?"}</td></tr>`).join("")}</table></div>
       <p class="muted small">"Expected" comes from your logged Accuracy against the monster's Evasion. Counting misses in one run is too noisy to act on, so it's only shown as a check.</p>`;
   }
-  return `<div class="card"><div class="monster-head"><h3><a class="link" href="${monsterHref(t.target)}">${esc(t.target)}</a></h3>${known(t.known)}<span class="spacer"></span>
-      <span class="muted small">${num(t.weapon_skills)} weapon skills · ${num(t.swings)} swings</span></div>
-    ${conditionsBlock(t.conditions)}
+  return `${conditionsBlock(t.conditions)}
     <div class="meters">${meters.join("")}</div><div class="list">${tips}</div>
-    ${details ? `<details><summary>Show the numbers</summary>${details}</details>` : ""}</div>`;
+    ${details ? `<details><summary>Show the numbers</summary>${details}</details>` : ""}`;
+}
+
+// One line that says how the monster went, so a collapsed card is still worth reading.
+function monsterVerdict(t) {
+  const warn = t.suggestions.filter((s) => s.level === "warn");
+  if (warn.length) return `<span class="verdict warn">${esc(warn[0].title)}${warn.length > 1 ? ` <span class="muted">+${warn.length - 1} more</span>` : ""}</span>`;
+  if (t.suggestions.some((s) => s.level === "good")) return `<span class="verdict good">At the caps</span>`;
+  return `<span class="verdict muted">Nothing to judge yet</span>`;
+}
+// Collapsed by default; what's inside is only built when the card is first opened.
+function monsterCard(t, index, open) {
+  return `<details class="card monster" data-monster="${index}" ${open ? "open" : ""}>
+    <summary><div class="monster-head"><h3><a class="link" href="${monsterHref(t.target)}">${esc(t.target)}</a></h3>${known(t.known)}<span class="spacer"></span>
+        <span class="muted small">${num(t.weapon_skills)} weapon skills · ${num(t.swings)} swings</span></div>
+      <div class="row" style="margin-top:.35rem">${monsterVerdict(t)}<span class="spacer"></span><span class="muted small more"></span></div></summary>
+    <div class="monster-body">${open ? monsterBody(t) : ""}</div></details>`;
 }
 
 // What you'd eaten, what that food gives, and what it came to with your own numbers.
@@ -391,7 +408,18 @@ function foodLine(foods) {
 }
 
 async function runPage(token, uploader, session) {
-  view.innerHTML = `<div class="empty">Loading the run…</div>`;
+  // What the run list already told us goes up straight away; the report fills in when it arrives.
+  const run = seenRuns[`${uploader}|${session}`];
+  if (run) {
+    const rw = when(run.start);
+    view.innerHTML = `<p><a class="link" href="#/">‹ Runs</a></p>
+      <h1>${esc(run.zones.join(", ") || "Run")}</h1>
+      <p class="muted">${esc(run.player || "")} · ${esc(run.jobs.join(", ") || "?")} · ${esc(rw.full)}, ${esc(rw.time)} · ${esc(duration(run.last - run.start))}</p>
+      <div class="list" style="margin-top:1rem">${run.targets.map((name) => `<div class="card monster pending"><div class="monster-head"><h3>${esc(name)}</h3>
+        <span class="spacer"></span><span class="muted small">Working it out…</span></div></div>`).join("")}</div>`;
+  } else {
+    view.innerHTML = `<div class="empty">Loading the run…</div>`;
+  }
   let report;
   try { report = await api(`api/report?uploader=${encodeURIComponent(uploader)}&session=${encodeURIComponent(session)}`); }
   catch (e) { view.innerHTML = `<div class="empty">That run couldn't be loaded. <a class="link" href="#/">Back to runs</a></div>`; return; }
@@ -411,10 +439,14 @@ async function runPage(token, uploader, session) {
     <h1>${esc((report.zones || []).join(", ") || "Run")}</h1>
     <p class="muted">${esc(report.player || "")} · ${esc(report.job || "?")} · ${esc(w.full)}, ${esc(w.time)} · ${esc(duration(report.end - report.start))}</p>
     ${foodLine(report.food)}
-    <div class="list rise" style="margin-top:1rem">${top}${report.targets.map(monsterCard).join("")}${groupCard(report.group)}</div>
+    <div class="list rise" style="margin-top:1rem">${top}${report.targets.map((t, i) => monsterCard(t, i, report.targets.length === 1)).join("")}${groupCard(report.group)}</div>
     <p class="muted small" style="margin-top:1.5rem">Every number here is your logged Attack and Accuracy checked against the monster's DEF and Evasion with the debuffs that were up at that moment.</p>`;
   const grow = () => requestAnimationFrame(() => view.querySelectorAll(".bar .fill, .dmg .fill").forEach((f) => (f.style.width = `${f.dataset.w}%`)));
   grow();
+  view.querySelectorAll("details.monster").forEach((card) => card.addEventListener("toggle", () => {
+    const body = card.querySelector(".monster-body");
+    if (card.open && !body.innerHTML) { body.innerHTML = monsterBody(report.targets[Number(card.dataset.monster)]); grow(); }
+  }));
   let shown = report.group;
   const drawGroup = () => {
     $("group-rows").innerHTML = damageRows(shown, report.group);
@@ -461,29 +493,45 @@ const COLUMNS = [
   { id: "name", label: "Monster", text: true, key: (p) => p.target.toLowerCase(),
     cell: (p) => `<a class="link strong" href="${monsterHref(p.target)}">${esc(p.target)}</a>` },
   { id: "zone", label: "Zone", text: true, key: (p) => (p.zones || []).join(", ").toLowerCase() || null, cell: (p) => esc((p.zones || []).join(", ") || "?") },
+  { id: "family", label: "Family", text: true, key: (p) => (p.family && p.family !== "Unsorted" ? p.family.toLowerCase() : null), cell: (p) => esc(p.family || "Unsorted") },
   { id: "def", label: "DEF", num: true, key: (p) => p.def || null, cell: (p) => (p.def ? `${p.confident ? "" : "~"}${num(p.def)}` : "?") },
   { id: "eva", label: "Evasion", num: true, key: (p) => p.eva || p.eva_max || null, cell: (p) => evaText(p) },
   { id: "hp", label: "HP", num: true, key: (p) => p.hp || null, cell: (p) => { const hp = hpText(p); return hp ? esc(hp.value) : "?"; } },
   { id: "state", label: "Status", key: (p) => monsterState(p).rank, cell: (p) => monsterBadge(p) },
   { id: "seen", label: "Last logged", num: true, key: (p) => p.last_seen || null, cell: (p) => (p.last_seen ? esc(ago(Date.now() / 1000 - p.last_seen)) : "?") },
 ];
-const bestiary = Object.assign({ sort: "name", flip: false, q: "" }, store.get("slog-bestiary") || {});
+// The three ways to browse. A grouped tab leaves out the column it's grouped by.
+const TABS = [
+  { id: "zone", label: "By zone", groups: (p) => ((p.zones || []).length ? p.zones : ["Zone not logged"]), last: "Zone not logged" },
+  { id: "family", label: "By family", groups: (p) => [p.family || "Unsorted"], last: "Unsorted" },
+  { id: "name", label: "A to Z", groups: null },
+];
+const bestiary = Object.assign({ tab: "zone", sort: "name", flip: false, q: "" }, store.get("slog-bestiary") || {});
+const bestiaryTab = () => TABS.find((t) => t.id === bestiary.tab) || TABS[0];
+const bestiaryColumns = () => COLUMNS.filter((c) => c.id !== bestiaryTab().id);
 
 function bestiaryRows(profiles) {
+  const tab = bestiaryTab(), columns = bestiaryColumns();
   const column = COLUMNS.find((c) => c.id === bestiary.sort) || COLUMNS[0];
   const q = bestiary.q.trim().toLowerCase();
-  const list = profiles.filter((p) => !q || p.target.toLowerCase().includes(q) || (p.zones || []).some((z) => z.toLowerCase().includes(q)));
+  const list = profiles.filter((p) => !q || [p.target, p.family || ""].concat(p.zones || []).some((text) => text.toLowerCase().includes(q)));
   const direction = (column.text ? 1 : -1) * (bestiary.flip ? -1 : 1);
   list.sort((a, b) => {
     const x = column.key(a), y = column.key(b);
     if (x == null || y == null) return (x == null) - (y == null) || a.target.localeCompare(b.target);
     return (x < y ? -1 : x > y ? 1 : 0) * direction || a.target.localeCompare(b.target);
   });
-  if (!list.length) return `<tr><td colspan="${COLUMNS.length}" class="muted">Nothing matches "${esc(bestiary.q)}".</td></tr>`;
-  return list.map((p) => `<tr>${COLUMNS.map((c) => `<td class="${c.num ? "r num" : ""}">${c.cell(p)}</td>`).join("")}</tr>`).join("");
+  if (!list.length) return `<tr><td colspan="${columns.length}" class="muted">Nothing matches "${esc(bestiary.q)}".</td></tr>`;
+  const row = (p) => `<tr>${columns.map((c) => `<td class="${c.num ? "r num" : ""}">${c.cell(p)}</td>`).join("")}</tr>`;
+  if (!tab.groups) return list.map(row).join("");
+  const groups = new Map();
+  list.forEach((p) => tab.groups(p).forEach((name) => groups.set(name, (groups.get(name) || []).concat([p]))));
+  const names = [...groups.keys()].sort((a, b) => (a === tab.last) - (b === tab.last) || a.localeCompare(b));
+  return names.map((name) => `<tr class="group"><th colspan="${columns.length}" scope="colgroup">${esc(name)} <span class="muted">${num(groups.get(name).length)}</span></th></tr>
+    ${groups.get(name).map(row).join("")}`).join("");
 }
 function bestiaryHead() {
-  return `<tr>${COLUMNS.map((c) => {
+  return `<tr>${bestiaryColumns().map((c) => {
     const on = c.id === bestiary.sort, down = on && (c.text ? bestiary.flip : !bestiary.flip);
     return `<th class="${c.num ? "r" : ""}" aria-sort="${on ? (down ? "descending" : "ascending") : "none"}">
       <button class="sort ${on ? "on" : ""}" data-sort="${c.id}">${c.label}<span aria-hidden="true">${on ? (down ? " ▾" : " ▴") : ""}</span></button></th>`;
@@ -501,11 +549,15 @@ async function monsters(token) {
   const done = list.filter((p) => monsterState(p).rank >= 2).length;
   view.innerHTML = `<h1>Bestiary</h1><p class="muted">${num(list.length)} monster${list.length === 1 ? "" : "s"} measured from everyone's hits, ${num(done)} with a final DEF.</p>
     <div class="card" style="margin-top:1rem">
-      <input type="text" id="b-find" placeholder="Find a monster or zone" value="${esc(bestiary.q)}" aria-label="Find a monster or zone" style="max-width:22rem">
+      <div class="row"><div class="chips" role="tablist" aria-label="Browse by">${TABS.map((t) => `<button class="toggle" role="tab" data-tab="${t.id}">${t.label}</button>`).join("")}</div>
+        <span class="spacer"></span>
+        <input type="text" id="b-find" placeholder="Find a monster, zone or family" value="${esc(bestiary.q)}" aria-label="Find a monster, zone or family" style="max-width:18rem"></div>
       <div class="tablewrap"><table class="bestiary"><thead id="b-head"></thead><tbody id="b-rows"></tbody></table></div></div>
     <p class="muted small" style="margin-top:1.5rem"><a class="link" href="data">Model details</a>: every fit, segment check, anomaly and damage spread behind these numbers.</p>`;
   const draw = () => {
     store.set("slog-bestiary", bestiary);
+    if (bestiary.sort === bestiaryTab().id) bestiary.sort = "name";   // that column isn't shown on this tab
+    view.querySelectorAll("[data-tab]").forEach((b) => { const on = b.dataset.tab === bestiaryTab().id; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
     $("b-head").innerHTML = bestiaryHead();
     $("b-rows").innerHTML = bestiaryRows(list);
     view.querySelectorAll("[data-sort]").forEach((b) => (b.onclick = () => {
@@ -514,6 +566,7 @@ async function monsters(token) {
       draw();
     }));
   };
+  view.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { bestiary.tab = b.dataset.tab; draw(); }));
   $("b-find").oninput = (e) => { bestiary.q = e.target.value; store.set("slog-bestiary", bestiary); $("b-rows").innerHTML = bestiaryRows(list); };
   draw();
 }
@@ -558,7 +611,7 @@ async function monsterPage(token, name) {
     ${rates.map((r) => `<tr><td>${esc(r.action)}</td><td class="r num">${num(r.casts)}</td><td class="r num">${num(r.land_rate)}%</td><td class="r num">${num(r.resisted + r.no_effect)}</td><td class="r num">${num(r.missed)}</td></tr>`).join("")}</table></div></div>` : "";
   const mine = runs.length ? `<div class="card"><h3>Your runs against it</h3><div class="list" style="gap:.3rem">
     ${runs.map((r) => { const w = when(r.start); return `<a class="link" href="#/run/${encodeURIComponent(r.uploader)}/${encodeURIComponent(r.session)}">${esc(w.weekday)} ${w.day} ${esc(w.month)}, ${esc(w.time)} · ${esc(r.zones.join(", ") || "Unknown area")} · ${esc(r.jobs.join(", ") || "?")}</a>`; }).join("")}</div></div>` : "";
-  const facts = [(p.zones || []).join(", "), p.last_seen ? `last logged ${ago(Date.now() / 1000 - p.last_seen)}` : "",
+  const facts = [p.family && p.family !== "Unsorted" ? p.family : "", (p.zones || []).join(", "), p.last_seen ? `last logged ${ago(Date.now() / 1000 - p.last_seen)}` : "",
                  `${num(p.hits)} hits and ${num(p.swings)} swings logged`].filter(Boolean).join(" · ");
 
   view.innerHTML = `${back}

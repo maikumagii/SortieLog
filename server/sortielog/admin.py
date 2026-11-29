@@ -16,6 +16,7 @@ import os
 import sys
 from datetime import datetime
 
+from .families import base_name
 from .store import Store
 
 
@@ -54,6 +55,9 @@ def main(argv=None):
     unlock = commands.add_parser("unlock", help="drop a target's cached fits so it's refit now")
     unlock.add_argument("--target", required=True, help='target as shown on the dashboard, e.g. "Aminon [hard]"')
     commands.add_parser("clear-cache", help="drop every cached fit and saved analysis (everything refits)")
+    setf = commands.add_parser("set-family", help="say which family a monster belongs to (for the bestiary)")
+    setf.add_argument("--target", required=True, help='monster name, e.g. "Degei"')
+    setf.add_argument("--family", required=True, help='family to list it under, e.g. "Sortie bosses"')
     args = parser.parse_args(argv)
 
     store = Store(args.db)
@@ -82,6 +86,10 @@ def main(argv=None):
                 print(f"{kind} {target} ({player}): locked at {locked_n} samples, {when}")
             if not rows:
                 print("no locked targets")
+            return 0
+        if args.command == "set-family":
+            store.saved_put("family", base_name(args.target), "", args.family)
+            print(f"{base_name(args.target)} is now listed under {args.family}")
             return 0
         if args.command == "unlock":
             print(f"dropped {store.forget_fits(args.target)} cached fits for {args.target}; it refits on the next refresh")

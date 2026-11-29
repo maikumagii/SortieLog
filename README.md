@@ -376,11 +376,14 @@ The site is built around one question: **what should I change?**
   Accuracy reaches the cap", "at the cap, up to 12% PDL useful", with the matching
   `gs c set WeaponskillMode …` to copy. *Show the numbers* breaks it down by which debuffs
   were up.
-- **Bestiary**: every monster measured so far in one list you can search and sort by name,
-  zone, DEF, Evasion, HP, status or when it was last logged. Each monster has its own page
+- **Bestiary**: every monster measured so far, with tabs to browse **by zone**, **by family**
+  or **A to Z**, a search box, and columns you can sort (DEF, Evasion, HP, status, last
+  logged). Families are read from the monster's name ("Locus Dire Bat" is a bat, "Volte Monk"
+  is a Volte); anything the name doesn't settle is "Unsorted" until you set it with
+  `python -m sortielog.admin set-family --target "Degei" --family "Sortie bosses"`. Each monster has its own page
   (`#/monster/<name>`): its numbers and how settled they are, each debuff's measured effect,
-  how often debuffs land, and your own runs against it. Run pages link to it. Level and family
-  aren't logged yet, so they can't be sorted on. (The fight planner is switched off for now.)
+  how often debuffs land, and your own runs against it. Run pages link to it. Level isn't
+  logged yet, so it can't be sorted on. (The fight planner is switched off for now.)
 - **Set up**: the install, one step at a time. It checks your key against the server and
   watches for your first hits, so you know it works before a real run.
 - **Model details** (`/data`, linked from Monsters): every fit, segment check, anomaly and
@@ -540,6 +543,10 @@ to fill up.
     whose own fit of it is off by more than 10% DEF or 40 Evasion isn't used on any monster.
   - *Agreement.* See "One player's bad numbers" above.
 - **Upload size:** about 280 bytes a row, around 1 MB an hour of fighting (2–4 kbit/s).
+- **Run pages open at once.** After each fit the server prepares the latest 40 runs' reports
+  in the background, so opening a run reads a saved report. The page shows the run's header
+  and its monsters straight away from the run list, then fills in. Each monster is a collapsed
+  card with a one-line verdict; its details are only drawn when you open it.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
 

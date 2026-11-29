@@ -31,6 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from .advice import advise, build_profiles, profiles_text
 from .analysis import analyze, collect_digests, parse_tp_bonus
 from .conditions import loadouts
+from .families import family_of
 from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy, infer_cast_debuffs
 from .report import REPORT_KINDS, build_report
@@ -45,6 +46,7 @@ MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
 RESULT_VERSION = 3   # bump when a saved analysis from the previous code can't be served as it is
 REPORT_VERSION = 2   # bump when build_report's output changes, so saved reports are rebuilt once
+PREBUILD_RUNS = 40   # how many of the latest runs get their report prepared after each fit
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
 ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/SortieLog/main/SortieLog.lua"
@@ -350,6 +352,11 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                     store.save_result(key, sig, result)   # so a restart can serve it without refitting
                 except Exception:
                     log.exception("couldn't save analysis result")
+                if key == FULL and work.empty():
+                    try:
+                        prebuild_reports(store, result)
+                    except Exception:
+                        log.exception("couldn't prepare run reports")
 
     FULL = repr((None, None, None, None))
 
@@ -423,6 +430,9 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         for name, values in (found or {}).items():
             if name in known:
                 known[name].update(values)
+        overrides = {name: family for name, (_, family) in store.saved_all("family").items()}
+        for name, profile in known.items():
+            profile["family"] = family_of(name, overrides)
         return known
 
     @app.get("/api/profiles")
@@ -557,17 +567,13 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         text = json.dumps(used, sort_keys=True, default=list)
         return f"{REPORT_VERSION}:{rows}:{revision}:{hashlib.sha1(text.encode()).hexdigest()[:16]}"
 
-    @app.get("/api/report")
-    def report(request: Request, uploader: str, session: str):
-        """One player's run against the monster profiles: where they sat against the pDIF and hit
-        caps, and what to change. Cheap arithmetic on stored rows, so it's worked out on request."""
-        ensure_worker(request)
-        store = request.app.state.store
-        result = full_result(store)
-        # A report is saved with what it was built from: this run's row count and the profiles of
-        # the monsters in it. Someone else uploading, your next run or a refit that leaves these
-        # monsters alone all read the saved report back. A run still arriving is rebuilt at most
-        # every 20 s.
+    def run_report(store, result, uploader, session):
+        """A run's report: read back if it's saved and still current, built (and saved) otherwise.
+
+        A report is saved with what it was built from: this run's row count and the profiles of
+        the monsters in it. Someone else uploading, your next run or a refit that leaves these
+        monsters alone all read the saved report back. A run still arriving is rebuilt at most
+        every 20 s."""
         known = profiles_with_hp(store, result)
         rows = store.session_count(uploader, session.partition("~")[0])
         key = f"{uploader}\n{session}"
@@ -586,7 +592,27 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             cached = reports[key] = (sig, built, time.time())
             store.saved_put("report", key, sig, built)
             log.info("report %s %s: built from %d rows in %.2fs", uploader, session, rows, time.perf_counter() - started)
-        return dict(cached[1], status="fitting" if result is None else "ok", fitting=fit_status())
+        return cached[1]
+
+    def prebuild_reports(store, result):
+        """After a fit, gets the latest runs' reports ready in the background, so opening a run
+        reads a saved report instead of building one while you wait."""
+        for run in all_runs(store)[:PREBUILD_RUNS]:
+            try:
+                run_report(store, result, run["uploader"], run["session"])
+            except Exception:
+                log.exception("couldn't prepare the report for %s %s", run.get("uploader"), run.get("session"))
+            time.sleep(0.05)   # let page requests through between builds
+
+    @app.get("/api/report")
+    def report(request: Request, uploader: str, session: str):
+        """One player's run against the monster profiles: where they sat against the pDIF and hit
+        caps, and what to change."""
+        ensure_worker(request)
+        store = request.app.state.store
+        result = full_result(store)
+        built = run_report(store, result, uploader, session)
+        return dict(built, status="fitting" if result is None else "ok", fitting=fit_status())
 
     loadout_cache = {}
 

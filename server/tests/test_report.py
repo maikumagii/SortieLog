@@ -275,3 +275,24 @@ def test_a_run_says_which_food_was_eaten_and_what_it_was_worth(tmp_path):
     # Food up with no food row (eaten before the addon loaded): shown, but not named.
     (unknown,) = build_report([swing(i, buffs="Food") for i in range(6)], {})["food"]
     assert unknown["name"] is None and unknown["attack"] is None
+
+
+def test_families_come_from_the_name_and_can_be_set_by_hand(tmp_path):
+    import sortielog.app as app_module
+    from sortielog.admin import main
+    from sortielog.families import family_of
+    assert family_of("Locus Dire Bat") == "Bats" and family_of("Cachaemic Bhoot") == "Ghosts"
+    assert family_of("Volte Monk @ Sheol C") == "Volte" and family_of("Air Circle") == "Circles"
+    assert family_of("Degei") == "Unsorted" and family_of("Aminon [hard]", {"Aminon": "Sortie bosses"}) == "Sortie bosses"
+    path = str(tmp_path / "fam.db")
+    with TestClient(app_module.create_app(db_path=path, udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=[swing(i, t=time.time() + i) for i in range(8)], headers={"X-Token": "k1"})
+        for _ in range(200):
+            profiles = client.get("/api/profiles").json()
+            if profiles["status"] == "ok":
+                break
+            time.sleep(0.05)
+        bat = profiles["profiles"]["Locus Dire Bat"]
+        assert bat["family"] == "Bats" and bat["zones"] == ["King Ranperre's Tomb"]
+        assert main(["--db", path, "set-family", "--target", "Locus Dire Bat", "--family", "Sortie trash"]) == 0
+        assert client.get("/api/profiles").json()["profiles"]["Locus Dire Bat"]["family"] == "Sortie trash"
