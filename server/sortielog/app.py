@@ -180,6 +180,8 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             transport, _ = await loop.create_datagram_endpoint(
                 lambda: UdpIngest(app.state.store, auth), local_addr=("0.0.0.0", udp_port))
             log.info("UDP ingest listening on %d", udp_port)
+        if wiki_lookup:
+            threading.Thread(target=wiki_worker, args=(lambda: app.state.store,), daemon=True).start()
         try:
             yield
         finally:
@@ -360,15 +362,31 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                         prebuild_reports(store, result)
                     except Exception:
                         log.exception("couldn't prepare run reports")
-                    if wiki_lookup:
-                        try:
-                            asked = look_up(store, [row["target"] for row in result.get("targets", [])])
-                            if asked:
-                                log.info("looked up %d monster famil%s on the wiki", asked, "y" if asked == 1 else "ies")
-                        except Exception:
-                            log.exception("couldn't look up monster families")
 
     FULL = repr((None, None, None, None))
+
+    # Monster families come from BG-Wiki. A thread of its own asks about the monsters that have
+    # no answer yet, a few at a time, whether or not a fit ever runs; /api/timings says how it went.
+    wiki_state = {"enabled": wiki_lookup, "asked": 0, "left": None, "error": None, "checked": None}
+
+    def wiki_worker(store_getter):
+        time.sleep(5)
+        while True:
+            wait = 600
+            try:
+                entry = cache.get(FULL)
+                names = [row["target"] for row in (entry[2].get("targets", []) if entry else [])]
+                asked, left, error = look_up(store_getter(), names)
+                wiki_state.update(asked=wiki_state["asked"] + asked, left=left, error=error, checked=time.time())
+                if asked:
+                    log.info("wiki: looked up %d monster famil%s, %d to go", asked, "y" if asked == 1 else "ies", left)
+                if error:
+                    log.warning("wiki: couldn't look up monster families (%s); trying again in 10 minutes", error)
+                elif left or not names:
+                    wait = 20
+            except Exception:
+                log.exception("wiki: lookup failed")
+            time.sleep(wait)
 
     @app.get("/api/analysis")
     def analysis(request: Request, target: str | None = None, session: str | None = None,
@@ -504,7 +522,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def timings():
         """Recent slow requests and what the last fits spent their time on."""
         return {"slow_after_seconds": SLOW_SECONDS, "slow_requests": list(slow_requests)[::-1],
-                "fits": list(fit_history)[::-1], "fit_running": dict(progress) or None}
+                "fits": list(fit_history)[::-1], "fit_running": dict(progress) or None, "wiki": wiki_state}
 
     @app.get("/api/foods")
     def foods(request: Request):

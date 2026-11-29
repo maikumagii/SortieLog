@@ -553,7 +553,7 @@ const COLUMNS = [
   { id: "name", label: "Monster", text: true, key: (p) => p.target.toLowerCase(),
     cell: (p) => `<a class="link strong" href="${monsterHref(p.target)}">${esc(p.target)}</a>` },
   { id: "zone", label: "Zone", text: true, key: (p) => (p.zones || []).join(", ").toLowerCase() || null, cell: (p) => esc((p.zones || []).join(", ") || "?") },
-  { id: "family", label: "Family", text: true, key: (p) => (p.family && p.family !== "Unsorted" ? p.family.toLowerCase() : null), cell: (p) => esc(p.family || "Unsorted") },
+  { id: "family", label: "Family", text: true, key: (p) => (p.family && p.family !== "Not listed" ? p.family.toLowerCase() : null), cell: (p) => esc(p.family || "Not listed") },
   { id: "def", label: "DEF", num: true, key: (p) => p.def || null, cell: (p) => (p.def ? `${p.confident ? "" : "~"}${num(p.def)}` : "?") },
   { id: "eva", label: "Evasion", num: true, key: (p) => p.eva || p.eva_max || null, cell: (p) => evaText(p) },
   { id: "hp", label: "HP", num: true, key: (p) => p.hp || null, cell: (p) => { const hp = hpText(p); return hp ? esc(hp.value) : "?"; } },
@@ -563,7 +563,7 @@ const COLUMNS = [
 // The three ways to browse. A grouped tab leaves out the column it's grouped by.
 const TABS = [
   { id: "zone", label: "By zone", groups: (p) => ((p.zones || []).length ? p.zones : ["Zone not logged"]), last: "Zone not logged" },
-  { id: "family", label: "By family", groups: (p) => [p.family || "Unsorted"], last: "Unsorted" },
+  { id: "family", label: "By family", groups: (p) => [p.family || "Not listed"], last: "Not listed" },
   { id: "name", label: "A to Z", groups: null },
 ];
 const bestiary = Object.assign({ tab: "zone", sort: "name", flip: false, q: "" }, store.get("slog-bestiary") || {});
@@ -671,7 +671,7 @@ async function monsterPage(token, name) {
     ${rates.map((r) => `<tr><td>${esc(r.action)}</td><td class="r num">${num(r.casts)}</td><td class="r num">${num(r.land_rate)}%</td><td class="r num">${num(r.resisted + r.no_effect)}</td><td class="r num">${num(r.missed)}</td></tr>`).join("")}</table></div></div>` : "";
   const mine = runs.length ? `<div class="card"><h3>Your runs against it</h3><div class="list" style="gap:.3rem">
     ${runs.map((r) => { const w = when(r.start); return `<a class="link" href="#/run/${encodeURIComponent(r.uploader)}/${encodeURIComponent(r.session)}">${esc(w.weekday)} ${w.day} ${esc(w.month)}, ${esc(w.time)} · ${esc(r.zones.join(", ") || "Unknown area")} · ${esc(r.jobs.join(", ") || "?")}</a>`; }).join("")}</div></div>` : "";
-  const facts = [p.family && p.family !== "Unsorted" ? `${p.family}${p.type ? ` (${p.type})` : ""}` : "", (p.zones || []).join(", "), p.last_seen ? `last logged ${ago(Date.now() / 1000 - p.last_seen)}` : "",
+  const facts = [p.family && p.family !== "Not listed" ? `${p.family}${p.type ? ` (${p.type})` : ""}` : "", (p.zones || []).join(", "), p.last_seen ? `last logged ${ago(Date.now() / 1000 - p.last_seen)}` : "",
                  `${num(p.hits)} hits and ${num(p.swings)} swings logged`].filter(Boolean).join(" · ");
 
   view.innerHTML = `${back}
