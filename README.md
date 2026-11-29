@@ -520,6 +520,9 @@ to fill up.
   it. The monster shows the range seen (for example −35% to −15%); a run uses the value measured
   for its own application. A player who only ever hit a monster
   under Frailty can't give it a base DEF.
+- **Distract III works the same way for Evasion.** Its strength depends on the red mage, so
+  swings under it never set a monster's base Evasion; each application is measured against the
+  base and the monster shows the range. Swings at the hit cap can only say "at least this much".
 - **Data checks.** Fits that fail one aren't used, the monster's card says whose and why, and
   that player's run page tells them what to fix.
   - *Hit rate follows Accuracy.* Accuracy comes from `/checkparam` or is typed in, so it can be

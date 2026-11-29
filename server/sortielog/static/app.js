@@ -247,7 +247,7 @@ const ICONS = {
 };
 const KIND_WORDS = { attack: "Attack", accuracy: "Accuracy", speed: "Speed", def: "Lowers DEF", eva: "Lowers Evasion", other: "" };
 // A debuff with no fixed strength (Frailty): strongest to weakest measured, e.g. "−35% to −15%".
-const rangeText = ([strong, weak]) => Math.round(strong) === Math.round(weak) ? `${num(weak)}%` : `${num(strong)}% to ${num(weak)}%`;
+const rangeText = ([strong, weak], unit = "%") => Math.round(strong) === Math.round(weak) ? `${num(weak)}${unit}` : `${num(strong)}${unit} to ${num(weak)}${unit}`;
 function statusChip(item, extra) {
   const pct = Math.round(item.share * 100);
   const part = item.share != null && pct < 99 ? `<span class="up">up ${Math.max(pct, 1)}%</span>` : "";
@@ -262,7 +262,7 @@ function conditionsBlock(c) {
     <div class="chips">${rest.map((b) => statusChip(b)).join("")}</div></details>` : "";
   const buffs = !c.buffs_known ? `<span class="muted small">Not logged for this run.</span>`
     : (main.map((b) => statusChip(b)).join("") || `<span class="muted small">Nothing that changes Attack, Accuracy or speed.</span>`);
-  const effect = (d) => [d.def_range ? `${rangeText(d.def_range)} DEF` : "", d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : ""].filter(Boolean).join(", ");
+  const effect = (d) => [d.def_range ? `${rangeText(d.def_range)} DEF` : "", d.eva_range ? `${rangeText(d.eva_range, "")} Eva` : "", d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : ""].filter(Boolean).join(", ");
   const debuffs = c.debuffs.map((d) => statusChip(d, effect(d))).join("") || `<span class="muted small">None were logged on it.</span>`;
   return `<div class="conditions"><div class="side"><div class="label">On you</div><div class="chips">${buffs}</div>${c.buffs_known ? others : ""}</div>
     <div class="side"><div class="label">On the monster</div><div class="chips">${debuffs}</div></div></div>`;
@@ -532,7 +532,9 @@ async function monsterPage(token, name) {
   const effects = Object.entries(p.def_effects || {}).map(([tag, pct]) => [tag, `${signed(pct, 1)}% DEF`, ""])
     .concat(Object.entries(p.def_variable || {}).map(([tag, seen]) => [tag, `${rangeText([seen.strongest, seen.weakest])} DEF`,
       `Varies with who casts it. Measured ${seen.applications.length} time${seen.applications.length === 1 ? "" : "s"}.`]))
-    .concat(Object.entries(p.eva_effects || {}).map(([tag, off]) => [tag, `${signed(off)} Evasion`, ""]));
+    .concat(Object.entries(p.eva_effects || {}).map(([tag, off]) => [tag, `${signed(off)} Evasion`, ""]))
+    .concat(Object.entries(p.eva_variable || {}).map(([tag, seen]) => [tag, `${rangeText([seen.strongest, seen.weakest], "")} Evasion`,
+      `Varies with who casts it. Measured ${seen.applications.length} time${seen.applications.length === 1 ? "" : "s"}.`]));
   const debuffs = effects.length
     ? `<div class="tablewrap"><table><tr><th>Debuff</th><th class="r">Effect</th><th></th></tr>
         ${effects.map(([tag, text, note]) => `<tr><td>${esc(tag)}</td><td class="r num">${esc(text)}</td><td class="muted small">${esc(note)}</td></tr>`).join("")}</table></div>`

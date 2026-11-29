@@ -299,3 +299,23 @@ def test_a_player_who_misses_a_known_answer_is_not_used_anywhere():
     assert abs(rows["Bat"]["eva"]["value"] - 1204) < 3 and rows["Bat"]["eva"]["state"] == "verified"
     assert abs(rows["Ghost"]["eva"]["value"] - 930) < 0.01 and rows["Ghost"]["not_used"][0]["player"] == "Stale"
     assert rows["Leech"]["eva"]["value"] is None and "doesn't follow" in rows["Leech"]["not_used"][0]["reason"]
+
+
+def test_distract_iii_is_measured_per_application_and_never_moves_the_base():
+    rng = random.Random(4)
+    def swings(n, acc, evasion, tags, t0, mob=1):
+        return [{"kind": "melee" if rng.random() < (75 + (acc - evasion) / 2) / 100 else "melee_miss", "is_me": 1,
+                 "actor": "Kalali", "target": "Leech", "target_id": mob, "hand": 0, "weapon": "Dagger", "damage": 100,
+                 "accuracy": acc, "mob_status": tags, "t": t0 + i} for i in range(n)]
+    clean = swings(1500, 1150, 1200, "", 0)                       # 50% hit rate: well inside the caps
+    weak = swings(500, 1150, 1200 - 40, "Distract III", 5000)     # one red mage
+    strong = swings(500, 1150, 1200 - 75, "Distract III", 9000)   # a better-skilled one
+    (fit,) = fit_evasion(clean + weak + strong)
+    (alone,) = fit_evasion(clean)
+    assert fit["base_eva"] == alone["base_eva"] and abs(fit["base_eva"] - 1200) < 12
+    assert not any("Distract" in e["tag"] for e in fit["effects"])
+    first, second = fit["variable"]
+    assert abs(first["offset"] + 40) < 14 and abs(second["offset"] + 75) < 14 and not first["open"]
+    (row,) = summarize([], [fit])
+    seen = row["eva_variable"]["Distract III"]
+    assert seen["strongest"] == second["offset"] and seen["weakest"] == first["offset"]

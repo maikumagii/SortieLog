@@ -54,15 +54,15 @@ def _round_to(value, step):
     return int(math.ceil(value / step) * step)
 
 
-def _variable_effect(profile, tag, row):
-    """The measured strength of a variable debuff (Frailty) at this row: the application on that
-    monster covering that moment, or None if that one wasn't measured."""
-    seen = (profile.get("def_variable") or {}).get(tag)
+def _variable_effect(profile, tag, row, kind="def"):
+    """The measured strength of a variable debuff (Frailty, Distract III) at this row: the
+    application on that monster covering that moment, or None if that one wasn't measured."""
+    seen = (profile.get(f"{kind}_variable") or {}).get(tag)
     if not seen or row.get("t") is None:
         return None
     for found in seen["applications"]:
         if found.get("mob") == row.get("target_id") and found["start"] - 60 <= row["t"] <= found["end"] + 60:
-            return found["pct"]
+            return found["pct" if kind == "def" else "offset"]
     return None
 
 
@@ -338,6 +338,8 @@ def build_report(rows, profiles, level_diff=0, modes=None):
                 eva = evasion
                 for tag in split_list(r.get("mob_status")):
                     effect = _matches(tag, profile.get("eva_effects") or {})
+                    if effect is None:
+                        effect = _variable_effect(profile, tag, r, "eva")
                     if effect is not None:
                         eva += effect
                 state = r["kind"] == "state"

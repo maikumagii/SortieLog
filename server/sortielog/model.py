@@ -582,8 +582,59 @@ VARIABLE_GAP = 120       # seconds without a hit under it: a new application
 VARIABLE_MIN = 20        # hits an application needs to be measured
 
 
-def variable_tags(tags):
-    return frozenset(t for t in tags if any(re.search(p, t.replace("flag:", ""), re.I) for p in VARIABLE_PATTERNS))
+# Same for Evasion: Distract III scales with the caster's enfeebling skill and MND.
+EVA_VARIABLE_PATTERNS = [r"^Distract III"]
+EVA_VARIABLE_GRID = list(range(0, -451, -3))   # change in Evasion: none .. -450 (Saboteur and full gear on a normal monster)
+
+
+def variable_tags(tags, patterns=VARIABLE_PATTERNS):
+    return frozenset(t for t in tags if any(re.search(p, t.replace("flag:", ""), re.I) for p in patterns))
+
+
+def _applications(samples, patterns):
+    """Splits swings or hits under a variable debuff into applications: one stretch of it on one monster."""
+    groups, current = [], []
+    for s in sorted(samples, key=lambda s: (s.get("mob") or 0, s["t"])):
+        tag = _label(variable_tags(s["tags"], patterns))
+        if current and (s.get("mob") != current[-1][1].get("mob") or tag != current[-1][0]
+                        or s["t"] - current[-1][1]["t"] > VARIABLE_GAP):
+            groups.append(current)
+            current = []
+        current.append((tag, s))
+    if current:
+        groups.append(current)
+    return groups
+
+
+def measure_variable_evasion(fit, samples, level_diff=0):
+    """Each application of a variable Evasion debuff against a fitted base Evasion:
+    {tag, mob, start, end, n, offset, low, high}. Swings at the hit cap only say "at least this
+    much", so an application whose range runs off the scale is marked open."""
+    if fit.get("base_eva") is None or not samples:
+        return []
+    steady = {e["tag"]: e["offset"] for e in fit.get("effects") or []}
+    folded = set(fit.get("folded") or [])
+    shift = 2 * level_diff
+    out = []
+    for group in _applications(samples, EVA_VARIABLE_PATTERNS):
+        usable = [s for _, s in group
+                  if (s["tags"] - variable_tags(s["tags"], EVA_VARIABLE_PATTERNS) - folded) <= steady.keys()]
+        if len(usable) < VARIABLE_MIN:
+            continue
+        curve = []
+        for extra in EVA_VARIABLE_GRID:
+            total = 0.0
+            for s in usable:
+                evasion = fit["base_eva"] + extra + sum(steady[t] for t in s["tags"] if t in steady)
+                rate = min(max(75 + (s["acc"] - evasion) / 2 - shift, HIT_FLOOR), s["cap"]) / 100
+                total -= math.log(rate if s["hit"] else 1 - rate)
+            curve.append(total)
+        best = min(curve)
+        inside = [g for v, g in zip(curve, EVA_VARIABLE_GRID) if v <= best + NLL_90]
+        out.append({"tag": group[0][0], "mob": group[0][1].get("mob"), "start": group[0][1]["t"],
+                    "end": group[-1][1]["t"], "n": len(usable), "offset": EVA_VARIABLE_GRID[curve.index(best)],
+                    "low": min(inside), "high": max(inside), "open": min(inside) == EVA_VARIABLE_GRID[-1]})
+    return out
 
 
 def measure_variable(fit, samples, level_diff=0):
@@ -599,16 +650,7 @@ def measure_variable(fit, samples, level_diff=0):
     use_dmg = fit.get("fstr") is not None
     log_def, correction = math.log(fit["base_def"]), 0.05 * level_diff
 
-    groups, current = [], []
-    for s in sorted(samples, key=lambda s: (s.get("mob") or 0, s["t"])):
-        tag = _label(variable_tags(s["tags"]))
-        if current and (s.get("mob") != current[-1][1].get("mob") or tag != current[-1][0]
-                        or s["t"] - current[-1][1]["t"] > VARIABLE_GAP):
-            groups.append(current)
-            current = []
-        current.append((tag, s))
-    if current:
-        groups.append(current)
+    groups = _applications(samples, VARIABLE_PATTERNS)
 
     out = []
     for group in groups:
@@ -761,15 +803,17 @@ def _cached_fit(cache, key, samples, compute, lockable, pinned=0):
                  "refresh_after": None if locked else max(UNLOCKED_MIN, int(REFRESH_SHARE * n))}
 
 
-def _cached_variable(cache, key, fit, varied, level_diff):
-    """measure_variable, reused while the base fit and the hits under the debuff are unchanged."""
+def _cached_variable(cache, key, fit, varied, level_diff, measure=None):
+    """measure_variable (or `measure`), reused while the base fit and the hits under the debuff are unchanged."""
+    measure = measure or measure_variable
     if cache is None or not hasattr(cache, "saved_get"):
-        return measure_variable(fit, varied, level_diff)
-    sig = _hash_samples(f"{key}|{fit['base_def']:.3f}|{fit.get('fstr')}|{fit.get('base_damage')}", varied)
+        return measure(fit, varied, level_diff)
+    base = f"{fit.get('base_def')}|{fit.get('base_eva')}|{fit.get('fstr')}|{fit.get('base_damage')}"
+    sig = _hash_samples(f"{key}|{base}", varied)
     saved = cache.saved_get("variable", key)
     if saved and saved[0] == sig:
         return saved[1]
-    found = measure_variable(fit, varied, level_diff)
+    found = measure(fit, varied, level_diff)
     cache.saved_put("variable", key, sig, found)
     return found
 
@@ -1115,13 +1159,28 @@ def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None, group
             progress(f"EVA fit {number}/{len(groups)}: {target} ({player}, {len(samples)} swings)",
                      (number - 1) / len(groups))
         key = f"EVA|{player}|{target}|{level_diff}"
+        is_variable = lambda tags: variable_tags(tags, EVA_VARIABLE_PATTERNS)
+        everything = samples
+        varied = [s for s in everything if is_variable(s["tags"])]
+        if varied:
+            samples = [s for s in everything if not is_variable(s["tags"])]
+        stored = cache.fit_get(key) if cache is not None else None
+        if stored and (any(is_variable({e["tag"]}) for e in stored["fit"].get("effects") or [])
+                       or is_variable(set(stored["fit"].get("folded") or []))):
+            cache.fit_delete(key)   # fitted before variable debuffs were kept out of the base: redo it
         fit, cache_info = _cached_fit(
             cache, key, samples,
             lambda: _with_findings(fit_evasion_one(samples, level_diff), casts, EVA_GRID, lambda g: g),
             _eva_lockable, pinned=_is_pinned(pinned, "EVA", target, player))
         fit.update(player=player, target=target, cache=cache_info,
-                   hands={"main": sum(1 for s in samples if s["hand"] == 0),
-                          "off": sum(1 for s in samples if s["hand"] == 1)})
+                   hands={"main": sum(1 for s in everything if s["hand"] == 0),
+                          "off": sum(1 for s in everything if s["hand"] == 1)})
+        if varied:
+            fit["variable_swings"] = len(varied)
+            if fit.get("status") == "need more swings":
+                fit["status"] = "need more swings without Distract III: its strength varies, so it can't set the base Evasion"
+            elif fit.get("status") == "estimate":
+                fit["variable"] = _cached_variable(cache, key, fit, varied, level_diff, measure_variable_evasion)
         out.append(fit)
     return out
 
@@ -1297,6 +1356,15 @@ def summarize(def_fits, eva_fits):
         if t["eva"]:
             mean, se, checked = _agree(t["eva"], EVA_FLOOR)
             folded = sorted({f for *_, fit in t["eva"] for f in fit.get("folded", [])})
+            variable = defaultdict(list)
+            for *_, fit in t["eva"]:
+                if not fit.get("left_out"):
+                    for seen in fit.get("variable") or []:
+                        variable[seen["tag"]].append(dict(seen, player=fit.get("player")))
+            row["eva_variable"] = {
+                tag: {"strongest": min(a["offset"] for a in seen), "weakest": max(a["offset"] for a in seen),
+                      "applications": sorted(seen, key=lambda a: a["start"])}
+                for tag, seen in variable.items()}
             row["eva"] = {"value": mean, "low": mean - Z90 * se, "high": mean + Z90 * se,
                           "confidence": math.erf(0.05 * abs(mean) / (se * math.sqrt(2))) * 100,
                           "swings": sum(fit["swings"] for *_, fit in t["eva"]),

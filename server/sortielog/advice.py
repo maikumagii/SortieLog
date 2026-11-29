@@ -118,7 +118,7 @@ def build_profiles(result):
             "def_state": d.get("state") or "learning", "eva_state": e.get("state") or "learning",
             "def_measured_by": d.get("measured_by") or [], "eva_measured_by": e.get("measured_by") or [],
             # Debuffs with no fixed strength (Frailty): the range seen and each measured application.
-            "def_variable": row.get("def_variable") or {},
+            "def_variable": row.get("def_variable") or {}, "eva_variable": row.get("eva_variable") or {},
             "notes": notes, "def_players": d.get("players"), "eva_players": e.get("players"),
             "eva_low": e.get("low"), "eva_high": e.get("high"),
             "target": name, "def": d.get("value"), "def_low": d.get("low"), "def_high": d.get("high"),
