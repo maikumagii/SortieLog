@@ -1,0 +1,1545 @@
+{
+ "end": 3099.3,
+ "event": null,
+ "food": [
+  {
+   "accuracy": null,
+   "accuracy_text": null,
+   "attack": null,
+   "attack_text": null,
+   "hits": 1322,
+   "name": null,
+   "share": 0.451656987,
+   "stats": {}
+  }
+ ],
+ "group": {
+  "all_logged": false,
+  "fight_seconds": 1410.5,
+  "melee_logged": false,
+  "minutes": 34.825,
+  "my_melee": 934456,
+  "players": [
+   {
+    "average": 59362.8524,
+    "average_tp": 1967.50554,
+    "best": 99842,
+    "best_hit": 0,
+    "crits": 0,
+    "damage": 16087333,
+    "hands": {},
+    "hits": 0,
+    "me": true,
+    "melee_damage": 0,
+    "missed": 0,
+    "multi_rounds": null,
+    "named": [],
+    "other_damage": 0,
+    "per_minute": 461947.825,
+    "player": "Kalali",
+    "round_swings": 0,
+    "rounds": 0,
+    "share": 1.0,
+    "skills": [
+     {
+      "average": 61358.3,
+      "best": 99842,
+      "capped": 0,
+      "damage": 5522247,
+      "missed": 0,
+      "name": "Aeolian Edge",
+      "tp": 1897.14444,
+      "uses": 90
+     },
+     {
+      "average": 58952.087,
+      "best": 98214,
+      "capped": 0,
+      "damage": 5423592,
+      "missed": 0,
+      "name": "Rudra's Storm",
+      "tp": 1943.27174,
+      "uses": 92
+     },
+     {
+      "average": 57769.5955,
+      "best": 99357,
+      "capped": 0,
+      "damage": 5141494,
+      "missed": 0,
+      "name": "Ruthless Stroke",
+      "tp": 2063.70787,
+      "uses": 89
+     }
+    ],
+    "source_detail": {},
+    "sources": {},
+    "swings": 0,
+    "tp_per_second": 378.017724,
+    "weapon_skills": 271,
+    "ws_damage": 16087333
+   }
+  ],
+  "targets": {
+   "Locus Dire Bat": {
+    "fight_seconds": 868.0,
+    "minutes": 33.075,
+    "players": [
+     {
+      "average": 58455.2586,
+      "average_tp": 1996.33333,
+      "best": 99357,
+      "best_hit": 0,
+      "crits": 0,
+      "damage": 10171215,
+      "hands": {},
+      "hits": 0,
+      "me": true,
+      "melee_damage": 0,
+      "missed": 0,
+      "multi_rounds": null,
+      "named": [],
+      "other_damage": 0,
+      "per_minute": 307519.728,
+      "player": "Kalali",
+      "round_swings": 0,
+      "rounds": 0,
+      "share": 1.0,
+      "skills": [
+       {
+        "average": 61332.1525,
+        "best": 98556,
+        "capped": 0,
+        "damage": 3618597,
+        "missed": 0,
+        "name": "Aeolian Edge",
+        "tp": 1910.9661,
+        "uses": 59
+       },
+       {
+        "average": 56725.0345,
+        "best": 99357,
+        "capped": 0,
+        "damage": 3290052,
+        "missed": 0,
+        "name": "Ruthless Stroke",
+        "tp": 2113.03448,
+        "uses": 58
+       },
+       {
+        "average": 57238.0,
+        "best": 98214,
+        "capped": 0,
+        "damage": 3262566,
+        "missed": 0,
+        "name": "Rudra's Storm",
+        "tp": 1965.94737,
+        "uses": 57
+       }
+      ],
+      "source_detail": {},
+      "sources": {},
+      "swings": 0,
+      "tp_per_second": 400.186636,
+      "weapon_skills": 174,
+      "ws_damage": 10171215
+     }
+    ],
+    "total": 10171215
+   },
+   "Locus Wivre": {
+    "fight_seconds": 542.5,
+    "minutes": 32.9933333,
+    "players": [
+     {
+      "average": 60990.9072,
+      "average_tp": 1915.79381,
+      "best": 99842,
+      "best_hit": 0,
+      "crits": 0,
+      "damage": 5916118,
+      "hands": {},
+      "hits": 0,
+      "me": true,
+      "melee_damage": 0,
+      "missed": 0,
+      "multi_rounds": null,
+      "named": [],
+      "other_damage": 0,
+      "per_minute": 179312.528,
+      "player": "Kalali",
+      "round_swings": 0,
+      "rounds": 0,
+      "share": 1.0,
+      "skills": [
+       {
+        "average": 61743.6,
+        "best": 97335,
+        "capped": 0,
+        "damage": 2161026,
+        "missed": 0,
+        "name": "Rudra's Storm",
+        "tp": 1906.34286,
+        "uses": 35
+       },
+       {
+        "average": 61408.0645,
+        "best": 99842,
+        "capped": 0,
+        "damage": 1903650,
+        "missed": 0,
+        "name": "Aeolian Edge",
+        "tp": 1870.83871,
+        "uses": 31
+       },
+       {
+        "average": 59723.9355,
+        "best": 95467,
+        "capped": 0,
+        "damage": 1851442,
+        "missed": 0,
+        "name": "Ruthless Stroke",
+        "tp": 1971.41935,
+        "uses": 31
+       }
+      ],
+      "source_detail": {},
+      "sources": {},
+      "swings": 0,
+      "tp_per_second": 342.547465,
+      "weapon_skills": 97,
+      "ws_damage": 5916118
+     }
+    ],
+    "total": 5916118
+   }
+  },
+  "total": 16087333
+ },
+ "headline": [
+  {
+   "area": "ws",
+   "command": "gs c set WeaponskillMode Match",
+   "fix": "Add about 1,800 Attack, or lower its DEF by another 37%. If you can't, trade the PDL in your weapon skill set for Attack or WSD.",
+   "level": "warn",
+   "target": "Locus Dire Bat",
+   "text": "108 of 115 landed below the pDIF cap: about 1,800 Attack short (you had 2,706, the cap needed 4,794). Damage limit (PDL) did nothing on those hits.",
+   "title": "Weapon skills: about 1,800 Attack under the cap"
+  },
+  {
+   "area": "acc",
+   "fix": "Add 39 Accuracy on that hand to stop missing.",
+   "level": "warn",
+   "target": "Locus Dire Bat",
+   "text": "Expected 87% from your 1,200 Accuracy against its 1,120 Evasion; the cap is 95%. You hit 783 of 883 swings (89%); that count alone only narrows it to 86-91%.",
+   "title": "Off hand: 39 more Accuracy reaches the cap"
+  },
+  {
+   "area": "data",
+   "fix": "Let the addon read it with /checkparam after every buff, food or gear change, and don't type it in with //slog acc unless it's current.",
+   "level": "warn",
+   "target": "Locus Dire Bat",
+   "text": "Your hits on Locus Dire Bat aren't being used for its Evasion: your Accuracy looks stale. The advice here is based on other players' numbers.",
+   "title": "Your logged Accuracy looks wrong"
+  }
+ ],
+ "job": "DNC/SAM",
+ "player": "Kalali",
+ "rows": 3000,
+ "start": 1000.0,
+ "support": null,
+ "targets": [
+  {
+   "accuracy": [
+    {
+     "accuracy": 1310,
+     "at_cap": 893,
+     "basis": "estimate",
+     "cap": 99.0,
+     "evasion": 1120.0,
+     "expected": 99.0,
+     "hand": "main",
+     "hits": 737,
+     "mismatch": true,
+     "n": 893,
+     "observed": 87.7380952,
+     "observed_high": 90.3611626,
+     "observed_low": 84.5234593,
+     "spare": 42.2,
+     "swings": 840,
+     "verdict": "capped"
+    },
+    {
+     "accuracy": 1200.0,
+     "at_cap": 523,
+     "basis": "estimate",
+     "cap": 95.0,
+     "evasion": 1120.0,
+     "expected": 86.542735,
+     "hand": "off",
+     "hits": 783,
+     "n": 936,
+     "observed": 88.6749717,
+     "observed_high": 91.138563,
+     "observed_low": 85.6344286,
+     "short": 39.0,
+     "short_high": 62.0,
+     "spare": 40.2,
+     "swings": 883,
+     "verdict": "mixed"
+    }
+   ],
+   "conditions": {
+    "aria": [
+     19.5,
+     22.1,
+     "Moonbow Whistle +1 assumed"
+    ],
+    "buffs": [
+     {
+      "kind": "multi",
+      "name": "Honor March",
+      "share": 0.414865577,
+      "song": [
+       {
+        "base": 168,
+        "measured": -40,
+        "stat": "Attack",
+        "tier": {
+         "likely": null,
+         "note": "doesn't match any Song+ (0 to 4 gives 168 to 232)"
+        },
+        "top": 232
+       },
+       {
+        "base": 42,
+        "measured": null,
+        "stat": "Accuracy",
+        "tier": null,
+        "top": 58
+       },
+       {
+        "base": 12.3,
+        "measured": null,
+        "stat": "Haste %",
+        "tier": null,
+        "top": 16.99
+       }
+      ]
+     },
+     {
+      "kind": "attack",
+      "name": "Chaos Roll 11",
+      "potency": {
+       "fury": null,
+       "roll": {
+        "likely": null,
+        "note": "doesn't match any Phantom Roll+ for that number"
+       },
+       "stat": "Attack",
+       "unit": "%",
+       "value": 23.7
+      },
+      "share": 0.594623089
+     },
+     {
+      "kind": "attack",
+      "name": "Chaos Roll 11+CC",
+      "potency": {
+       "fury": null,
+       "roll": {
+        "likely": null,
+        "note": "doesn't match any Phantom Roll+ for that number"
+       },
+       "stat": "Attack",
+       "unit": "%",
+       "value": -12.8
+      },
+      "share": 0.520295203
+     },
+     {
+      "kind": "attack",
+      "name": "Geo-Fury+Bolster",
+      "potency": {
+       "fury": {
+        "likely": null,
+        "note": "doesn't match capped skill with any Geomancy+ piece (69.4% is closest)"
+       },
+       "roll": null,
+       "stat": "Attack",
+       "unit": "%",
+       "value": 35.7
+      },
+      "share": 0.491829204
+     },
+     {
+      "kind": "attack",
+      "name": "Food",
+      "share": 0.462836057
+     },
+     {
+      "kind": "attack",
+      "name": "Valor Minuet V",
+      "share": 0.460727464,
+      "song": [
+       {
+        "base": 124,
+        "measured": 189,
+        "stat": "Attack",
+        "tier": {
+         "high": 5,
+         "likely": 3,
+         "low": 3,
+         "note": "merits and job points assumed maxed"
+        },
+        "top": 223
+       }
+      ]
+     },
+     {
+      "aria": {
+       "high": 22.1,
+       "low": 19.5,
+       "why": "Moonbow Whistle +1 assumed"
+      },
+      "kind": "attack",
+      "name": "Aria of Passion",
+      "share": 0.401686874
+     },
+     {
+      "kind": "attack",
+      "name": "Berserk",
+      "share": 0.392725356
+     },
+     {
+      "kind": "attack",
+      "name": "Valor Minuet IV",
+      "share": 0.373748023,
+      "song": [
+       {
+        "base": 112,
+        "measured": -160,
+        "stat": "Attack",
+        "tier": {
+         "likely": null,
+         "note": "doesn't match any Song+ (0 to 8 gives 112 to 226)"
+        },
+        "top": 201
+       }
+      ]
+     },
+     {
+      "kind": "accuracy",
+      "name": "Hunter's Roll 9",
+      "share": 0.412229837
+     },
+     {
+      "kind": "accuracy",
+      "name": "Sword Madrigal",
+      "share": 0.265155509,
+      "song": [
+       {
+        "base": 45,
+        "measured": null,
+        "stat": "Accuracy",
+        "tier": null,
+        "top": 85
+       }
+      ]
+     },
+     {
+      "kind": "speed",
+      "name": "Haste",
+      "share": 0.55772272
+     },
+     {
+      "kind": "speed",
+      "name": "Victory March",
+      "share": 0.465471798,
+      "song": [
+       {
+        "base": 15.92,
+        "measured": null,
+        "stat": "Haste %",
+        "tier": null,
+        "top": 28.61
+       }
+      ]
+     }
+    ],
+    "buffs_known": 1897,
+    "debuffs": [
+     {
+      "def": null,
+      "eva": null,
+      "group": "dia",
+      "kind": "def",
+      "name": "Light Shot",
+      "share": 0.236162362
+     },
+     {
+      "def": -15.8,
+      "eva": null,
+      "group": "dia",
+      "kind": "def",
+      "name": "Dia II",
+      "share": 0.0806536637
+     },
+     {
+      "def": -18.53,
+      "eva": null,
+      "group": "dia",
+      "kind": "def",
+      "name": "Dia II+",
+      "share": 0.0358460727,
+      "upgraded": [
+       "Dia II",
+       "Light Shot"
+      ]
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "frailty",
+      "kind": "def",
+      "name": "Frailty",
+      "share": 0.200843437
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "frailty",
+      "kind": "def",
+      "name": "Indi-Frailty+EA",
+      "share": 0.158671587
+     },
+     {
+      "def": -13.0,
+      "eva": null,
+      "group": "step",
+      "kind": "def",
+      "name": "Box Step",
+      "share": 0.251449657
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "defdown",
+      "kind": "def",
+      "name": "Angon",
+      "share": 0.170268846
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "defdown",
+      "kind": "def",
+      "name": "Defense Down",
+      "share": 0.153927254
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "distract",
+      "kind": "eva",
+      "name": "Distract III",
+      "share": 0.24512388
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "distract",
+      "kind": "eva",
+      "name": "Distract III+Saboteur",
+      "share": 0.161307327
+     },
+     {
+      "def": null,
+      "eva": -20.0,
+      "group": "qstep",
+      "kind": "eva",
+      "name": "Quick Step",
+      "share": 0.128096995
+     },
+     {
+      "def": null,
+      "eva": null,
+      "eva_possible": [
+       -200.0,
+       -100.0
+      ],
+      "group": "torpor",
+      "kind": "eva",
+      "name": "Geo-Torpor+Bolster",
+      "share": 0.160253031
+     },
+     {
+      "def": null,
+      "eva": -60.0,
+      "eva_possible": [
+       -100.0,
+       -50.0
+      ],
+      "group": "torpor",
+      "kind": "eva",
+      "name": "Torpor",
+      "share": 0.158671587
+     },
+     {
+      "def": null,
+      "eva": -150.0,
+      "group": "evaother",
+      "kind": "eva",
+      "name": "Feint",
+      "share": 0.264101212
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "evaother",
+      "kind": "eva",
+      "name": "Evasion Down",
+      "share": 0.162888772
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": null,
+      "kind": "other",
+      "name": "Slow",
+      "share": 0.192409067
+     }
+    ],
+    "hits": 1897
+   },
+   "contexts": {
+    "melee": [
+     {
+      "attack": 2222.5,
+      "below": 656,
+      "capped": 0,
+      "context": "no DEF debuffs",
+      "defense": 1322.5,
+      "n": 656,
+      "need": 4794.0625
+     },
+     {
+      "attack": 2420,
+      "below": 89,
+      "capped": 0,
+      "context": "Light Shot",
+      "defense": 1322.5,
+      "n": 89,
+      "need": 4794.0625
+     },
+     {
+      "attack": 2897.0,
+      "below": 72,
+      "capped": 0,
+      "context": "Box Step, Indi-Frailty+EA",
+      "defense": 1023.50351,
+      "n": 72,
+      "need": 3710.20022
+     },
+     {
+      "attack": 2423,
+      "below": 71,
+      "capped": 0,
+      "context": "Defense Down",
+      "defense": 1322.5,
+      "n": 71,
+      "need": 4794.0625
+     },
+     {
+      "attack": 1947,
+      "below": 69,
+      "capped": 0,
+      "context": "Angon, Box Step, Frailty",
+      "defense": 1013.76296,
+      "n": 69,
+      "need": 3674.89074
+     },
+     {
+      "attack": 2251.0,
+      "below": 68,
+      "capped": 0,
+      "context": "Box Step, Frailty, Light Shot",
+      "defense": 1150.575,
+      "n": 68,
+      "need": 4170.83438
+     },
+     {
+      "attack": 2230,
+      "below": 67,
+      "capped": 0,
+      "context": "Frailty, Light Shot",
+      "defense": 1165.24479,
+      "n": 67,
+      "need": 4224.01235
+     },
+     {
+      "attack": 2693,
+      "below": 67,
+      "capped": 0,
+      "context": "Box Step, Light Shot",
+      "defense": 1150.575,
+      "n": 67,
+      "need": 4170.83438
+     },
+     {
+      "attack": 2113,
+      "below": 49,
+      "capped": 0,
+      "context": "Angon",
+      "defense": 1322.5,
+      "n": 49,
+      "need": 4794.0625
+     },
+     {
+      "attack": 2077.5,
+      "below": 42,
+      "capped": 0,
+      "context": "Box Step, Dia II, Light Shot",
+      "defense": 937.323115,
+      "n": 42,
+      "need": 3397.79629
+     },
+     {
+      "attack": 2078.5,
+      "below": 40,
+      "capped": 0,
+      "context": "Indi-Frailty+EA, Light Shot",
+      "defense": 1097.30616,
+      "n": 40,
+      "need": 3977.73482
+     },
+     {
+      "attack": 2912,
+      "below": 39,
+      "capped": 0,
+      "context": "Angon, Box Step, Defense Down, Indi-Frailty+EA, Light Shot",
+      "defense": 982.813632,
+      "n": 39,
+      "need": 3562.69941
+     },
+     {
+      "attack": 2589,
+      "below": 37,
+      "capped": 0,
+      "context": "Dia II",
+      "defense": 1113.545,
+      "n": 37,
+      "need": 4036.60063
+     },
+     {
+      "attack": 1592,
+      "below": 35,
+      "capped": 0,
+      "context": "Box Step",
+      "defense": 1150.575,
+      "n": 35,
+      "need": 4170.83438
+     },
+     {
+      "attack": 2588,
+      "below": 35,
+      "capped": 0,
+      "context": "Defense Down, Dia II",
+      "defense": 1113.545,
+      "n": 35,
+      "need": 4036.60063
+     },
+     {
+      "attack": 1954.0,
+      "below": 32,
+      "capped": 0,
+      "context": "Defense Down, Light Shot",
+      "defense": 1322.5,
+      "n": 32,
+      "need": 4794.0625
+     },
+     {
+      "attack": 1603.5,
+      "below": 28,
+      "capped": 0,
+      "context": "Angon, Defense Down",
+      "defense": 1322.5,
+      "n": 28,
+      "need": 4794.0625
+     },
+     {
+      "attack": 1968.0,
+      "below": 24,
+      "capped": 0,
+      "context": "Angon, Light Shot",
+      "defense": 1322.5,
+      "n": 24,
+      "need": 4794.0625
+     },
+     {
+      "attack": 2917.5,
+      "below": 20,
+      "capped": 0,
+      "context": "Angon, Indi-Frailty+EA",
+      "defense": 1176.44081,
+      "n": 20,
+      "need": 4264.59795
+     },
+     {
+      "attack": 2686.0,
+      "below": 20,
+      "capped": 0,
+      "context": "Box Step, Frailty",
+      "defense": 1150.575,
+      "n": 20,
+      "need": 4170.83438
+     },
+     {
+      "attack": 2702.5,
+      "below": 20,
+      "capped": 0,
+      "context": "Angon, Defense Down, Dia II, Frailty",
+      "defense": 1113.545,
+      "n": 20,
+      "need": 4036.60063
+     },
+     {
+      "attack": 1609,
+      "below": 19,
+      "capped": 0,
+      "context": "Defense Down, Frailty",
+      "defense": 1322.5,
+      "n": 19,
+      "need": 4794.0625
+     },
+     {
+      "attack": 1941.0,
+      "below": 18,
+      "capped": 0,
+      "context": "Defense Down, Frailty, Indi-Frailty+EA",
+      "defense": 1322.5,
+      "n": 18,
+      "need": 4794.0625
+     },
+     {
+      "attack": 3098.0,
+      "below": 18,
+      "capped": 0,
+      "context": "Dia II, Frailty, Light Shot",
+      "defense": 1077.38289,
+      "n": 18,
+      "need": 3905.51298
+     },
+     {
+      "attack": 1519.5,
+      "below": 18,
+      "capped": 0,
+      "context": "Angon, Box Step, Indi-Frailty+EA",
+      "defense": 1150.575,
+      "n": 18,
+      "need": 4170.83438
+     },
+     {
+      "attack": 2706.0,
+      "below": 16,
+      "capped": 0,
+      "context": "Angon, Dia II",
+      "defense": 1113.545,
+      "n": 16,
+      "need": 4036.60063
+     },
+     {
+      "attack": 2575,
+      "below": 15,
+      "capped": 0,
+      "context": "Dia II, Indi-Frailty+EA",
+      "defense": 800.569904,
+      "n": 15,
+      "need": 2902.0659
+     },
+     {
+      "attack": 2086.5,
+      "below": 14,
+      "capped": 0,
+      "context": "Frailty",
+      "defense": 1322.5,
+      "n": 14,
+      "need": 4794.0625
+     },
+     {
+      "attack": 2060,
+      "below": 13,
+      "capped": 0,
+      "context": "Indi-Frailty+EA",
+      "defense": 1146.86353,
+      "n": 13,
+      "need": 4157.38031
+     },
+     {
+      "attack": 2398,
+      "below": 13,
+      "capped": 0,
+      "context": "Frailty, Indi-Frailty+EA",
+      "defense": 1322.5,
+      "n": 13,
+      "need": 4794.0625
+     },
+     {
+      "attack": 2909,
+      "below": 13,
+      "capped": 0,
+      "context": "Angon, Dia II, Indi-Frailty+EA",
+      "defense": 937.128668,
+      "n": 13,
+      "need": 3397.09142
+     },
+     {
+      "attack": 3095,
+      "below": 9,
+      "capped": 0,
+      "context": "Angon, Frailty, Indi-Frailty+EA",
+      "defense": 988.760631,
+      "n": 9,
+      "need": 3584.25729
+     },
+     {
+      "attack": 1940.5,
+      "below": 6,
+      "capped": 0,
+      "context": "Box Step, Frailty, Indi-Frailty+EA",
+      "defense": 1150.575,
+      "n": 6,
+      "need": 4170.83438
+     },
+     {
+      "attack": 3090.5,
+      "below": 0,
+      "capped": 6,
+      "context": "Box Step, Dia II, Indi-Frailty+EA, Light Shot",
+      "defense": 700.785024,
+      "n": 6,
+      "need": 2540.34571
+     },
+     {
+      "attack": 2872,
+      "below": 5,
+      "capped": 0,
+      "context": "Box Step, Dia II",
+      "defense": 968.78415,
+      "n": 5,
+      "need": 3511.84254
+     },
+     {
+      "attack": 2080,
+      "below": 5,
+      "capped": 0,
+      "context": "Box Step, Defense Down, Frailty, Indi-Frailty+EA",
+      "defense": 954.656356,
+      "n": 5,
+      "need": 3460.62929
+     }
+    ],
+    "ws": [
+     {
+      "attack": 2836.0,
+      "below": 44,
+      "capped": 0,
+      "context": "no DEF debuffs",
+      "defense": 1322.5,
+      "n": 44,
+      "need": 4794.0625
+     },
+     {
+      "attack": 2550,
+      "below": 11,
+      "capped": 0,
+      "context": "Defense Down",
+      "defense": 1322.5,
+      "n": 11,
+      "need": 4794.0625
+     },
+     {
+      "attack": 2550,
+      "below": 7,
+      "capped": 0,
+      "context": "Angon, Box Step, Frailty",
+      "defense": 1013.76296,
+      "n": 7,
+      "need": 3674.89074
+     },
+     {
+      "attack": 2836,
+      "below": 5,
+      "capped": 0,
+      "context": "Frailty, Light Shot",
+      "defense": 1165.24479,
+      "n": 5,
+      "need": 4224.01235
+     }
+    ]
+   },
+   "end": 2994.3,
+   "known": {
+    "confident": false,
+    "def": 1322.5,
+    "def_confidence": 95,
+    "def_high": 1340,
+    "def_low": 1300,
+    "def_status": "estimate",
+    "eva": 1200.0,
+    "eva_max": null,
+    "eva_status": "estimate",
+    "hp": null,
+    "hp_basis": null,
+    "hp_fights": null,
+    "hp_high": null,
+    "hp_low": null
+   },
+   "melee": {
+    "attack": 2243.0,
+    "below": 1770,
+    "capped": 6,
+    "def_cut": 48.9472655,
+    "defense": 1322.5,
+    "edge": 0,
+    "n": 1776,
+    "need": 4794.0625,
+    "pdl": 24.1555165,
+    "pdl_floor": 24.0237961,
+    "short": 2198.5625,
+    "short_high": 3176.0625,
+    "short_low": 1265.63438,
+    "verdict": "below"
+   },
+   "start": 1000.0,
+   "suggestions": [
+    {
+     "area": "ws",
+     "command": "gs c set WeaponskillMode Match",
+     "fix": "Add about 1,800 Attack, or lower its DEF by another 37%. If you can't, trade the PDL in your weapon skill set for Attack or WSD.",
+     "level": "warn",
+     "text": "108 of 115 landed below the pDIF cap: about 1,800 Attack short (you had 2,706, the cap needed 4,794). Damage limit (PDL) did nothing on those hits.",
+     "title": "Weapon skills: about 1,800 Attack under the cap"
+    },
+    {
+     "area": "acc",
+     "fix": "Add 39 Accuracy on that hand to stop missing.",
+     "level": "warn",
+     "text": "Expected 87% from your 1,200 Accuracy against its 1,120 Evasion; the cap is 95%. You hit 783 of 883 swings (89%); that count alone only narrows it to 86-91%.",
+     "title": "Off hand: 39 more Accuracy reaches the cap"
+    },
+    {
+     "area": "data",
+     "fix": "Let the addon read it with /checkparam after every buff, food or gear change, and don't type it in with //slog acc unless it's current.",
+     "level": "warn",
+     "text": "Your hits on Locus Dire Bat aren't being used for its Evasion: your Accuracy looks stale. The advice here is based on other players' numbers.",
+     "title": "Your logged Accuracy looks wrong"
+    },
+    {
+     "area": "acc",
+     "fix": "You can trade up to 42 Accuracy for something else.",
+     "level": "good",
+     "text": "Your 1,310 Accuracy keeps it at its 99% cap, with about 42 to spare. You hit 737 of 840 swings (88%); that count alone only narrows it to 85-90%.",
+     "title": "Main hand: hit rate capped, about 42 Accuracy spare"
+    },
+    {
+     "area": "melee",
+     "fix": "That's normal for a TP set. Just don't spend TP slots on PDL against this monster.",
+     "level": "info",
+     "text": "1770 of 1776 landed below the pDIF cap: about 2,200 Attack short (you had 2,243, the cap needed 4,794). Damage limit (PDL) did nothing on those hits.",
+     "title": "Melee hits: about 2,200 Attack under the cap"
+    },
+    {
+     "area": "ws",
+     "fix": "",
+     "level": "info",
+     "text": "Magic and hybrid weapon skills don't depend on Attack, the pDIF cap or PDL, so there's nothing to check them against here. Magic Attack Bonus, magic damage and the stat modifiers decide them.",
+     "title": "Not judged: Aeolian Edge (59)"
+    },
+    {
+     "area": "data",
+     "fix": "",
+     "level": "info",
+     "text": "Locus Dire Bat's DEF isn't pinned down yet, so the Attack numbers here can move as more hits come in.",
+     "title": "DEF is still a rough estimate"
+    },
+    {
+     "area": "acc",
+     "fix": "",
+     "level": "info",
+     "text": "Expected 99% but you hit 88% of 840 swings. An Accuracy or Evasion effect probably wasn't logged.",
+     "title": "Main hand: misses don't match the estimate"
+    }
+   ],
+   "swings": 1723,
+   "target": "Locus Dire Bat",
+   "unmeasured": [
+    "Defense Down",
+    "Frailty",
+    "Indi-Frailty+EA"
+   ],
+   "weapon_class": "1h",
+   "weapon_skills": 174,
+   "ws": {
+    "attack": 2706,
+    "below": 108,
+    "by_name": [
+     {
+      "below": 56,
+      "capped": 1,
+      "damage": 54881.0,
+      "n": 58,
+      "ws": "Ruthless Stroke"
+     },
+     {
+      "below": 52,
+      "capped": 0,
+      "damage": 62228,
+      "n": 57,
+      "ws": "Rudra's Storm"
+     }
+    ],
+    "capped": 1,
+    "def_cut": 37.4225931,
+    "defense": 1322.5,
+    "edge": 6,
+    "magic": {
+     "Aeolian Edge": 59
+    },
+    "n": 115,
+    "need": 4794.0625,
+    "pdl": 3.90418696,
+    "pdl_floor": 3.90418696,
+    "short": 1794.0625,
+    "short_high": 2574.0625,
+    "short_low": 853.747864,
+    "verdict": "below"
+   }
+  },
+  {
+   "accuracy": [
+    {
+     "accuracy": 1312.0,
+     "at_cap": 506,
+     "basis": "upper bound",
+     "cap": 99.0,
+     "evasion": 1100.0,
+     "expected": 99.0,
+     "hand": "main",
+     "hits": 415,
+     "mismatch": true,
+     "n": 506,
+     "observed": 85.3909465,
+     "observed_high": 89.0410658,
+     "observed_low": 80.7873991,
+     "spare": 130.0,
+     "swings": 486,
+     "verdict": "capped"
+    },
+    {
+     "accuracy": 1200,
+     "at_cap": 467,
+     "basis": "upper bound",
+     "cap": 95.0,
+     "evasion": 1100.0,
+     "expected": 95.0,
+     "hand": "off",
+     "hits": 390,
+     "mismatch": true,
+     "n": 467,
+     "observed": 87.2483221,
+     "observed_high": 90.7742559,
+     "observed_low": 82.6326528,
+     "spare": 34.6,
+     "swings": 447,
+     "verdict": "capped"
+    }
+   ],
+   "conditions": {
+    "aria": [
+     19.5,
+     22.1,
+     "Moonbow Whistle +1 assumed"
+    ],
+    "buffs": [
+     {
+      "kind": "multi",
+      "name": "Honor March",
+      "share": 0.559223301,
+      "song": [
+       {
+        "base": 168,
+        "measured": -218,
+        "stat": "Attack",
+        "tier": {
+         "likely": null,
+         "note": "doesn't match any Song+ (0 to 4 gives 168 to 232)"
+        },
+        "top": 232
+       },
+       {
+        "base": 42,
+        "measured": null,
+        "stat": "Accuracy",
+        "tier": null,
+        "top": 58
+       },
+       {
+        "base": 12.3,
+        "measured": null,
+        "stat": "Haste %",
+        "tier": null,
+        "top": 16.99
+       }
+      ]
+     },
+     {
+      "kind": "attack",
+      "name": "Chaos Roll 11",
+      "potency": {
+       "fury": null,
+       "roll": {
+        "likely": null,
+        "note": "doesn't match any Phantom Roll+ for that number"
+       },
+       "stat": "Attack",
+       "unit": "%",
+       "value": 19.8
+      },
+      "share": 0.582524272
+     },
+     {
+      "kind": "attack",
+      "name": "Valor Minuet IV",
+      "share": 0.569902913,
+      "song": [
+       {
+        "base": 112,
+        "measured": 186,
+        "stat": "Attack",
+        "tier": {
+         "high": 7,
+         "likely": 4,
+         "low": 4,
+         "note": "merits and job points assumed maxed"
+        },
+        "top": 201
+       }
+      ]
+     },
+     {
+      "kind": "attack",
+      "name": "Food",
+      "share": 0.431067961
+     },
+     {
+      "kind": "attack",
+      "name": "Berserk",
+      "share": 0.384466019
+     },
+     {
+      "kind": "attack",
+      "name": "Geo-Fury+Bolster",
+      "potency": {
+       "fury": {
+        "likely": null,
+        "note": "doesn't match capped skill with any Geomancy+ piece (69.4% is closest)"
+       },
+       "roll": null,
+       "stat": "Attack",
+       "unit": "%",
+       "value": 24.9
+      },
+      "share": 0.355339806
+     },
+     {
+      "kind": "attack",
+      "name": "Chaos Roll 11+CC",
+      "potency": {
+       "fury": null,
+       "roll": {
+        "likely": null,
+        "note": "doesn't match any Phantom Roll+ for that number"
+       },
+       "stat": "Attack",
+       "unit": "%",
+       "value": -28.5
+      },
+      "share": 0.352427184
+     },
+     {
+      "kind": "attack",
+      "name": "Valor Minuet V",
+      "share": 0.321359223,
+      "song": [
+       {
+        "base": 124,
+        "measured": 389,
+        "stat": "Attack",
+        "tier": {
+         "likely": null,
+         "note": "doesn't match any Song+ (0 to 8 gives 124 to 248)"
+        },
+        "top": 223
+       }
+      ]
+     },
+     {
+      "aria": {
+       "high": 22.1,
+       "low": 19.5,
+       "why": "Moonbow Whistle +1 assumed"
+      },
+      "kind": "attack",
+      "name": "Aria of Passion",
+      "share": 0.281553398
+     },
+     {
+      "kind": "accuracy",
+      "name": "Hunter's Roll 9",
+      "share": 0.432038835
+     },
+     {
+      "kind": "accuracy",
+      "name": "Sword Madrigal",
+      "share": 0.262135922,
+      "song": [
+       {
+        "base": 45,
+        "measured": null,
+        "stat": "Accuracy",
+        "tier": null,
+        "top": 85
+       }
+      ]
+     },
+     {
+      "kind": "speed",
+      "name": "Haste",
+      "share": 0.601941748
+     },
+     {
+      "kind": "speed",
+      "name": "Victory March",
+      "share": 0.405825243,
+      "song": [
+       {
+        "base": 15.92,
+        "measured": null,
+        "stat": "Haste %",
+        "tier": null,
+        "top": 28.61
+       }
+      ]
+     }
+    ],
+    "buffs_known": 1030,
+    "debuffs": [
+     {
+      "def": null,
+      "eva": null,
+      "group": "dia",
+      "kind": "def",
+      "name": "Light Shot",
+      "share": 0.224271845
+     },
+     {
+      "def": -15.23,
+      "eva": null,
+      "group": "dia",
+      "kind": "def",
+      "name": "Dia II",
+      "share": 0.141747573
+     },
+     {
+      "def": -17.97,
+      "eva": null,
+      "group": "dia",
+      "kind": "def",
+      "name": "Dia II+",
+      "share": 0.0359223301,
+      "upgraded": [
+       "Dia II",
+       "Light Shot"
+      ]
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "frailty",
+      "kind": "def",
+      "name": "Indi-Frailty+EA",
+      "share": 0.168932039
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "frailty",
+      "kind": "def",
+      "name": "Frailty",
+      "share": 0.136893204
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "step",
+      "kind": "def",
+      "name": "Box Step",
+      "share": 0.16407767
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "defdown",
+      "kind": "def",
+      "name": "Defense Down",
+      "share": 0.303883495
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "defdown",
+      "kind": "def",
+      "name": "Angon",
+      "share": 0.170873786
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "distract",
+      "kind": "eva",
+      "name": "Distract III+Saboteur",
+      "share": 0.262135922
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "distract",
+      "kind": "eva",
+      "name": "Distract III",
+      "share": 0.187378641
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "qstep",
+      "kind": "eva",
+      "name": "Quick Step",
+      "share": 0.170873786
+     },
+     {
+      "def": null,
+      "eva": null,
+      "eva_possible": [
+       -200.0,
+       -100.0
+      ],
+      "group": "torpor",
+      "kind": "eva",
+      "name": "Geo-Torpor+Bolster",
+      "share": 0.277669903
+     },
+     {
+      "def": null,
+      "eva": -55.0,
+      "eva_possible": [
+       -100.0,
+       -50.0
+      ],
+      "group": "torpor",
+      "kind": "eva",
+      "name": "Torpor",
+      "share": 0.121359223
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "evaother",
+      "kind": "eva",
+      "name": "Feint",
+      "share": 0.176699029
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": "evaother",
+      "kind": "eva",
+      "name": "Evasion Down",
+      "share": 0.0436893204
+     },
+     {
+      "def": null,
+      "eva": null,
+      "group": null,
+      "kind": "other",
+      "name": "Slow",
+      "share": 0.226213592
+     }
+    ],
+    "hits": 1030
+   },
+   "end": 3099.3,
+   "known": {
+    "confident": null,
+    "def": null,
+    "def_confidence": null,
+    "def_high": null,
+    "def_low": null,
+    "def_status": "need more hits",
+    "eva": null,
+    "eva_max": 1100.0,
+    "eva_status": null,
+    "hp": null,
+    "hp_basis": null,
+    "hp_fights": null,
+    "hp_high": null,
+    "hp_low": null
+   },
+   "start": 1105.0,
+   "suggestions": [
+    {
+     "area": "acc",
+     "fix": "You can trade up to 130 Accuracy for something else.",
+     "level": "good",
+     "text": "Your 1,312 Accuracy keeps it at its 99% cap, with at least 130 to spare. You hit 415 of 486 swings (85%); that count alone only narrows it to 81-89%.",
+     "title": "Main hand: hit rate capped, at least 130 Accuracy spare"
+    },
+    {
+     "area": "acc",
+     "fix": "You can trade up to 34 Accuracy for something else.",
+     "level": "good",
+     "text": "Your 1,200 Accuracy keeps it at its 95% cap, with at least 34 to spare. You hit 390 of 447 swings (87%); that count alone only narrows it to 83-91%.",
+     "title": "Off hand: hit rate capped, at least 34 Accuracy spare"
+    },
+    {
+     "area": "data",
+     "fix": "",
+     "level": "info",
+     "text": "Not enough is known about Locus Wivre to say where the pDIF cap is (need more hits). Keep logging and this fills in.",
+     "title": "Still learning this monster's DEF"
+    },
+    {
+     "area": "acc",
+     "fix": "",
+     "level": "info",
+     "text": "Expected 99% but you hit 85% of 486 swings. An Accuracy or Evasion effect probably wasn't logged.",
+     "title": "Main hand: misses don't match the estimate"
+    },
+    {
+     "area": "acc",
+     "fix": "",
+     "level": "info",
+     "text": "Expected 95% but you hit 87% of 447 swings. An Accuracy or Evasion effect probably wasn't logged.",
+     "title": "Off hand: misses don't match the estimate"
+    }
+   ],
+   "swings": 933,
+   "target": "Locus Wivre",
+   "weapon_class": "1h",
+   "weapon_skills": 97
+  }
+ ],
+ "zones": [
+  "Outer Ra'Kaznar"
+ ]
+}

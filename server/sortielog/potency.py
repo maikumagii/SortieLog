@@ -21,6 +21,7 @@ are compared, so they can't be mistaken for a song or a roll.
 import math
 import re
 from collections import defaultdict
+from functools import lru_cache
 from statistics import median
 
 from .model import nelder_mead
@@ -55,6 +56,7 @@ PCT = (r"^Chaos Roll", r"Fury", r"^Attack Boost$")
 MIN_ROWS = 5   # logged moments a set of buffs needs before its Attack is used
 
 
+@lru_cache(maxsize=4096)
 def _modelled(name):
     if any(re.search(p, name) for p in FLAT):
         return "flat"
@@ -96,15 +98,23 @@ def fit_attack(rows):
     base_index = {b: i for i, b in enumerate(bases)}
     buff_index = {b: len(bases) + i for i, b in enumerate(buffs)}
 
+    # Each cell's places in theta, worked out once: the loss runs thousands of times. Same sums in
+    # the same order as before, so the fit comes out exactly the same.
+    terms = [(base_index[base], tuple(buff_index[b] for b in mine if _modelled(b) == "flat"),
+              tuple(buff_index[b] for b in mine if _modelled(b) == "pct"), math.log(attack), n)
+             for base, mine, attack, n in cells]
+    log = math.log
+
     def loss(theta):
         total = 0.0
-        for base, mine, attack, n in cells:
-            flat = theta[base_index[base]] + sum(theta[buff_index[b]] for b in mine if _modelled(b) == "flat")
-            pct = sum(theta[buff_index[b]] for b in mine if _modelled(b) == "pct") / 100
+        at = theta.__getitem__
+        for base, flats, pcts, log_attack, n in terms:
+            flat = theta[base] + sum(map(at, flats))
+            pct = sum(map(at, pcts)) / 100
             model = flat * (1 + pct)
             if model <= 0 or 1 + pct <= 0:
                 return 1e12
-            total += n * (math.log(attack) - math.log(model)) ** 2
+            total += n * (log_attack - log(model)) ** 2
         return total
 
     start = [min(a for b, _, a, _ in cells if b == base) for base in bases] + \

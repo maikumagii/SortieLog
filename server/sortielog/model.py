@@ -95,7 +95,7 @@ def nelder_mead(f, start, step, iters=500, tol=1e-6):
         values = [values[i] for i in order]
         if abs(values[-1] - values[0]) < tol:
             break
-        centroid = [sum(p[j] for p in simplex[:-1]) / n for j in range(n)]
+        centroid = [sum(column) / n for column in zip(*simplex[:-1])]
         worst = simplex[-1]
         reflected = [c + (c - w) for c, w in zip(centroid, worst)]
         fr = f(reflected)

@@ -58,29 +58,49 @@ def _round_to(value, step):
     return int(math.ceil(value / step) * step)
 
 
-def _variable_effect(profile, tag, row, kind="def"):
-    """The measured strength of a variable debuff (Frailty, Distract III) at this row: the
-    application on that monster covering that moment, or None if that one wasn't measured."""
-    seen = (profile.get(f"{kind}_variable") or {}).get(tag)
-    if not seen or row.get("t") is None:
+class _Variable:
+    """The measured strength of a variable debuff (Frailty, Distract III) at a row: the
+    application on that monster covering that moment, or None if that one wasn't measured.
+    One per profile and kind ('def' or 'eva'), with the applications split by monster once."""
+
+    def __init__(self, profile, kind="def"):
+        self.key = "pct" if kind == "def" else "offset"
+        self.by_tag = {}
+        for tag, seen in ((profile or {}).get(f"{kind}_variable") or {}).items():
+            if seen:
+                by_mob = self.by_tag[tag] = defaultdict(list)
+                for found in seen["applications"]:   # oldest first, as stored
+                    by_mob[found.get("mob")].append(found)
+
+    def __call__(self, tag, row):
+        by_mob = self.by_tag.get(tag)
+        if by_mob is None or row.get("t") is None:
+            return None
+        t = row["t"]
+        for found in by_mob.get(row.get("target_id"), ()):
+            if found["start"] - 60 <= t <= found["end"] + 60:
+                return found[self.key]
         return None
-    for found in seen["applications"]:
-        if found.get("mob") == row.get("target_id") and found["start"] - 60 <= row["t"] <= found["end"] + 60:
-            return found["pct" if kind == "def" else "offset"]
-    return None
+
+    def at(self, row, tags):
+        """(tag, strength) for each of tags a measurement could cover: with the tags themselves,
+        all that a row's DEF or Evasion depends on."""
+        return tuple((tag, self(tag, row)) for tag in tags if tag in self.by_tag)
 
 
-def _defense_now(profile, tags, row=None):
-    """DEF with each debuff up: (DEF, debuffs taken at their fixed bg-wiki value, debuffs not counted)."""
-    variable = (lambda tag: _variable_effect(profile, tag, row)) if row is not None else None
-    return defense_now(profile, tags, variable)
-
-
-def _attack_sample(row, profile, correction, aria=None):
-    """aria: (low, high) PDL an Aria of Passion is likely giving, counted when it's up on this row."""
+def _attack_sample(row, profile, correction, aria=None, variable=None, memo=None):
+    """aria: (low, high) PDL an Aria of Passion is likely giving, counted when it's up on this row.
+    variable: a _Variable for profile's DEF. memo: a dict shared by one monster's rows, so DEF is
+    worked out once per set of debuffs (and variable strengths) instead of once per row."""
     weapon_class = WEAPON_CLASS.get(row.get("weapon") or "", "1h")
+    variable = variable or _Variable(profile)
+    memo = {} if memo is None else memo
     tags = split_list(row.get("mob_status"))
-    defense, unmeasured = _defense_now(profile, tags, row)
+    key = (row.get("mob_status"), variable.at(row, tags))
+    if key not in memo:
+        memo[key] = defense_now(profile, tags, lambda tag: variable(tag, row))
+    defense, unmeasured = memo[key]
+    unmeasured = list(unmeasured)
     cap, cap_ratio = PDIF_CAP.get(weapon_class, 3.25), RATIO_CAP.get(weapon_class, 3.625)
     ratio = row["attack"] / defense - correction
     need = (cap_ratio + correction) * defense
@@ -395,9 +415,10 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None, 
     if profile and profile.get("def"):
         correction = 0.05 * level
         aria = entry["conditions"].get("aria")
-        ws = [_attack_sample(r, profile, correction, aria) for r in group
+        variable, memo = _Variable(profile), {}
+        ws = [_attack_sample(r, profile, correction, aria, variable, memo) for r in group
               if r["kind"] == "ws" and r.get("attack") and r.get("ws") not in MAGIC_WS]
-        melee = [_attack_sample(r, profile, correction, aria) for r in group
+        melee = [_attack_sample(r, profile, correction, aria, variable, memo) for r in group
                  if r["kind"] in ("melee", "melee_miss", "state") and r.get("attack")]
         step(2 * size, 3 * size)
         entry["ws"], entry["melee"] = _attack_section(ws), _attack_section(melee)
@@ -445,19 +466,24 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None, 
     if evasion is not None:
         shift = 2 * level
         samples = {"main": [], "off": []}
+        effects, variable, offsets = profile.get("eva_effects") or {}, _Variable(profile, "eva"), {}
         for i, r in enumerate(group):
             if i % 250 == 0:
                 step(2 * size + i, 3 * size)
             if r["kind"] not in ("melee", "melee_miss", "state"):
                 continue
-            found = []
-            for tag in split_list(r.get("mob_status")):
-                effect = _matches(tag, profile.get("eva_effects") or {})
-                if effect is None:
-                    effect = _variable_effect(profile, tag, r, "eva")
-                if effect is not None:
-                    found.append((tag, effect))
-            eva = evasion + eva_offset(found)   # Torpor, Feint and Evasion Down: only the strongest counts
+            tags = split_list(r.get("mob_status"))
+            key = (r.get("mob_status"), variable.at(r, tags))   # rows with the same key have the same offset
+            if key not in offsets:
+                found = []
+                for tag in tags:
+                    effect = _matches(tag, effects)
+                    if effect is None:
+                        effect = variable(tag, r)
+                    if effect is not None:
+                        found.append((tag, effect))
+                offsets[key] = eva_offset(found)   # Torpor, Feint and Evasion Down: only the strongest counts
+            eva = evasion + offsets[key]
             state = r["kind"] == "state"
             if r.get("accuracy") is not None and (state or r.get("hand") != 1):
                 samples["main"].append((r["accuracy"], eva, shift))
