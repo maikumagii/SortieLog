@@ -94,9 +94,12 @@ def _debuff_group(name):
 
 
 def _merge_light_shot(tags):
-    """A hit's debuffs with Light Shot folded into the Dia it upgrades: {"Dia III+": ("Dia III", "Light Shot")}."""
-    shot = next((t for t in tags if t.startswith("Light Shot")), None)
-    dia = next((t for t in tags if t.split("+")[0] in ("Dia", "Dia II", "Dia III", "Diaga")), None)
+    """A hit's debuffs with Light Shot folded into the Dia it upgrades: {"Dia III+": ("Dia III", "Light Shot")}.
+    With two Dias logged, that's the strongest (the one in effect), then the first by name, so the
+    answer doesn't depend on set order."""
+    shot = min((t for t in tags if t.startswith("Light Shot")), default=None)
+    dia = min((t for t in tags if t.split("+")[0] in ("Dia", "Dia II", "Dia III", "Diaga")),
+              key=lambda t: (DEF_DOWN.get(t.split("+")[0], 0.0), t), default=None)
     if not (shot and dia):
         return {t: (t,) for t in tags}
     out = {t: (t,) for t in tags if t not in (shot, dia)}

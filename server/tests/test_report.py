@@ -68,6 +68,14 @@ def test_torpor_on_a_monster_with_no_profile_still_reports():
     assert "eva_range" not in torpor and "def_range" not in torpor
 
 
+def test_light_shot_upgrades_the_strongest_dia_whatever_the_order():
+    from sortielog.conditions import _merge_light_shot
+    tags = ["Dia II", "Light Shot", "Dia III", "Light Shot+X"]
+    expected = {"Dia II": ("Dia II",), "Light Shot+X": ("Light Shot+X",), "Dia III+": ("Dia III", "Light Shot")}
+    for order in (tags, tags[::-1], tags[1:] + tags[:1]):
+        assert _merge_light_shot(order) == expected
+
+
 def test_players_runs_report_and_key_check_endpoints(tmp_path):
     import sortielog.app as app_module
     rows = [swing(i, t=time.time() + i) for i in range(8)]
