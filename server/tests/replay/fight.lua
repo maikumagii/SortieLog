@@ -345,29 +345,31 @@ check(spell and field(spell, 'damage') == '1500' and field(spell, 'is_me') == '1
 -- the in-game box: the monster, its weaknesses and strengths, and which set to use
 local plain = function() return (hud_text:gsub('\\cs%(%d+,%d+,%d+%)', ''):gsub('\\cr', '')) end
 frames(2)
-check(plain():find('^Aminon\nSet     Still Learning This One$'), 'the box says so when a monster has no profile yet')
+check(plain():find('^Aminon\nStill Learning This One$'), 'the box says so when a monster has no profile yet')
 local function profile(def, eva, weak, strong)
     profiles_reply = table.concat({ 'Aminon', def, eva, '', '0.0', '1', 'Dia II=-15.80', '', '', weak, strong }, '\t') .. '\n'
     handlers['addon command']('profiles'); frames(8)
 end
 profile('100.0', '1000.0', '', 'Ranged -95%, All Elements -30 to -95%')
-check(plain():find('\nSet     Checking\n        Weapon Skill Once to Check Attack', 1, true), 'before a weapon skill it asks for one')
+check(plain():find('\nChecking\nWeapon Skill Once to Check Attack', 1, true), 'before a weapon skill it asks for one')
 checkparam_reply(1612, 1588)
 handlers['outgoing chunk'](0x01A, 'ws')
 act({ actor_id = 1, category = 3, param = 36, targets = { { id = 500, actions = { { message = 185, param = 20000 } } } } })
 frames(2)
 print(plain())
 check(not plain():find('DEF', 1, true) and not plain():find('Dia', 1, true), 'it no longer lists DEF or the debuffs on the monster')
-check(plain():find('\nWeak    None Listed\nStrong  Ranged -95%, All Elements -30 to -95%\n', 1, true), "it shows the bestiary's weaknesses and strengths")
-check(plain():find('\nSet     HighBuff\n        Attack Capped', 1, true), 'capped Attack and Accuracy: HighBuff')
+check(plain():find('\nWeak: None Listed\nStrong: Ranged -95%, All Elements -30 to -95%\n', 1, true), "it shows the bestiary's weaknesses and strengths")
+check(plain():find('\nHighBuff\nAttack Capped', 1, true) and not plain():find('  ', 1, true), 'capped Attack and Accuracy: HighBuff')
 profile('5000.0', '1000.0', 'Piercing +25%', '')
-check(plain():find('\nWeak    Piercing +25%\nStrong  None Listed\n', 1, true) and plain():find('\nSet     More Attack (Match)\n', 1, true)
+check(plain():find('\nWeak: Piercing +25%\nStrong: None Listed\n', 1, true) and plain():find('\nMore Attack (Match)\n', 1, true)
       and plain():find('Attack Under the Cap', 1, true), 'Attack under the cap: more Attack')
 handlers['addon command']('acc', '1612', '1588')
 profile('5000.0', '3000.0', '', '')
 print(plain())
-check(not plain():find('Weak', 1, true) and plain():find('\nSet     More Accuracy (Acc)\n', 1, true) and plain():find('Accuracy Short, ', 1, true),
+check(not plain():find('Weak', 1, true) and plain():find('\nMore Accuracy (Acc)\n', 1, true) and plain():find('Accuracy Short, ', 1, true),
       'Accuracy short: more Accuracy, and nothing about weaknesses when the bestiary lists none')
+profile('5000.0', '3000.0', 'None Listed', 'None Listed')
+check(plain():find('^Aminon\nNo Weaknesses or Strengths Listed\nMore Accuracy', 1, false), 'a monster listed as normal to everything gets one line saying so')
 check(hud_text:find('\\cs(', 1, true), 'the lines are coloured')
 frames(40)
 local posts = 0

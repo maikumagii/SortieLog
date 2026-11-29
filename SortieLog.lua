@@ -32,7 +32,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.8.1'
+_addon.version = '0.8.2'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -173,7 +173,7 @@ local WALL_WINDOW = 6
 
 local DEFAULT_RULES = [==[
 rules	2
-addon	0.8.1	0.7.0
+addon	0.8.2	0.7.0
 num	tally_seconds	30
 set	damage	1,2,67,77,110,157,185,187,197,227,252,264,265,274,281,317,352,353,379,413,522,576,577,648,650,736,747,748,749,802,803
 set	added_damage	161,163,229
@@ -1906,8 +1906,11 @@ local HUD_COLOR = { label = { 150, 155, 175 }, weak = { 140, 225, 150 }, strong 
 local function tint(color, text)
     return ('\\cs(%d,%d,%d)%s\\cr'):format(color[1], color[2], color[3], text)
 end
+-- Nothing here is lined up with spaces: where the font isn't installed (Consolas on a Steam
+-- Deck) the game draws a proportional one, and padded columns come out ragged. A label is
+-- followed by its value, and the answer stands on a line of its own.
 local function hud_line(label, color, text)
-    return tint(HUD_COLOR.label, ('%-8s'):format(label)) .. tint(color, text)
+    return tint(HUD_COLOR.label, label .. ': ') .. tint(color, text)
 end
 
 local function hud_update()
@@ -1920,7 +1923,7 @@ local function hud_update()
     end
     local profile, label = profile_for(mob.name)
     if not profile then
-        hud:text(label .. '\n' .. hud_line('Set', HUD_COLOR.why, 'Still Learning This One'))
+        hud:text(label .. '\n' .. tint(HUD_COLOR.why, 'Still Learning This One'))
         hud:show()
         state.advice = nil
         return
@@ -1928,13 +1931,18 @@ local function hud_update()
     local a = advise(profile, mob)
     state.advice = a
     local lines = { label }
-    if profile.weak or profile.strong then
-        lines[#lines + 1] = hud_line('Weak', HUD_COLOR.weak, profile.weak or 'None Listed')
-        lines[#lines + 1] = hud_line('Strong', HUD_COLOR.strong, profile.strong or 'None Listed')
+    local none = 'None Listed'
+    if (profile.weak or none) == none and (profile.strong or none) == none then
+        if profile.weak or profile.strong then   -- listed, and it takes normal damage from everything
+            lines[#lines + 1] = tint(HUD_COLOR.label, 'No Weaknesses or Strengths Listed')
+        end
+    else
+        lines[#lines + 1] = hud_line('Weak', HUD_COLOR.weak, profile.weak or none)
+        lines[#lines + 1] = hud_line('Strong', HUD_COLOR.strong, profile.strong or none)
     end
     local what, why = verdict(a)
-    lines[#lines + 1] = hud_line('Set', HUD_COLOR.go, what .. (settings.automode and a.mode and ' (Auto)' or ''))
-    lines[#lines + 1] = hud_line('', HUD_COLOR.why, why .. (profile.confident and '' or ' (Rough)'))
+    lines[#lines + 1] = tint(HUD_COLOR.go, what .. (settings.automode and a.mode and ' (Auto)' or ''))
+    lines[#lines + 1] = tint(HUD_COLOR.why, why .. (profile.confident and '' or ' (Rough)'))
     hud:text(table.concat(lines, '\n'))
     hud:show()
 end

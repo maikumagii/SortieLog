@@ -112,16 +112,17 @@ and Accuracy, so there's no round trip:
 
 ```
 Locus Dire Bat
-Weak    Piercing +25%, Wind +50%, Light +50%
-Strong  Dark -70%
-Set     More Attack (Match)
-        1,290 Attack Under the Cap
+Weak: Piercing +25%, Wind +50%, Light +50%
+Strong: Dark -70%
+More Attack (Match)
+1,290 Attack Under the Cap
 ```
 
 - **Weak / Strong** come from the bestiary, which takes them from BG-Wiki (see *Weaknesses
   and strengths* below). The numbers are how much more or less damage it takes than normal.
-  The two lines are left out for a monster the wiki has no listing for.
-- **Set** is one of three answers, with the reason under it:
+  The two lines are left out for a monster the wiki has no listing for, and become one line
+  ("No Weaknesses or Strengths Listed") for one it lists as normal to everything.
+- **The answer** (in gold) is one of three, with the reason under it:
   - *More Accuracy*: your main-hand Accuracy is short of the hit cap (99% for one-handed and
     hand-to-hand, 95% for two-handed). "Up to" means the monster's Evasion is only known as an
     upper limit.
@@ -139,6 +140,8 @@ Set     More Attack (Match)
   it has held for 8 s, never mid weapon skill, and once per change.
 - `//slog hud off` hides the box. Drag it to move it; the position is saved.
 - **Unknown targets** show "Still Learning This One".
+- Nothing in the box is lined up in columns, so it reads the same in whatever font the game
+  ends up drawing (a Steam Deck has no Consolas and falls back to a proportional one).
 
 `//slog lean on` stops uploading per-hit rows for targets whose profile is confident. They stay
 in your CSV, and a status row every 10 s keeps the dashboard's live panel current. It's off by
