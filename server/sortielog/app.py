@@ -31,7 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from .advice import advise, build_profiles, profiles_text
 from .analysis import analyze, collect_digests, parse_tp_bonus
 from .conditions import loadouts
-from .families import family_of
+from .families import base_name, family_of, look_up
 from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy, infer_cast_debuffs
 from .report import REPORT_KINDS, build_report
@@ -151,8 +151,11 @@ def _fit_job(db_path, args, tp_bonus, level_diff, conn):
         conn.close()
 
 
-def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff=None, fit_process=None):
+def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff=None, fit_process=None,
+               wiki_lookup=None):
     db_path = db_path or os.environ.get("SORTIELOG_DB", "/data/sortielog.db")
+    if wiki_lookup is None:   # look monster families up on BG-Wiki (set in the Docker image)
+        wiki_lookup = os.environ.get("SORTIELOG_WIKI", "0") == "1"
     if fit_process is None:
         fit_process = os.environ.get("SORTIELOG_FIT_PROCESS", "0") == "1"
     udp_port = int(os.environ.get("SORTIELOG_UDP_PORT", "0")) if udp_port is None else udp_port
@@ -357,6 +360,13 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                         prebuild_reports(store, result)
                     except Exception:
                         log.exception("couldn't prepare run reports")
+                    if wiki_lookup:
+                        try:
+                            asked = look_up(store, [row["target"] for row in result.get("targets", [])])
+                            if asked:
+                                log.info("looked up %d monster famil%s on the wiki", asked, "y" if asked == 1 else "ies")
+                        except Exception:
+                            log.exception("couldn't look up monster families")
 
     FULL = repr((None, None, None, None))
 
@@ -431,8 +441,10 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             if name in known:
                 known[name].update(values)
         overrides = {name: family for name, (_, family) in store.saved_all("family").items()}
+        wiki = {name: found for name, (_, found) in store.saved_all("wiki").items()}
         for name, profile in known.items():
-            profile["family"] = family_of(name, overrides)
+            profile["family"] = family_of(name, overrides, wiki)
+            profile["type"] = (wiki.get(base_name(name)) or {}).get("type")
         return known
 
     @app.get("/api/profiles")

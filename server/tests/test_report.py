@@ -281,8 +281,8 @@ def test_families_come_from_the_name_and_can_be_set_by_hand(tmp_path):
     import sortielog.app as app_module
     from sortielog.admin import main
     from sortielog.families import family_of
-    assert family_of("Locus Dire Bat") == "Bats" and family_of("Cachaemic Bhoot") == "Ghosts"
-    assert family_of("Volte Monk @ Sheol C") == "Volte" and family_of("Air Circle") == "Circles"
+    assert family_of("Locus Dire Bat") == "Bat" and family_of("Cachaemic Bhoot") == "Ghost"
+    assert family_of("Volte Monk @ Sheol C") == "Volte" and family_of("Air Circle") == "Circle"
     assert family_of("Degei") == "Unsorted" and family_of("Aminon [hard]", {"Aminon": "Sortie bosses"}) == "Sortie bosses"
     path = str(tmp_path / "fam.db")
     with TestClient(app_module.create_app(db_path=path, udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
@@ -293,6 +293,29 @@ def test_families_come_from_the_name_and_can_be_set_by_hand(tmp_path):
                 break
             time.sleep(0.05)
         bat = profiles["profiles"]["Locus Dire Bat"]
-        assert bat["family"] == "Bats" and bat["zones"] == ["King Ranperre's Tomb"]
+        assert bat["family"] == "Bat" and bat["zones"] == ["King Ranperre's Tomb"]
         assert main(["--db", path, "set-family", "--target", "Locus Dire Bat", "--family", "Sortie trash"]) == 0
         assert client.get("/api/profiles").json()["profiles"]["Locus Dire Bat"]["family"] == "Sortie trash"
+
+
+def test_families_are_looked_up_once_and_kept(tmp_path):
+    from sortielog.families import family_of, look_up, parse_wiki
+    from sortielog.store import Store
+    page = "{{Adversary Description 2\n|Image=Defiant 2.png\n|Class=Sortie\n|Type=Undead\n|Family= [[Defiant]] \n|Main Job=DRK\n}}"
+    assert parse_wiki(page) == {"family": "Defiant", "type": "Undead", "group": "Sortie"}
+    store, asked = Store(str(tmp_path / "wiki.db")), []
+    def fetch(name):
+        asked.append(name)
+        return parse_wiki(page) if name == "Triboulex" else {}
+    labels = ["Triboulex", "Volte Monk @ Sheol C", "Triboulex [hard]"]
+    assert look_up(store, labels, fetch, pause=0) == 2 and asked == ["Triboulex", "Volte Monk"]
+    assert look_up(store, labels, fetch, pause=0) == 0 and len(asked) == 2      # kept, including the miss
+    wiki = {name: found for name, (_, found) in store.saved_all("wiki").items()}
+    assert family_of("Triboulex [hard]", None, wiki) == "Defiant"
+    assert family_of("Volte Monk", None, wiki) == "Volte"                        # no page: read from the name
+    assert family_of("Demisang Monk", None, {"Demisang Deleterious": {"family": "Fomor"}}) == "Fomor"   # or from its namesakes
+    assert family_of("Triboulex", {"Triboulex": "Sortie bosses"}, wiki) == "Sortie bosses"
+    def offline(name):
+        raise OSError("no network")
+    assert look_up(store, ["Degei"], offline, pause=0) == 0 and "Degei" not in store.saved_all("wiki")   # asked again later
+    store.close()

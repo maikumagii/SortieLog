@@ -378,9 +378,12 @@ The site is built around one question: **what should I change?**
   were up.
 - **Bestiary**: every monster measured so far, with tabs to browse **by zone**, **by family**
   or **A to Z**, a search box, and columns you can sort (DEF, Evasion, HP, status, last
-  logged). Families are read from the monster's name ("Locus Dire Bat" is a bat, "Volte Monk"
-  is a Volte); anything the name doesn't settle is "Unsorted" until you set it with
-  `python -m sortielog.admin set-family --target "Degei" --family "Sortie bosses"`. Each monster has its own page
+  logged). Families come from BG-Wiki: each monster is looked up once, in the
+  background, and the answer is kept in the database, so the wiki gets one request per
+  monster (`SORTIELOG_WIKI=0` turns this off). Where the wiki has no page the family is read
+  from the name or from same-named monsters, and what's left is "Unsorted". To set one by
+  hand: `python -m sortielog.admin set-family --target "Gabbrath" --family "Wyrm"`.
+  Each monster has its own page
   (`#/monster/<name>`): its numbers and how settled they are, each debuff's measured effect,
   how often debuffs land, and your own runs against it. Run pages link to it. Level isn't
   logged yet, so it can't be sorted on. (The fight planner is switched off for now.)

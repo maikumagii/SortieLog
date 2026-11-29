@@ -17,5 +17,7 @@ EXPOSE 8080 5140/udp
 
 # Fits run in their own process so pages stay quick while monster estimates update.
 ENV SORTIELOG_FIT_PROCESS=1
+# Monster families are looked up on BG-Wiki, once per monster. Set to 0 to keep the server offline.
+ENV SORTIELOG_WIKI=1
 
 CMD ["uvicorn", "sortielog.app:app", "--host", "0.0.0.0", "--port", "8080"]
