@@ -4,7 +4,7 @@ COLUMNS = [
     "v", "t", "session", "seq", "zone", "kind", "actor", "actor_id", "is_me", "target", "target_id",
     "target_hpp", "ws", "damage", "crit", "hand", "msg", "tp", "job", "buffs", "mob_status",
     "flags", "wall_same", "wall_distinct", "detail", "attack", "accuracy", "acc_sub", "weapon",
-    "main_weapon", "main_dmg", "sub_weapon", "sub_dmg",
+    "main_weapon", "main_dmg", "sub_weapon", "sub_dmg", "gear",
 ]
 
 INT_FIELDS = {

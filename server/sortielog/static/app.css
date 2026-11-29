@@ -222,10 +222,14 @@ details.inline[open] > summary { margin-bottom: .4rem; }
 .status svg { width: 20px; height: 20px; padding: 3px; box-sizing: border-box; border-radius: 6px; fill: none; stroke: currentColor; stroke-width: 1.5;
   stroke-linecap: round; stroke-linejoin: round; color: var(--muted); background: color-mix(in srgb, var(--muted) 18%, transparent); }
 .status.k-attack svg { color: var(--bad); background: color-mix(in srgb, var(--bad) 18%, transparent); }
+.status.k-multi svg { color: var(--text); background: conic-gradient(color-mix(in srgb, var(--bad) 45%, transparent) 0 33%, color-mix(in srgb, var(--info) 45%, transparent) 0 66%, color-mix(in srgb, var(--good) 45%, transparent) 0); }
 .status.k-accuracy svg { color: var(--info); background: color-mix(in srgb, var(--info) 18%, transparent); }
 .status.k-speed svg { color: var(--good); background: color-mix(in srgb, var(--good) 18%, transparent); }
 .status.k-def svg { color: var(--gold); background: color-mix(in srgb, var(--gold) 18%, transparent); }
 .status.k-eva svg { color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.status[title] { cursor: help; }
+.status-pop { position: absolute; z-index: 50; max-width: min(340px, calc(100vw - 16px)); padding: .45rem .6rem; border-radius: 8px;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font-size: .8rem; line-height: 1.35; white-space: pre-line; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
 .status .up, .status .fx { color: var(--muted); font-size: .74rem; font-variant-numeric: tabular-nums; }
 .conditions { display: grid; gap: .8rem 1.4rem; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin: .9rem 0 .2rem; }
 .conditions .label { font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: .35rem; }
@@ -351,3 +355,10 @@ details.trash .trash-list .card { background: var(--surface-2); }
 .damage .dview:disabled { opacity: .45; cursor: default; }
 .resist { display: grid; grid-template-columns: 1fr 1fr; gap: 1.4rem; align-items: start; }
 @media (max-width: 560px) { .resist { grid-template-columns: 1fr; gap: .8rem; } }
+.gearset .dhead { display: flex; align-items: center; gap: .6rem; }
+.gearset .dhead h3 { margin: 0; white-space: nowrap; }
+.gearset .used { margin: .25rem 0 .5rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gearset details { margin-top: .5rem; }
+.gearset details summary { cursor: pointer; color: var(--accent); font-size: .88rem; }
+.jobhead { font-size: 1rem; margin: .6rem 0 -.2rem; color: var(--muted); font-weight: 600; }
+.nowrap { white-space: nowrap; }

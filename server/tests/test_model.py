@@ -319,3 +319,25 @@ def test_distract_iii_is_measured_per_application_and_never_moves_the_base():
     (row,) = summarize([], [fit])
     seen = row["eva_variable"]["Distract III"]
     assert seen["strongest"] == second["offset"] and seen["weakest"] == first["offset"]
+
+
+def test_only_the_strongest_of_torpor_feint_and_evasion_down_counts():
+    from sortielog.model import eva_offset
+    assert eva_offset([("Distract III", -130), ("Quick Step lv5", -50), ("Geo-Torpor", -100), ("Feint", -150)]) == -330
+    assert eva_offset([("Geo-Torpor", -100), ("Evasion Down", -40)]) == -100
+    assert eva_offset([]) == 0
+
+
+def test_the_evasion_fit_counts_only_the_strongest_of_overlapping_torpor_and_feint():
+    from sortielog.model import fit_evasion_one
+    rng, samples, t = random.Random(3), [], 0
+    for tags, offset in [((), 0), (("Geo-Torpor",), -100), (("Feint",), -150), (("Geo-Torpor", "Feint"), -150),
+                         (("Distract III",), -130), (("Distract III", "Geo-Torpor"), -230)]:
+        for acc in (1150, 1200, 1250):
+            for _ in range(250):
+                t += 1
+                rate = max(min(75 + (acc - (1300 + offset)) / 2, 95), 20) / 100
+                samples.append({"hit": rng.random() < rate, "acc": float(acc), "cap": 95.0, "tags": frozenset(tags), "t": t})
+    fit = fit_evasion_one(samples)
+    effects = {e["tag"]: e["offset"] for e in fit["effects"]}
+    assert abs(fit["base_eva"] - 1300) < 10 and abs(effects["Feint"] + 150) < 10 and abs(effects["Geo-Torpor"] + 100) < 10

@@ -133,7 +133,7 @@ def benchmark(rows):
         return None
     first = rows[0]
     weapon_class = WEAPON_CLASS.get(first.get("weapon") or "", "1h")
-    out = {"target": first.get("target"), "job": first.get("job"), "weapon": first.get("main_weapon") or first.get("weapon"),
+    out = {"target": first.get("target"), "job": first.get("job"), "gear": first.get("gear"), "weapon": first.get("main_weapon") or first.get("weapon"),
            "weapon_dmg": first.get("main_dmg"), "start": rows[0]["t"], "end": rows[-1]["t"], "flagged": any(flagged(r) for r in rows),
            "swings": len(main), "hits": len(landed), "hit_rate": len(landed) / len(main) * 100,
            "crit_rate": len(crits) / len(landed) * 100 if landed else None, "capped": is_capped(normal)}
@@ -200,16 +200,26 @@ def benchmark(rows):
 
 def benchmarks(rows, wanted=None):
     """Every benchmark in a player's own rows. wanted: {monster name} to look at (None for all).
-    Fights on the same monster with the same weapon and job are one benchmark."""
-    groups = defaultdict(list)
+    Fights on the same monster with the same weapon, job and gear set are one benchmark. The set
+    is the one the swings were made in: a weapon skill goes with the swings around it, whatever
+    it was made in, so swinging in two different sets gives two benchmarks to compare."""
+    fights = defaultdict(list)
     for r in rows:
         if r.get("is_me") and r.get("kind") in KINDS and r.get("target") and r.get("t") is not None \
                 and (wanted is None or r["target"] in wanted):
-            groups[(r["target"], r.get("main_weapon") or r.get("weapon"), r.get("main_dmg"), r.get("job"))].append(r)
+            fights[(r["target"], r.get("main_weapon") or r.get("weapon"), r.get("main_dmg"), r.get("job"))].append(r)
+    groups = defaultdict(list)
+    for key, fight in fights.items():
+        fight.sort(key=lambda r: (r["t"], r.get("id") or 0))
+        worn = next((r.get("gear") for r in fight if r["kind"] in ("melee", "melee_miss")), None)
+        for r in fight:
+            if r["kind"] in ("melee", "melee_miss"):
+                worn = r.get("gear")
+            groups[key + (worn,)].append(r)
     out = []
-    for group in groups.values():
-        group.sort(key=lambda r: (r["t"], r.get("id") or 0))
+    for (*_, worn), group in groups.items():
         found = benchmark(group)
         if found and (found["capped"] or found["flagged"]):
+            found["gear"] = worn
             out.append(found)
     return sorted(out, key=lambda b: -b["end"])

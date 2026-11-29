@@ -275,17 +275,89 @@ const ICONS = {
   def: '<path d="M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4z"/><path d="M6 7l2 2 2-2"/>',
   eva: '<path d="M2 6h8a2 2 0 1 0-2-2M2 10h10a2 2 0 1 1-2 2"/>',
   other: '<circle cx="8" cy="8" r="2" fill="currentColor"/>',
+  // DEF-down debuffs share the DEF colour; each of the four groups that stack gets its own shape.
+  dia: '<circle cx="8" cy="8" r="2.6"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
+  frailty: '<path d="M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4z"/><path d="M8.5 3.5L7 7l2 1.5L7.5 12"/>',
+  step: '<path d="M4 13.5c-1.2 0-1.8-1-1.6-2.4.2-1.6.9-3.6 2.1-3.6s1.3 1.6 1.1 3.1c-.2 1.7-.6 2.9-1.6 2.9zM11.5 9c-1.2 0-1.8-1-1.6-2.4.2-1.6.9-3.6 2.1-3.6s1.3 1.6 1.1 3.1c-.2 1.7-.6 2.9-1.6 2.9z"/>',
+  defdown: '<path d="M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4z"/><path d="M6 7l2 2 2-2"/>',
+  // Evasion-down debuffs share the Evasion colour: Distract and Quick Step stack; of Torpor and the
+  // rest, only the strongest counts.
+  distract: '<path d="M2 6h8a2 2 0 1 0-2-2M2 10h10a2 2 0 1 1-2 2"/>',
+  qstep: '<path d="M3 12.5l4-4-4-4M8 12.5l4-4-4-4"/><path d="M2 14.5h12"/>',
+  torpor: '<path d="M4 2h8M4 14h8M5 2c0 3.5 6 3.5 6 6s-6 2.5-6 6M11 2c0 3.5-6 3.5-6 6s6 2.5 6 6"/>',
+  evaother: '<path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/><path d="M3 13L13 3"/>',
+  song: '<path d="M6 12.5V3.5l7-1.5v9"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="11" r="1.6"/>',
 };
-const KIND_WORDS = { attack: "Attack", accuracy: "Accuracy", speed: "Speed", def: "Lowers DEF", eva: "Lowers Evasion", other: "" };
+const GROUP_WORDS = { dia: "Dia (Light Shot upgrades it)", frailty: "Frailty", step: "Box Step", defdown: "Other DEF Down",
+  distract: "Distract (stacks with Quick Step)", qstep: "Quick Step (stacks with Distract)",
+  torpor: "Torpor (only the strongest of Torpor, Feint and Evasion Down counts)",
+  evaother: "only the strongest of Torpor, Feint and Evasion Down counts" };
+const EVA_NOTES = {
+  Feint: "−150 when applied (−200 with merits and gear), weakening by 10 every 3 seconds to −50, then it wears off (30–45 seconds)",
+};
+// Extra hover lines for a debuff: what it could be worth, from bg-wiki.
+function debuffNote(item) {
+  if (item.eva_possible) {
+    const [strong, weak] = item.eva_possible;
+    return `could be ${num(strong)} to ${num(weak)} Evasion, depending on the Geomancer's gear (bg-wiki: −50 at capped skill; Dunna Bell −25, Bagua Charm −30/−35, Idris −50 more; Bolster doubles it, Blaze of Glory +50%, Ecliptic Attrition +25%; Entrusted gets neither)`;
+  }
+  return EVA_NOTES[item.name.split("+")[0]] || "";
+}
+// A song's hover: what it adds, bg-wiki's range, and what it measured on you.
+function songNote(parts) {
+  return parts.map((s) => {
+    const unit = s.stat === "Haste %" ? "%" : "";
+    const stat = s.stat === "Haste %" ? "Haste" : s.stat;
+    return [`${stat} +${num(s.base, unit ? 2 : 0)}${unit} base, +${num(s.top, unit ? 2 : 0)}${unit} with full Song+ gear`,
+      s.measured != null ? `about +${num(s.measured)} on you, from your logged ${stat}` : "", tierText(s.tier)].filter(Boolean).join(", ");
+  }).join("\n") + "\n(bg-wiki; merits and job points add more)";
+}
+// The Song+ a measured song points to, e.g. "fits Song+6 (Song+4–6 possible; merits and job points assumed maxed)".
+function tierText(t) {
+  if (!t) return "";
+  if (t.likely == null) return t.note;
+  const more = [t.low !== t.high ? `Song+${t.low}–${t.high} possible` : "", t.note].filter(Boolean);
+  return `fits Song+${t.likely}${more.length ? ` (${more.join("; ")})` : ""}`;
+}
+// A Chaos Roll or Fury: the percent measured on you and the gear that fits it.
+function potencyNote(p) {
+  const lines = [`about +${num(p.value, 1)}% Attack on you, fitted from your logged Attack`];
+  if (p.roll) lines.push(p.roll.likely == null ? p.roll.note : `fits Phantom Roll+${p.roll.likely}${p.roll.job_bonus ? " with a Dark Knight's bonus" : ""}`
+    + (p.roll.low !== p.roll.high ? ` (Roll+${p.roll.low}–${p.roll.high} possible: a Dark Knight in the party adds about as much as Roll+3)` : ""));
+  if (p.fury) lines.push(p.fury.likely == null ? p.fury.note : `fits ${p.fury.likely} (${p.fury.note}; Blaze of Glory and Ecliptic Attrition assumed to add up)`);
+  return lines.join("\n");
+}
+const songMeasured = (parts) => parts.filter((s) => s.measured != null).map((s) => `+${num(s.measured)} ${s.stat === "Attack" ? "Atk" : "Acc"}`).join(", ");
+const KIND_WORDS = { multi: "Attack, Accuracy and Speed", attack: "Attack", accuracy: "Accuracy", speed: "Speed", def: "Lowers DEF", eva: "Lowers Evasion", other: "" };
 // A debuff with no fixed strength (Frailty): strongest to weakest measured, e.g. "−35% to −15%".
 const rangeText = ([strong, weak], unit = "%") => Math.round(strong) === Math.round(weak) ? `${num(weak)}${unit}` : `${num(strong)}${unit} to ${num(weak)}${unit}`;
 function statusChip(item, extra) {
   const pct = Math.round(item.share * 100);
   const part = item.share != null && pct < 99 ? `<span class="up">up ${Math.max(pct, 1)}%</span>` : "";
-  const title = [KIND_WORDS[item.kind], item.share != null ? `up for ${Math.max(pct, 1)}% of your hits` : ""].filter(Boolean).join(" · ");
-  return `<span class="status k-${item.kind}" title="${esc(title)}"><svg viewBox="0 0 16 16" aria-hidden="true">${ICONS[item.kind] || ICONS.other}</svg>
+  const what = item.group ? `${item.kind === "eva" ? "Lowers Evasion" : "Lowers DEF"}: ${GROUP_WORDS[item.group]}` : KIND_WORDS[item.kind];
+  const title = [what, item.upgraded ? `${item.upgraded[0]} upgraded by ${item.upgraded[1]}` : "", item.song ? songNote(item.song) : "", item.potency ? potencyNote(item.potency) : "", item.group ? debuffNote(item) : "",
+    item.share != null ? `up for ${Math.max(pct, 1)}% of your hits` : ""].filter(Boolean).join("\n");
+  const icon = ICONS[item.group] || (item.song ? ICONS.song : ICONS[item.kind]) || ICONS.other;
+  if (!extra && item.song) extra = songMeasured(item.song);
+  if (!extra && item.potency) extra = `+${num(item.potency.value, 1)}% Atk`;
+  return `<span class="status k-${item.kind}" title="${esc(title)}"><svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg>
     <span>${esc(item.name)}</span>${extra ? `<span class="fx">${esc(extra)}</span>` : ""}${part}</span>`;
 }
+// Tapping a chip shows its hover text, for touch screens where there's no hover.
+document.addEventListener("click", (e) => {
+  const old = document.querySelector(".status-pop");
+  const chip = e.target.closest && e.target.closest(".status[title]");
+  if (old) old.remove();
+  if (!chip || (old && old.dataset.for === chip.title)) return;
+  const pop = document.createElement("div");
+  pop.className = "status-pop";
+  pop.dataset.for = chip.title;
+  pop.textContent = chip.title;
+  document.body.appendChild(pop);
+  const box = chip.getBoundingClientRect();
+  pop.style.top = `${window.scrollY + box.bottom + 6}px`;
+  pop.style.left = `${Math.max(8, Math.min(window.scrollX + box.left, window.scrollX + document.documentElement.clientWidth - pop.offsetWidth - 8))}px`;
+});
 function conditionsBlock(c) {
   if (!c || !c.hits) return "";
   const main = c.buffs.filter((b) => b.kind !== "other"), rest = c.buffs.filter((b) => b.kind === "other");
@@ -293,7 +365,7 @@ function conditionsBlock(c) {
     <div class="chips">${rest.map((b) => statusChip(b)).join("")}</div></details>` : "";
   const buffs = !c.buffs_known ? `<span class="muted small">Not logged for this run.</span>`
     : (main.map((b) => statusChip(b)).join("") || `<span class="muted small">Nothing that changes Attack, Accuracy or speed.</span>`);
-  const effect = (d) => [d.def_range ? `${rangeText(d.def_range)} DEF` : "", d.eva_range ? `${rangeText(d.eva_range, "")} Eva` : "", d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF${d.def_assumed ? " (bg-wiki)" : ""}` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : ""].filter(Boolean).join(", ");
+  const effect = (d) => [d.def_range ? `${rangeText(d.def_range)} DEF` : "", d.eva_range ? `${rangeText(d.eva_range, "")} Eva` : "", d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF${d.def_assumed ? " (bg-wiki)" : ""}` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : d.eva_possible ? `${num(d.eva_possible[0])} to ${num(d.eva_possible[1])} Eva (could be)` : ""].filter(Boolean).join(", ");
   const debuffs = c.debuffs.map((d) => statusChip(d, effect(d))).join("") || `<span class="muted small">None were logged on it.</span>`;
   return `<div class="conditions"><div class="side"><div class="label">On You</div><div class="chips">${buffs}</div>${c.buffs_known ? others : ""}</div>
     <div class="side"><div class="label">On the Monster</div><div class="chips">${debuffs}</div></div></div>`;
@@ -348,7 +420,8 @@ function supportView(focus, data) {
       (p.monsters.length > 1 ? subhead("By Monster") + miniTable(["Monster", "Damage", "Share"], p.monsters.map((m) => [m.name, num(m.damage), pctOf(m.damage, p.damage)])) : ""),
   };
 }
-const damageView = Object.assign({ focus: "all", perSecond: false }, store.get("slog-damage") || {});
+// Per Second is remembered in this browser; the tab isn't, so every run opens on Total.
+const damageView = { focus: "all", perSecond: !!(store.get("slog-damage") || {}).perSecond };
 
 // The extra columns for the source in focus: [width, heading, cell(player)].
 function damageColumns(focus, view, sources) {
@@ -456,6 +529,7 @@ function groupNote(group) {
 // Draws the card into `el` and keeps it there: clicks change what's shown without losing the
 // monster picked or the player opened, and new data (a live run) redraws in place.
 function mountDamage(el, group, grow, support) {
+  if (!el.damageState) damageView.focus = "all";   // a run just opened (a live redraw keeps the tab)
   const state = el.damageState || (el.damageState = { monster: "", open: null });
   state.group = group; state.support = support;
   const has = (group && group.players.length) || (support && (support.healing.players.length || support.taken.players.length));
@@ -470,7 +544,7 @@ function mountDamage(el, group, grow, support) {
       } else if (per) damageView.perSecond = !damageView.perSecond;
       else if (row) state.open = state.open === row.dataset.player ? null : row.dataset.player;
       else return;
-      store.set("slog-damage", damageView);
+      store.set("slog-damage", { perSecond: damageView.perSecond });
       el.damageDraw();
     };
     el.addEventListener("click", act);
@@ -969,6 +1043,57 @@ async function benchmarkPage(token) {
       <div class="muted small">Nothing of yours has been logged with capped hits so far.</div></div></div>`}${how}</div>`;
 }
 
+// ---------------------------------------------------------------- gear sets
+// The sets a player's hits were made in: what each is for, how its Attack compares with the TP
+// set under the same buffs, and how much damage limit it carries (listed on the gear, and
+// measured when a benchmark fight was made in it).
+function gearSetCard(set) {
+  const uses = set.weapon_skills.reduce((n, w) => n + w.uses, 0);
+  const title = set.main ? "TP Set" : set.role === "ws" ? "Weapon Skill Set" : "Other Set";
+  const used = set.role === "ws" ? set.weapon_skills.map((w) => `${w.name} × ${num(w.uses)}`).join(", ")
+    : `${num(set.swings)} Swings${uses ? ` · ${num(uses)} Weapon Skills` : ""}`;
+  const signed = (v, digits = 0) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${num(Math.abs(v), digits)}`;
+  const pct = (v) => (v == null ? "–" : `${num(v, v % 1 ? 1 : 0)}%`);
+  const versus = set.main ? ["Baseline", "Attack vs TP Set"] : set.versus ? [`${signed(set.versus.attack)} (${signed(set.versus.percent, 1)}%)`, "Attack vs TP Set"] : ["–", "No Buffs in Common"];
+  const tiles = tileRow([[set.attack == null ? "–" : num(set.attack), "Usual Attack"], versus,
+    [set.listed_pdl == null ? "–" : pct(set.listed_pdl), "PDL Listed"], [set.measured_pdl == null ? "Not Measured" : pct(Math.max(set.measured_pdl, 0)), "PDL Measured"]]);
+  const pieces = set.pieces.length ? miniTable(["Slot", "Item", "PDL"], set.pieces.map((p) => [p.slot, p.name, p.pdl == null ? "?" : p.pdl ? `${p.pdl}%` : "–"]), 2) : "";
+  const changed = set.changed && set.changed.length
+    ? subhead("What Differs From the TP Set") + miniTable(["Slot", "This Set", "TP Set"], set.changed.map((c) => [c.slot, c.name || "Empty", c.instead_of || "Empty"]), 3)
+    : set.changed ? `<div class="muted small">The same pieces as the TP set.</div>` : "";
+  const notes = [set.pieces.length ? "" : "Its pieces weren't logged.",
+    set.pieces.length && set.listed_pdl == null ? "One of its pieces hasn't been described yet, so there's no listed total." : "",
+    set.aftermath_pdl ? "A piece also gives damage limit under an aftermath. The game's text doesn't say how much, so it isn't in the listed figure." : ""].filter(Boolean);
+  return `<div class="card gearset"><div class="dhead"><h3>${title}</h3>${set.main ? '<span class="badge info">Most Swings</span>' : ""}<span class="spacer"></span><span class="muted small nowrap">${esc(ago(Date.now() / 1000 - set.last))}</span></div>
+    <div class="muted small used">${esc(used)}</div>${tiles}${changed}
+    ${pieces ? `<details><summary>${set.main || !set.changed ? "Show" : "Show All"} ${set.pieces.length} Pieces</summary>${pieces}</details>` : ""}
+    ${notes.map((n) => `<p class="muted small" style="margin:.5rem 0 0">${esc(n)}</p>`).join("")}</div>`;
+}
+
+async function gearPage(token) {
+  if (!me) { view.innerHTML = `<h1>Gear Sets</h1><div class="empty"><a class="link" href="#/">Pick your character</a> first.</div>`; return; }
+  view.innerHTML = `<h1>Gear Sets</h1><div class="empty">Loading…</div>`;
+  let data;
+  try { data = await api(`api/gearsets?uploader=${encodeURIComponent(me.uploader)}&player=${encodeURIComponent(me.player)}`); }
+  catch (e) { view.innerHTML = `<h1>Gear Sets</h1><div class="empty">Couldn't load your gear sets.</div>`; return; }
+  if (token !== renderToken) return;
+  const how = `<div class="card"><h3>Reading This Page</h3>
+      <ul class="steps-list"><li><b>Usual Attack</b> is your Attack in the set under the buffs it was most often used in.</li>
+        <li><b>Attack vs TP Set</b> compares the two sets only under buffs both were seen in, so the difference is the gear.</li>
+        <li><b>PDL Listed</b> is the damage limit added up from the game's text for each piece. Augments, job traits and songs aren't in it.</li>
+        <li><b>PDL Measured</b> is the damage limit really in effect, everything included. It needs a <a class="link" href="#/benchmark">benchmark</a> fight made in that set.</li></ul></div>
+    <div class="card"><h3>Measuring a Weapon Skill Set</h3>
+      <ol class="steps-list"><li>Put the set on and lock it: <span class="cmd"><code>//gs disable all</code><button class="button small" data-copy="//gs disable all">Copy</button></span></li>
+        <li>Run a <a class="link" href="#/benchmark">benchmark</a> with plain swings: about 100 main-hand hits on something far too weak.</li>
+        <li>Unlock it: <span class="cmd"><code>//gs enable all</code><button class="button small" data-copy="//gs enable all">Copy</button></span></li></ol>
+      <p class="muted small" style="margin:.4rem 0 0">A weapon skill's own damage depends on too much else to show the cap, so the set is measured by swinging in it.</p></div>`;
+  const jobs = data.jobs || [];
+  view.innerHTML = `<h1>Gear Sets</h1><p class="muted">The sets ${esc(me.player)}'s hits were made in, and what each one carries.</p>
+    <div class="list rise" style="margin-top:1rem">${jobs.map((job) => `<h2 class="jobhead">${esc(job.job)}</h2>${job.sets.map(gearSetCard).join("")}`).join("")
+      || `<div class="card"><div class="tip info"><div class="title">No Gear Sets Yet</div>
+        <div class="muted small">They show up after your first fight with addon 0.9.0 or newer, which logs the set each hit was made in.</div></div></div>`}${how}</div>`;
+}
+
 // ---------------------------------------------------------------- accounts
 // Sign in to see your own characters. Nothing here is secret (it's game data); an account says
 // whose uploads are whose. Passwords are only ever sent to this server, which keeps a salted hash.
@@ -1215,6 +1340,7 @@ function route() {
   else if (page === "monsters") monsters(token);
   else if (page === "monster" && parts[1]) monsterPage(token, parts.slice(1).join("/"));
   else if (page === "benchmark") benchmarkPage(token);
+  else if (page === "gear") gearPage(token);
   else if (page === "setup") setupPage(token);
   else home(token);
 }

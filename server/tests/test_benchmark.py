@@ -90,3 +90,18 @@ def test_benchmark_sessions_are_found_served_and_kept_out_of_the_bestiary(tmp_pa
         (found,) = client.get("/api/benchmark", params={"uploader": "kalali", "player": "Kalali"}).json()["benchmarks"]
         assert found["target"] == "Training Rabbit" and found["capped"] and found["rounds"] > 100
         assert client.get("/api/benchmark", params={"uploader": "kalali", "player": "Nobody"}).json()["benchmarks"] == []
+
+
+def test_swinging_in_two_sets_gives_a_benchmark_for_each():
+    # The same monster and weapon in a TP set, then in the weapon skill set with 10% more damage
+    # limit. Swings carry the set they were made in; a weapon skill carries its own set.
+    def worn(rows, swings, skills, seq=0):
+        return [dict(r, gear=skills if r["kind"] == "ws" else swings, seq=seq + i) for i, r in enumerate(rows)]
+    first = worn(capped_fight(base=456), "tp", "ws")
+    second = worn([dict(r, t=r["t"] + 5000) for r in capped_fight(base=502, seed=5)], "ws", "ws", seq=10000)
+    found = {b["gear"]: b for b in benchmarks(first + second)}
+    assert set(found) == {"tp", "ws"} and all(b["capped"] for b in found.values())
+    assert abs(found["ws"]["damage_limit"] - found["tp"]["damage_limit"] - 10) < 1.5      # the set's extra damage limit shows
+    assert found["tp"]["weapon_skills"][0]["name"] == "Evisceration"                       # weapon skills stay with the swings around them
+    (old,) = benchmarks(capped_fight())                                                    # rows from before gear was logged: one benchmark, as before
+    assert old["gear"] is None and old["capped"]

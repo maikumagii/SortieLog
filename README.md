@@ -128,7 +128,11 @@ More Attack (Match)
     upper limit.
   - *More Attack*: your last weapon skill's Attack was under the pDIF cap, so damage limit
     (PDL) can't help yet and Attack, WSD and Cornelia's are better.
-  - *HighBuff*: Attack is capped, and it says how much total PDL still pays off.
+  - *HighBuff*: Attack is capped. The reason compares the damage limit your weapon skill set
+    lists on its gear with how much your Attack can use against this monster: "Only 10% of
+    Gear's 19% PDL Counts" means more Attack would still pay, and "Gear's 19% PDL All Counts,
+    Room for 30%" means more PDL would. Below the cap it says the set's PDL is idle. The
+    listed figure is read from item text, so augments, traits and songs aren't in it.
   The name in brackets is your GearSwap `WeaponskillMode` for that answer. The four names live
   in `data/settings.xml` (`<modes>`) for jobs that name them differently. There's a 3% dead
   band around the cap ("No Change"), and before your first weapon skill it asks for one,
@@ -187,6 +191,17 @@ Party members' melee and ranged swings are not logged one by one. The addon adds
 player and monster and writes one `party_melee` row every 30 seconds: `damage` is the total,
 `crit` the number of crits, and `detail` holds `swings=..;hits=..;best=..;seconds=..`. That is
 enough for the site's group damage chart at a small fraction of the rows.
+
+From 0.9.0 every row of your own carries `gear`: a short signature of the sixteen items you
+had on. What you have on is followed from the equip packets going out, not read when the
+damage shows: GearSwap sends the weapon skill set, then the weapon skill, then the next set,
+one after another, so by the time the result comes back you're out of the set that made it.
+A weapon skill is stamped with the set worn at its own packet, in the order the packets
+left (other addons' injected packets are seen like the game's own); a swing is stamped with
+the set at that moment. After three seconds with no equip packet the addon takes the
+client's own view again, which covers anything that never was a packet from here. The first swing or weapon skill in a set also writes
+one `gearset` row naming its pieces, and one `item` row for each piece not described yet
+that session, with the game's own text for it. The server reads damage limit from that text.
 
 From 0.8.0 two more totals are written the same way. `party_heal` is the HP a character
 restored: one row per healer, spell or ability, and character healed (`name=Cure IV;to=Valsur`).
@@ -369,6 +384,7 @@ Each player's rows are tagged with their key's name, and the analysis never mixe
 | GET | `/api/report/monster?uploader=&session=&target=` | One monster's cards in a run |
 | POST | `/ingest/v2` | The addon's compact upload (see `rules.py`) |
 | GET | `/api/rules.txt` | The ruleset, with the addon version the server wants |
+| GET | `/api/gearsets?uploader=&player=` | A player's gear sets per job: use, pieces, Attack against the TP set, damage limit listed and measured |
 | GET | `/api/me` | Who is signed in and which characters are theirs |
 | POST | `/api/account/signup`, `/signin`, `/signout` | Make an account, sign in (sets the cookie), sign out |
 | POST | `/api/account/key`, `/password` | Make a new upload key; change the password (signed in) |
@@ -624,6 +640,26 @@ to fill up.
   several variations (four kinds of Fomor, say) and nothing says which one a monster is, so
   only what every variation agrees on is kept, as a range. Volte and the Circles and Halos have
   no page, so they have none.
+- **Gear Sets.** A tab listing, per job, the sets your hits were made in (addon 0.9.0). The
+  one most swings were made in is the TP set; a set weapon skills landed in is a weapon
+  skill set, shown with the weapon skills used in it and the pieces that differ from the TP
+  set. For each:
+  - *Usual Attack* is your Attack in it under the buffs it was most used in.
+  - *Attack vs TP Set* compares the two only under buffs both were seen in, weighted by how
+    often, so what's left is the gear.
+  - *PDL Listed* adds up "Physical damage limit +N%" from each piece's text. A line under a
+    condition (an aftermath, Domain Invasion) or after "Pet:" isn't counted, and neither are
+    augments, job traits or songs, which the text doesn't hold.
+  - *PDL Measured* is the cap really in effect, from a benchmark fight made in that set, with
+    everything in it. Benchmarks are now kept per set, so swinging in two sets gives two to
+    compare. A weapon skill's own damage depends on too much else to show the cap, so a
+    weapon skill set is measured by swinging in it: put it on, `//gs disable all`, run a
+    benchmark with plain swings, `//gs enable all`.
+- **Runs say how much of that damage limit counted.** Where a run's weapon skills were at
+  the pDIF cap, the card already said how much PDL your Attack could use. It now sets that
+  against what the set you made them in lists: "lists 30% on its gear alone, so about 12% of
+  it went unused" with the Attack that would make all of it count, or "all of it counted,
+  with room for about 8% more". Below the cap it says none of it counted.
 - **Per Second uses time spent fighting.** Each monster's fights (hits no more than 20 s apart)
   are timed, and fights that overlap count once. Four monsters pulled together for a minute
   are one minute, and the walk between pulls isn't counted. Party totals cover a stretch of

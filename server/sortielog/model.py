@@ -18,6 +18,7 @@ hit are folded into the base; rare ones are left out (with their hits) until the
 Each fight segment is checked against the fit, so data that doesn't match stands out.
 """
 
+from bisect import bisect_left, bisect_right
 from functools import lru_cache
 import hashlib
 import json
@@ -42,6 +43,26 @@ R_LO, R_HI = 1.0, 1.05
 DEF_PATTERNS = [r"^Dia", r"^Box Step", r"Frailty", r"Defense Down", r"Armor Break", r"Angon",
                 r"Swooping", r"Light Shot", r"Shell Crusher", r"Corrosive", r"Acid Mist"]
 EVA_PATTERNS = [r"^Distract", r"^Quick Step", r"Torpor", r"Evasion Down", r"Feint"]
+# Distract and Quick Step stack with each other and with these; Torpor and the rest don't stack
+# among themselves: only the strongest one up counts.
+EVA_EXCLUSIVE = [r"Torpor", r"Evasion Down", r"Feint"]
+EVA_RULES = 2   # stored Evasion fits from before EVA_EXCLUSIVE are fitted again
+
+
+def eva_exclusive(tag):
+    return any(re.search(p, tag, re.I) for p in EVA_EXCLUSIVE)
+
+
+def eva_offset(offsets):
+    """Total Evasion change from (tag, offset) pairs for the debuffs up: the stacking ones added,
+    plus only the strongest (most negative) of the ones that don't stack."""
+    stacking, exclusive = 0.0, []
+    for tag, offset in offsets:
+        if eva_exclusive(tag):
+            exclusive.append(offset)
+        else:
+            stacking += offset
+    return stacking + (min(exclusive) if exclusive else 0.0)
 
 
 def relevant_tags(row, patterns):
@@ -625,7 +646,7 @@ def measure_variable_evasion(fit, samples, level_diff=0):
         for extra in EVA_VARIABLE_GRID:
             total = 0.0
             for s in usable:
-                evasion = fit["base_eva"] + extra + sum(steady[t] for t in s["tags"] if t in steady)
+                evasion = fit["base_eva"] + extra + eva_offset((t, steady[t]) for t in s["tags"] if t in steady)
                 rate = min(max(75 + (s["acc"] - evasion) / 2 - shift, HIT_FLOOR), s["cap"]) / 100
                 total -= math.log(rate if s["hit"] else 1 - rate)
             curve.append(total)
@@ -950,9 +971,9 @@ def infer_cast_debuffs(rows):
         if history and row.get("kind") in ("melee", "melee_miss", "ws") and row.get("t") is not None:
             tags = split_list(row.get("mob_status"))
             if not any(t.startswith("Dia") for t in tags):
-                landed = [(t, name) for t, name in history if t <= row["t"]]
+                landed = bisect_right(history, (row["t"], "\uffff"))   # casts at or before this hit
                 if landed:
-                    t, name = landed[-1]
+                    t, name = history[landed - 1]
                     if row["t"] - t < DOT_SECONDS[name]:
                         row = dict(row, mob_status=";".join(sorted(tags + [name])))
                         tagged += 1
@@ -972,9 +993,28 @@ VOLATILE_BUFFS = [r"^Finishing Move", r"^Copy Image", r"Samba", r"Saber Dance", 
 FILL_WINDOW = 600
 
 
+_VOLATILE = re.compile("|".join(f"(?:{p})" for p in VOLATILE_BUFFS))
+
+
+@lru_cache(maxsize=4096)
+def _volatile(buff):
+    return _VOLATILE.search(buff) is not None
+
+
 @lru_cache(maxsize=20000)
 def accuracy_state(buffs):
-    return tuple(sorted(b for b in split_list(buffs) if not any(re.search(p, b) for p in VOLATILE_BUFFS)))
+    return tuple(sorted(b for b in split_list(buffs) if not _volatile(b)))
+
+
+def _nearest(options, times, t):
+    """The option logged closest to t (the earlier one on a tie). times: options' times, ascending."""
+    i = bisect_left(times, t)   # the first reading at or after t
+    if i == 0:
+        return options[0]
+    before = bisect_left(times, times[i - 1])   # the first reading at the moment just before t
+    if i == len(times) or t - times[before] <= times[i] - t:
+        return options[before]
+    return options[i]
 
 
 def fill_accuracy(rows):
@@ -987,13 +1027,18 @@ def fill_accuracy(rows):
         if row.get("is_me") and row.get("accuracy") is not None and row.get("t") is not None:
             key = (row.get("session"), row.get("actor"), accuracy_state(row.get("buffs")))
             known[key].append((row["t"], row["accuracy"], row.get("acc_sub")))
+    times = {}
+    for key, options in known.items():
+        options.sort(key=lambda o: o[0])   # stable: same-time readings keep their logged order
+        times[key] = [o[0] for o in options]
     out, filled = [], 0
     for row in rows:
         if (row.get("is_me") and row.get("accuracy") is None and row.get("t") is not None
                 and row.get("kind") in ("melee", "melee_miss")):
-            options = known.get((row.get("session"), row.get("actor"), accuracy_state(row.get("buffs"))))
+            key = (row.get("session"), row.get("actor"), accuracy_state(row.get("buffs")))
+            options = known.get(key)
             if options:
-                t, acc, sub = min(options, key=lambda o: abs(o[0] - row["t"]))
+                t, acc, sub = _nearest(options, times[key], row["t"])
                 if abs(t - row["t"]) <= FILL_WINDOW:
                     row = dict(row, accuracy=acc, acc_sub=sub, acc_filled=1)
                     filled += 1
@@ -1008,7 +1053,7 @@ TRACK_GAP = 4.0          # the two must be expected to differ by this many point
 TRACK_Z = 3.0
 
 
-def _accuracy_check(data, point, shift):
+def _accuracy_check(data, point, shift, offset=lambda point, tags: sum(point[1 + k] for k in tags)):
     """Whether hit rate moves with the logged Accuracy the way it must (0.5% per point).
 
     Accuracy isn't in any packet: it's read from /checkparam or typed in, and can be stale. If
@@ -1021,7 +1066,7 @@ def _accuracy_check(data, point, shift):
     middle = accs[len(accs) // 2]
     halves = ([], [])
     for hit, acc, cap, tags in data:
-        rate = 75 + (acc - (point[0] + sum(point[1 + k] for k in tags))) / 2 - shift
+        rate = 75 + (acc - (point[0] + offset(point, tags))) / 2 - shift
         if HIT_FLOOR + 2 < rate < cap - 2:   # at a cap or the floor Accuracy changes nothing
             halves[acc >= middle].append((hit, rate / 100))
     if accs[0] == accs[-1] or min(len(h) for h in halves) < TRACK_SWINGS:
@@ -1042,6 +1087,11 @@ def fit_evasion_one(samples, level_diff=0):
     index = {t: i for i, t in enumerate(params)}
     data = [(s["hit"], s["acc"], s["cap"], [index[t] for t in s["tags"] if t in index]) for s in kept]
     shift = 2 * level_diff
+    exclusive = {k for t, k in index.items() if eva_exclusive(t)}
+
+    def offset(theta, tag_ids):   # eva_offset, by parameter index
+        mins = [theta[1 + k] for k in tag_ids if k in exclusive]
+        return sum(theta[1 + k] for k in tag_ids if k not in exclusive) + (min(mins) if mins else 0.0)
 
     # The tally: swings and hits at each (Accuracy, hit cap, debuffs up). The fit needs nothing
     # else, so its cost depends on how many different Accuracy values there were, not on swings.
@@ -1053,7 +1103,7 @@ def fit_evasion_one(samples, level_diff=0):
     def nll(theta):
         total = 0.0
         for acc, cap, tag_ids, hits, misses in cells:
-            evasion = theta[0] + sum(theta[1 + k] for k in tag_ids)
+            evasion = theta[0] + offset(theta, tag_ids)
             rate = min(max(75 + (acc - evasion) / 2 - shift, HIT_FLOOR), cap) / 100
             total -= hits * math.log(rate) + misses * math.log(1 - rate)
         return total
@@ -1083,7 +1133,7 @@ def fit_evasion_one(samples, level_diff=0):
     for item, s in zip(data, kept):
         by_context[_label(s["tags"] - set(folded))].append(item)
     for label, items in sorted(by_context.items(), key=lambda kv: -len(kv[1])):
-        rates = [min(max(75 + (acc - (point[0] + sum(point[1 + k] for k in t))) / 2 - shift, HIT_FLOOR), cap) / 100
+        rates = [min(max(75 + (acc - (point[0] + offset(point, t))) / 2 - shift, HIT_FLOOR), cap) / 100
                  for _, acc, cap, t in items]
         expected = sum(rates)
         variance = sum(r * (1 - r) for r in rates)
@@ -1094,7 +1144,7 @@ def fit_evasion_one(samples, level_diff=0):
 
     def swing_nll(item, extra):
         hit, acc, cap, t = item
-        evasion = point[0] + extra + sum(point[1 + k] for k in t)
+        evasion = point[0] + extra + offset(point, t)
         rate = min(max(75 + (acc - evasion) / 2 - shift, HIT_FLOOR), cap) / 100
         return -math.log(rate if hit else 1 - rate)
 
@@ -1107,7 +1157,7 @@ def fit_evasion_one(samples, level_diff=0):
         hit_curves.append(curves[key])
 
     result = {"swings": len(kept), "dropped": dropped, "folded": folded, "effects": effects,
-              "accuracy_check": _accuracy_check(data, point, shift),
+              "accuracy_check": _accuracy_check(data, point, shift, offset), "eva_rules": EVA_RULES,
               "contexts": contexts, "hit_rate": sum(1 for d in data if d[0]) / len(data) * 100,
               "_kept": kept, "_hit_curves": hit_curves}
     if open_low and open_high:
@@ -1168,6 +1218,9 @@ def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None, group
         if stored and (any(is_variable({e["tag"]}) for e in stored["fit"].get("effects") or [])
                        or is_variable(set(stored["fit"].get("folded") or []))):
             cache.fit_delete(key)   # fitted before variable debuffs were kept out of the base: redo it
+        elif stored and stored["fit"].get("eva_rules") != EVA_RULES \
+                and sum(1 for e in stored["fit"].get("effects") or [] if eva_exclusive(e["tag"])) > 1:
+            cache.fit_delete(key)   # fitted adding up debuffs that don't stack: redo it
         fit, cache_info = _cached_fit(
             cache, key, samples,
             lambda: _with_findings(fit_evasion_one(samples, level_diff), casts, EVA_GRID, lambda g: g),

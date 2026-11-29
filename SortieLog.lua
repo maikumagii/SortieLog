@@ -32,7 +32,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.8.2'
+_addon.version = '0.9.0'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -41,12 +41,12 @@ local res = require('resources')
 local packets = require('packets')
 local socket = require('socket')
 
-local SCHEMA_VERSION = 7   -- 7: healing done ('party_heal') and damage taken ('party_taken') are totalled
+local SCHEMA_VERSION = 8   -- 8: 'gear' says which set a row was made in; 'gearset' and 'item' rows describe the sets
 local COLUMNS = {
     'v', 't', 'session', 'seq', 'zone', 'kind', 'actor', 'actor_id', 'is_me', 'target', 'target_id',
     'target_hpp', 'ws', 'damage', 'crit', 'hand', 'msg', 'tp', 'job', 'buffs', 'mob_status',
     'flags', 'wall_same', 'wall_distinct', 'detail', 'attack', 'accuracy', 'acc_sub', 'weapon',
-    'main_weapon', 'main_dmg', 'sub_weapon', 'sub_dmg',
+    'main_weapon', 'main_dmg', 'sub_weapon', 'sub_dmg', 'gear',
 }
 
 local defaults = {
@@ -172,8 +172,8 @@ local WALL_WINDOW = 6
 -------------------------------------------------------------------------------
 
 local DEFAULT_RULES = [==[
-rules	2
-addon	0.8.2	0.7.0
+rules	3
+addon	0.9.0	0.7.0
 num	tally_seconds	30
 set	damage	1,2,67,77,110,157,185,187,197,227,252,264,265,274,281,317,352,353,379,413,522,576,577,648,650,736,747,748,749,802,803
 set	added_damage	161,163,229
@@ -184,10 +184,12 @@ set	drain	187,227,274,281
 map	taken_outcome	15=evaded;63=evaded;32=evaded;282=evaded;188=evaded;70=parried;31=shadows;30=anticipated;33=countered;14=countered;69=blocked;106=intimidated
 map	skillchain_name	288=Light;289=Darkness;290=Gravitation;291=Fragmentation;292=Distortion;293=Fusion;294=Compression;295=Liquefaction;296=Induration;297=Reverberation;298=Transfixion;299=Scission;300=Detonation;301=Impaction;302=Cosmic Elucidation;732=Universal Enlightenment;767=Radiance;768=Umbra;385=Light;386=Darkness;387=Gravitation;388=Fragmentation;389=Distortion;390=Fusion;391=Compression;392=Liquefaction;393=Induration;394=Reverberation;395=Transfixion;396=Scission;397=Detonation;398=Impaction;769=Radiance;770=Umbra
 names	magic_ws	Sanguine Blade;Seraph Blade;Red Lotus Blade;Burning Blade;Shining Blade;Uriel Blade;Aeolian Edge;Cyclone;Gust Slash;Energy Drain;Energy Steal;Cataclysm;Earth Crusher;Rock Crusher;Starburst;Sunburst;Shining Strike;Seraph Strike;Flash Nova;Vidohunir;Garland of Bliss;Omniscience;Myrkr;Starlight;Moonlight;Herculean Slash;Freezebite;Frostbite;Shadow of Death;Dark Harvest;Infernal Scythe;Primal Rend;Cloudsplitter;Thunder Thrust;Raiden Thrust;Blade: Ei;Blade: Yu;Blade: Teki;Blade: To;Blade: Chi;Tachi: Jinpu;Tachi: Goten;Tachi: Kagero;Tachi: Koki;Leaden Salute;Wildfire;Hot Shot;Trueflight;Flaming Arrow;Atonement;Tartarus Torpor;Dagan
-map	ja_seconds	Saboteur=60;Bolster=180;Blaze of Glory=60;Entrust=60;Ecliptic Attrition=60
+map	ja_seconds	Saboteur=60;Bolster=180;Blaze of Glory=60;Entrust=60;Ecliptic Attrition=60;Marcato=60;Soul Voice=180;Crooked Cards=60
 map	dot_seconds	Dia=60;Dia II=120;Dia III=180;Diaga=60
 map	def_down	Dia=-10.15625;Dia II=-15.234375;Dia III=-20.3125;Diaga=-10.15625;Light Shot=-2.734375
-context	zone	flags	job	buffs	attack	accuracy	acc_sub	weapon	main_weapon	main_dmg	sub_weapon	sub_dmg
+map	gear_text	pdl=Physical damage limit ?%+(%d+)%%
+names	gear_conditions	Aftermath;Domain Invasion;Besieged;Pet;Automaton;Avatar;Wyvern;Luopan;Latent effect;Campaign;Dynamis;Reives
+context	zone	flags	job	buffs	attack	accuracy	acc_sub	weapon	main_weapon	main_dmg	sub_weapon	sub_dmg	gear
 record	1	melee	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
 record	2	melee_miss	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
 record	3	ws	t	seq	actor_id	target_id	target_hpp	ws	damage	msg	tp	wall_same	wall_distinct	mob_status
@@ -204,6 +206,8 @@ record	13	ranged_miss	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	t
 record	14	food	t	seq	actor_id	detail
 record	15	party_taken	t	seq	actor_id	target_id	target_hpp	damage	crit	detail
 record	16	party_heal	t	seq	actor_id	damage	crit	detail
+record	17	gearset	t	seq	actor_id	detail
+record	18	item	t	seq	actor_id	detail
 ]==]
 
 local rules = { version = 0, nums = {}, sets = {}, maps = {}, names = {}, context = {}, layouts = {},
@@ -335,6 +339,9 @@ local state = {
     party_refreshed = 0,
     pending_ws = nil,    -- { tp, t, ws_id } captured from the outgoing WS packet
     mob_tags = {},       -- [mob_id] = { [key] = { label, expires } } debuffs seen on each monster
+    my_buff_names = {},  -- [buff id] = { names, newest first }: songs, rolls and Fury as cast on you
+    last_roll = {},      -- [corsair id] = { name, cc } their latest roll, for Double-Up
+    fury = {},           -- [geomancer id] = the Geo-Fury label they last cast, for a later Ecliptic Attrition
     auras = {},          -- [key] = { label, expires } effects that follow a player (Indi-, Entrust)
     tally = {},          -- [actor:mob] = running melee totals for a party member, sent every 30 s
     recent_ja = {},      -- [actor_id] = { [ability] = time } for Saboteur, Bolster, Blaze of Glory...
@@ -345,7 +352,9 @@ local state = {
     last_autocheck = 0,
     check = nil,         -- open /checkparam capture window { sig, t, hide, parts }
     tick = 0,
-    last_ws = nil,       -- { name, attack, t }: Attack when your last weapon skill landed (WS set)
+    last_ws = nil,       -- { name, attack, t, pdl }: Attack when your last weapon skill landed, and the damage limit that set lists
+    gear_seen = {},      -- [signature] = true once this session has described the set
+    items_seen = {},     -- [item id] = true once this session has described the item
     advice = nil,
     suggested = nil, suggested_since = 0, applied_mode = nil,
     last_heartbeat = 0,
@@ -872,6 +881,7 @@ local tally_add, tally_flush   -- defined with the damage totals below
 local party_tp_used            -- defined with the action handling below
 local LEAN_KINDS = { melee = true, melee_miss = true, ranged = true, ranged_miss = true }
 
+local after_emit   -- (row): set once the context helpers exist; describes a gear set the first time it's seen
 local function emit(row)
     state.seq = state.seq + 1
     row.v = SCHEMA_VERSION
@@ -891,6 +901,7 @@ local function emit(row)
     if settings.udp.enabled and state.ip then
         pcall(udp.sendto, udp, json_encode(row), state.ip, settings.udp.port)
     end
+    if after_emit then after_emit(row) end
 end
 
 -------------------------------------------------------------------------------
@@ -941,10 +952,17 @@ end
 local function player_context()
     local player = windower.ffxi.get_player()
     if not player then return {} end
-    local buffs = {}
+    local buffs, seen = {}, {}
     for _, id in ipairs(player.buffs or {}) do
         local buff = res.buffs[id]
-        if buff then buffs[#buffs + 1] = buff.en end
+        if buff then
+            -- A song, roll or Fury is named as it was cast (Valor Minuet V+Marcato, Chaos Roll 11+CC,
+            -- Geo-Fury+Bolster), not by the client's generic name: the newest that landed with this
+            -- buff, one for each copy of it you have.
+            seen[id] = (seen[id] or 0) + 1
+            local names = state.my_buff_names[id]
+            buffs[#buffs + 1] = names and names[seen[id]] or buff.en
+        end
     end
     table.sort(buffs)
     local job = tostring(player.main_job or '') .. '/' .. tostring(player.sub_job or '')
@@ -1096,6 +1114,32 @@ local function consume(actor_id, ability)
     if state.recent_ja[actor_id] then state.recent_ja[actor_id][ability] = nil end
 end
 
+-- named.id(name): a buff's id by English name (res.buffs is keyed by id).
+-- named.add(id, label): remembers what a buff on you really is. A new one replaces an older one of
+-- the same spell (a recast, or a roll's new number after Double-Up).
+local named = { ids = {} }
+function named.id(name)
+    if named.ids[name] == nil then
+        named.ids[name] = false
+        for id, buff in pairs(res.buffs) do
+            if buff.en == name then named.ids[name] = id break end
+        end
+    end
+    return named.ids[name] or nil
+end
+
+function named.add(id, label)
+    if not id then return end
+    local key = label:match('^[^+]*'):gsub(' %d+$', '')
+    local names = state.my_buff_names[id] or {}
+    for i = #names, 1, -1 do
+        if names[i]:match('^[^+]*'):gsub(' %d+$', '') == key then table.remove(names, i) end
+    end
+    table.insert(names, 1, label)
+    while #names > 4 do table.remove(names) end
+    state.my_buff_names[id] = names
+end
+
 local function tag_labels(mob_id)
     local now = socket.gettime()
     local labels = {}
@@ -1114,6 +1158,98 @@ local function tag_labels(mob_id)
     end
     table.sort(labels)
     return table.concat(labels, ';')
+end
+
+-- Gear sets. Every row of yours says which set it was made in: 'gear' is a short signature of
+-- the sixteen equipped items. The first swing or weapon skill in a set also writes one
+-- 'gearset' row naming its pieces and an 'item' row for each piece not described yet this
+-- session, with the game's own text for it (the server reads damage limit and the like from
+-- that, as it does for food).
+--
+-- What's worn is followed from the equip packets going out, not read when the damage shows.
+-- GearSwap wraps an action in swaps: it sends the weapon skill set, then the weapon skill, then
+-- the next set, one after another, so by the time the result comes back you're out of the set
+-- that made it. The set a weapon skill is stamped with is the one worn at its own packet, in
+-- the order the packets left. Other addons' injected packets are seen here like the game's own.
+local EQUIP_SLOTS = { 'main', 'sub', 'range', 'ammo', 'head', 'neck', 'left_ear', 'right_ear', 'body',
+                      'hands', 'left_ring', 'right_ring', 'back', 'waist', 'legs', 'feet' }
+local GEAR_KINDS = { melee = true, melee_miss = true, ws = true, ws_miss = true, ranged = true, ranged_miss = true }
+local GEAR_TEXT = bind_rule('maps:gear_text', { pdl = 'Physical damage limit ?%+(%d+)%%' })
+local GEAR_CONDITIONS = bind_rule('names:gear_conditions', { Aftermath = true, Pet = true })
+local gear_cache = { t = 0 }
+local gear_known = {}   -- [signature] = the set (its item ids), for describing it later
+local gear_pdl = {}     -- [signature] = damage limit the set's item text lists
+-- The game's slot numbers, as equip packets give them.
+local SLOT_BY_ID = { [0] = 'main', 'sub', 'range', 'ammo', 'head', 'body', 'hands', 'legs', 'feet', 'neck', 'waist',
+                     'left_ear', 'right_ear', 'left_ring', 'right_ring', 'back' }
+local WORN_SETTLE = 3   -- seconds without an equip packet before the client's own view is trusted again
+local worn = { slots = {}, synced = 0, changed = 0 }   -- slots[slot] = { bag, index }
+
+-- Takes what's worn from the client. Its view lags the packets, so this is only done once
+-- nothing has been sent for a while; it also picks up changes that never were a packet from
+-- here (a zone, the server taking something off).
+local function worn_sync(now)
+    local equipment = windower.ffxi.get_items('equipment') or {}
+    for _, slot in ipairs(EQUIP_SLOTS) do
+        worn.slots[slot] = { bag = equipment[slot .. '_bag'] or 0, index = equipment[slot] or 0 }
+    end
+    worn.synced = now
+end
+
+-- One slot of an equip packet on its way out.
+local function worn_set(slot_id, bag, index)
+    local slot = SLOT_BY_ID[slot_id]
+    if not slot then return end
+    worn.slots[slot] = { bag = bag or 0, index = index or 0 }
+    worn.changed = socket.gettime()
+    gear_cache = { t = 0 }
+end
+
+local function gear_now()
+    local now = socket.gettime()
+    if gear_cache.sig and now - gear_cache.t < 0.1 then return gear_cache end
+    if worn.synced == 0 or (now - worn.changed > WORN_SETTLE and now - worn.synced > WORN_SETTLE) then worn_sync(now) end
+    local ids, h1, h2 = {}, 7, 11
+    for i, slot in ipairs(EQUIP_SLOTS) do
+        local at = worn.slots[slot]
+        local item = at and at.index ~= 0 and windower.ffxi.get_items(at.bag, at.index)
+        local id = item and item.id or 0
+        ids[i] = id
+        h1 = (h1 * 31 + id) % 2147483647
+        h2 = (h2 * 131 + id + i) % 1000000007
+    end
+    gear_cache = { t = now, ids = ids, sig = ('%08x%04x'):format(h1, h2 % 65536) }
+    gear_known[gear_cache.sig] = gear_cache
+    return gear_cache
+end
+
+local function item_text(id)
+    local ok, text = pcall(function() return res.item_descriptions[id].en end)
+    return ok and text or ''
+end
+
+-- Damage limit an item's text gives its wearer. A line that opens a condition ("Aftermath:",
+-- "Pet:", "Domain Invasion:") ends it: what follows isn't always on, or isn't yours.
+local function listed_pdl(text)
+    local total = 0
+    for line in (text or ''):gmatch('[^\r\n]+') do
+        local word = line:match('^%s*([%a ]-)%s*[:(]')
+        if word and GEAR_CONDITIONS[word] then break end
+        local amount = GEAR_TEXT.pdl and line:match(GEAR_TEXT.pdl)
+        if amount then total = total + tonumber(amount) end
+    end
+    return total
+end
+
+local function set_pdl(gear)
+    if not gear_pdl[gear.sig] then
+        local total = 0
+        for _, id in ipairs(gear.ids) do
+            if id ~= 0 then total = total + listed_pdl(item_text(id)) end
+        end
+        gear_pdl[gear.sig] = total
+    end
+    return gear_pdl[gear.sig]
 end
 
 local function base_row(kind, actor_id, actor_name, mob)
@@ -1140,8 +1276,34 @@ local function base_row(kind, actor_id, actor_name, mob)
         row.weapon = state.weapon
         row.main_weapon, row.main_dmg = state.main_weapon, state.main_dmg
         row.sub_weapon, row.sub_dmg = state.sub_weapon, state.sub_dmg
+        row.gear = gear_now().sig
     end
     return row
+end
+
+after_emit = function(row)
+    if row.is_me ~= 1 or not GEAR_KINDS[row.kind] or not row.gear or state.gear_seen[row.gear] then return end
+    local gear = gear_known[row.gear]
+    if not gear then return end
+    state.gear_seen[row.gear] = true
+    local pieces = {}
+    for i, slot in ipairs(EQUIP_SLOTS) do
+        local id = gear.ids[i]
+        if id ~= 0 then
+            local item = res.items[id]
+            local name = item and item.en or tostring(id)
+            pieces[#pieces + 1] = slot .. '=' .. name
+            if not state.items_seen[id] then
+                state.items_seen[id] = true
+                local described = base_row('item', row.actor_id, row.actor, nil)
+                described.detail = name .. '|' .. (item_text(id):gsub('[\r\n]+', ' / '):gsub('|', ' '))
+                emit(described)
+            end
+        end
+    end
+    local set = base_row('gearset', row.actor_id, row.actor, nil)
+    set.detail = row.gear .. '|' .. table.concat(pieces, ';')
+    emit(set)
 end
 
 -- Returns status name and whether it was applied (true) or removed (false).
@@ -1369,16 +1531,19 @@ local function handle_action(act)
             tally_actions(act, actor_id, actor_name, 'ability')
             return
         end
-        local tp
+        local tp, made_in
         if is_me and state.pending_ws and state.pending_ws.ws_id == act.param
             and socket.gettime() - state.pending_ws.t < 8 then
             tp = state.pending_ws.tp
+            made_in = state.pending_ws.gear   -- the set worn when the weapon skill's packet left
         elseif not is_me then
             tp = party_tp_used(actor_id)
         end
         if is_me then
             state.pending_ws = nil
-            if state.attack and not MAGIC_WS[ws.en] then state.last_ws = { name = ws.en, attack = state.attack, t = socket.gettime() } end
+            if state.attack and not MAGIC_WS[ws.en] then
+                state.last_ws = { name = ws.en, attack = state.attack, t = socket.gettime(), pdl = set_pdl(made_in or gear_now()) }
+            end
         end
         local remembered = {}
         for _, target in ipairs(act.targets) do
@@ -1394,6 +1559,7 @@ local function handle_action(act)
                 row.damage = action.param
                 row.msg = msg
                 row.tp = tp
+                if made_in then row.gear = made_in.sig end
                 row.wall_same = same
                 row.wall_distinct = distinct
                 emit(row)
@@ -1481,6 +1647,12 @@ local function handle_action(act)
             state.recent_ja[actor_id] = state.recent_ja[actor_id] or {}
             state.recent_ja[actor_id][name] = now
             local geo = state.geo[actor_id]
+            local fury = state.fury[actor_id]
+            if fury and name == 'Ecliptic Attrition' then   -- strengthens the Geo-Fury already out
+                state.fury[actor_id] = fury .. '+EA'
+                local names = state.my_buff_names[named.id('Attack Boost')] or {}
+                for i, label in ipairs(names) do if label == fury then names[i] = fury .. '+EA' end end
+            end
             if geo and (name == 'Ecliptic Attrition' or name == 'Bolster') then
                 geo.label = geo.label .. (name == 'Bolster' and '+Bolster' or '+EA')
                 local mob = geo.mob_id and windower.ffxi.get_mob_by_id(geo.mob_id)
@@ -1491,6 +1663,51 @@ local function handle_action(act)
             or name:find('Malaise') or name:find('Languor') or name:find('Wilt') or name:find('Slip')) then
             local label = name .. (recent(actor_id, 'Entrust') and '+Entrust' or '')
             state.auras['indi:' .. actor_id] = { label = label, expires = now + INDI_SECONDS }
+        end
+        local me = windower.ffxi.get_player()
+        local spell = category == CAT_SPELL and res.spells[act.param]
+        if spell and spell.type == 'BardSong' then
+            -- Soul Voice doubles every song cast while it's up; Marcato makes the next one 1.5x.
+            local label = name .. (recent(actor_id, 'Soul Voice') and '+SV' or recent(actor_id, 'Marcato') and '+Marcato' or '')
+            for _, target in ipairs(act.targets) do
+                if me and target.id == me.id then
+                    for _, action in ipairs(target.actions or {}) do
+                        local status, applied = status_change(action.message, action.param)
+                        if status and applied then named.add(action.param, label) end
+                    end
+                end
+            end
+            consume(actor_id, 'Marcato')
+        elseif category == CAT_JA and (name:find(' Roll$') or name == 'Double-Up') then
+            -- A roll's number is the action's param. Crooked Cards strengthens the roll it's used on,
+            -- and stays with it through Double-Up.
+            local roll = name == 'Double-Up' and state.last_roll[actor_id]
+                or { name = name, cc = recent(actor_id, 'Crooked Cards') and '+CC' or '' }
+            if name ~= 'Double-Up' then
+                state.last_roll[actor_id] = roll
+                consume(actor_id, 'Crooked Cards')
+            end
+            for _, target in ipairs(act.targets) do
+                if roll and me and target.id == me.id then
+                    local total = target.actions and target.actions[1] and target.actions[1].param
+                    if total and total >= 1 and total <= 11 then
+                        named.add(named.id(roll.name), ('%s %d%s'):format(roll.name, total, roll.cc))
+                    end
+                end
+            end
+        elseif spell and (name == 'Geo-Fury' or name == 'Indi-Fury') then
+            -- Fury shows on you as Attack Boost. Bolster doubles it; Blaze of Glory and Ecliptic
+            -- Attrition strengthen a Geo- bubble; an Entrusted Indi- gets neither.
+            local entrusted = name == 'Indi-Fury' and recent(actor_id, 'Entrust')
+            local label = name .. (entrusted and '+Entrust' or '')
+            if not entrusted then
+                label = label .. (recent(actor_id, 'Bolster') and '+Bolster' or '')
+                if name == 'Geo-Fury' then
+                    label = label .. (recent(actor_id, 'Blaze of Glory') and '+BoG' or '')
+                    state.fury[actor_id] = label
+                end
+            end
+            named.add(named.id('Attack Boost'), label)
         end
         for _, target in ipairs(act.targets) do
             local mob = monster_target(target.id)
@@ -1593,8 +1810,6 @@ end
 -- has settled, with its output hidden.
 -------------------------------------------------------------------------------
 
-local EQUIP_SLOTS = { 'main', 'sub', 'range', 'ammo', 'head', 'neck', 'left_ear', 'right_ear', 'body',
-                      'hands', 'left_ring', 'right_ring', 'back', 'waist', 'legs', 'feet' }
 local ACC_TTL = 600            -- remembered Accuracy expires after 10 minutes (potencies drift)
 local AUTOCHECK_SETTLE = 3     -- seconds the state must be unchanged before an automatic check
 local AUTOCHECK_GAP = 20       -- minimum seconds between automatic checks
@@ -1852,6 +2067,7 @@ local function advise(profile, mob)
         a.def_now = defense
         local ws = state.last_ws
         if ws then
+            a.set_pdl = ws.pdl
             local ws_ratio = ws.attack / defense - correction
             if ws_ratio >= cap_ratio * (1 + CAP_MARGIN) then
                 a.ws_capped = true
@@ -1870,10 +2086,21 @@ local function advise(profile, mob)
     local evasion, bound = profile.eva, false
     if not evasion and profile.eva_max then evasion, bound = profile.eva_max, true end
     if evasion and state.accuracy then
+        -- Distract and Quick Step add up; Torpor, Feint and Evasion Down don't stack, so only the
+        -- strongest of those counts.
+        local strongest
         for _, tag in ipairs(tags) do
             local effect = effect_of(tag, profile.eva_effects)
-            if effect then evasion = evasion + effect end
+            if effect then
+                local lower = tag:lower()
+                if lower:find('torpor', 1, true) or lower:find('feint', 1, true) or lower:find('evasion down', 1, true) then
+                    strongest = strongest and math.min(strongest, effect) or effect
+                else
+                    evasion = evasion + effect
+                end
+            end
         end
+        evasion = evasion + (strongest or 0)
         local short = evasion + 2 * (MAIN_HIT_CAP[class] - 75 + 2 * (profile.level or 0)) - state.accuracy
         a.acc_known = true
         if short > 0 then a.acc_short, a.acc_bound = short, bound end
@@ -1894,7 +2121,13 @@ local function verdict(a)
         return 'More Accuracy' .. mode, why
     elseif a.ws_capped == false then
         return 'More Attack' .. mode, ('%s Attack Under the Cap'):format(fmt(a.atk_short))
+            .. (a.set_pdl and a.set_pdl > 0 and (", Gear's %d%% PDL Idle"):format(a.set_pdl) or '')
     elseif a.ws_capped then
+        if a.set_pdl and a.set_pdl > a.pdl then   -- more damage limit worn than this much Attack can use
+            return 'HighBuff', ("Only %d%% of Gear's %d%% PDL Counts"):format(a.pdl, a.set_pdl)
+        elseif a.set_pdl and a.set_pdl > 0 then
+            return 'HighBuff', ("Gear's %d%% PDL All Counts, Room for %d%%"):format(a.set_pdl, a.pdl)
+        end
         return 'HighBuff', a.pdl > 0 and ('Attack Capped, PDL Helps up to %d%%'):format(a.pdl) or 'Attack Capped'
     elseif a.ws_edge then
         return 'No Change', 'Attack Is Right at the Cap'
@@ -2071,13 +2304,25 @@ windower.register_event('action message', function(actor_id, target_id, actor_in
     if not ok then report_error(err) end
 end)
 
-windower.register_event('outgoing chunk', function(id, data)
+windower.register_event('outgoing chunk', function(id, data, modified, injected, blocked)
+    if blocked or type(data) ~= 'string' then return end
+    if id == 0x050 then          -- one piece: item index, slot, bag
+        worn_set(data:byte(6), data:byte(7), data:byte(5))
+        return
+    elseif id == 0x051 then      -- a whole set: a count, then four bytes per piece
+        for i = 0, math.min(data:byte(5) or 0, 16) - 1 do
+            local at = 9 + i * 4
+            worn_set(data:byte(at + 1), data:byte(at + 2), data:byte(at))
+        end
+        return
+    end
     if id ~= 0x01A then return end
     local ok, packet = pcall(packets.parse, 'outgoing', data)
     if not ok or not packet or packet.Category ~= 7 then return end
     local player = windower.ffxi.get_player()
     if player then
-        state.pending_ws = { tp = player.vitals.tp, t = socket.gettime(), ws_id = packet.Param }
+        -- Seen twice when another addon re-sends it: the later one is in its true place among the swaps.
+        state.pending_ws = { tp = player.vitals.tp, t = socket.gettime(), ws_id = packet.Param, gear = gear_now() }
     end
 end)
 

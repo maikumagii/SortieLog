@@ -21,7 +21,8 @@ from .events import classify
 from .foods import foods_eaten
 from .conditions import conditions, group_damage, group_support
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS
-from .model import DEF_PATTERNS, PDIF_CAP, fill_accuracy, infer_cast_debuffs, relevant_tags
+from .model import (DEF_PATTERNS, DOT_SECONDS, FILL_WINDOW, PDIF_CAP, eva_offset, fill_accuracy, infer_cast_debuffs,
+                    relevant_tags)
 from .schema import split_list
 from .variants import target_label
 
@@ -88,8 +89,11 @@ def _attack_sample(row, profile, correction):
         where = "below"
     else:
         where = "edge"
+    worn = row.get("gear_pdl")   # damage limit listed on the set this hit was made in
     return {"attack": row["attack"], "defense": defense, "need": need, "short": need - row["attack"], "where": where,
-            "pdl": max((ratio - 0.375) / cap - 1, 0.0) * 100,
+            "pdl": max((ratio - 0.375) / cap - 1, 0.0) * 100, "set_pdl": worn,
+            # Attack it would take for every point of that damage limit to count.
+            "full": None if worn is None else (cap * (1 + worn / 100) + 0.375 + correction) * defense - row["attack"],
             "def_cut": max(1 - row["attack"] / need, 0.0) * 100,
             "context": ", ".join(sorted(relevant_tags(row, DEF_PATTERNS))) or "no DEF debuffs",
             "assumed": assumed, "unmeasured": unmeasured, "damage": row.get("damage"), "ws": row.get("ws")}
@@ -112,6 +116,9 @@ def _attack_section(samples):
     if capped:
         # The lowest tenth: PDL up to this much paid off on nearly every capped hit.
         out.update(pdl=median(s["pdl"] for s in capped), pdl_floor=_quantile([s["pdl"] for s in capped], 0.1))
+    worn = [s for s in samples if s["set_pdl"] is not None]
+    if len(worn) >= MOSTLY * n:   # what the gear lists, when nearly every hit says which set it was made in
+        out.update(set_pdl=median(s["set_pdl"] for s in worn), full=median(s["full"] for s in worn))
     if len(below) >= MOSTLY * n:
         out["verdict"] = "below"
     elif len(capped) >= MOSTLY * n:
@@ -183,6 +190,8 @@ def _attack_suggestions(kind, section, ws_stats, modes):
         text = (f"{section['below']} of {n} landed below the pDIF cap: about {_fmt(short)} Attack short "
                 f"(you had {_fmt(section['attack'])}, the cap needed {_fmt(section['need'])}). "
                 f"Damage limit (PDL) did nothing on those hits.")
+        if section.get("set_pdl"):
+            text += f" The set you made them in lists {section['set_pdl']:.0f}% PDL on its gear, and none of it counted."
         fix = f"Add about {_fmt(short)} Attack, or lower its DEF by another {section['def_cut']:.0f}%."
         if kind == "ws":
             fix += " If you can't, trade the PDL in your weapon skill set for Attack or WSD."
@@ -198,6 +207,16 @@ def _attack_suggestions(kind, section, ws_stats, modes):
         text = (f"{section['capped']} of {n} were at the pDIF cap. Up to {section['pdl']:.0f}% PDL counted on a "
                 f"typical one (at least {pdl:.0f}% on nearly all), gear and buffs together.")
         fix = "More Attack adds nothing here. PDL past that amount is wasted too: spend those slots on WSD or stats."
+        worn = section.get("set_pdl")
+        if worn is not None and worn > section["pdl"] + 1:
+            text += (f" The set you made them in lists {worn:.0f}% on its gear alone, so about {worn - section['pdl']:.0f}% of it "
+                     f"went unused.")
+            fix = (f"About {_fmt(_round_to(round(max(section['full'], 0), 3), 10))} more Attack would make all of it count. "
+                   f"Otherwise trade the spare PDL for WSD or stats.")
+        elif worn is not None:
+            text += (f" The set you made them in lists {worn:.0f}% on its gear, and all of it counted"
+                     + (f", with room for about {section['pdl'] - worn:.0f}% more." if section["pdl"] - worn >= 1 else "."))
+            fix = "More Attack adds nothing here. More PDL still pays, up to the amount above; augments, traits and songs count toward it too."
         item = {"area": kind, "level": "good", "title": f"{what}: at the pDIF cap, up to {section['pdl']:.0f}% PDL useful",
                 "text": text, "fix": fix}
         if kind == "ws" and section["verdict"] == "capped":
@@ -240,14 +259,56 @@ def _hand_suggestion(section):
             "text": text, "fix": f"Add {most}{_fmt(short)} Accuracy on that hand to stop missing."}
 
 
-def prepare_run(rows, profiles, foods=None):
+def zone_split(profiles):
+    """Monster names with a profile per zone, whose cards are split by zone."""
+    return {name.split(" @ ")[0].split(" [")[0] for name in profiles if " @ " in name}
+
+
+# A hit's Dia is the latest cast within its duration before it, and its filled-in Accuracy the
+# nearest reading within FILL_WINDOW, so a row can only be changed by rows this close in time.
+REACH = max(FILL_WINDOW, max(DOT_SECONDS.values()))
+
+
+def _rebuilt(raw):
+    """raw with Dia rebuilt from casts and Accuracy filled in (one row out per row in, same order)."""
+    rows, _ = infer_cast_debuffs(list(raw))
+    rows, _ = fill_accuracy(rows)
+    return rows
+
+
+def prepare_run(rows, profiles, foods=None, gear_pdl=None):
     """The part of a run's report every section shares: the rows with Dia rebuilt from casts and
     Accuracy filled in, split by monster. rows: one uploader's rows for one run (REPORT_KINDS),
-    oldest first. foods: {name: {"stats"}} from the store."""
+    oldest first. foods: {name: {"stats"}} from the store. gear_pdl: {gear signature: damage
+    limit listed on that set}, so each hit knows what the set it was made in carries."""
+    raw = list(rows)
+    return _finish(raw, _rebuilt(raw), zone_split(profiles), foods, gear_pdl)
+
+
+def extend_run(prep, new_rows, profiles, foods=None, gear_pdl=None):
+    """prepare_run(the rows prep was made from + new_rows), without going over the whole run
+    again: only the new rows, and the rows near them in time that they can change, are rebuilt.
+    None when the monster profiles split monsters differently now, so it has to start over."""
+    multi = zone_split(profiles)
+    if multi != prep["multi"]:
+        return None
+    raw, rows, old = prep["raw"] + list(new_rows), list(prep["rows"]), len(prep["raw"])
+    times = [r["t"] for r in new_rows if r.get("t") is not None]
+    low, high = (min(times) - REACH, max(times) + REACH) if times else (math.inf, -math.inf)
+    # Rows near the new ones, with everything within REACH of them for the rebuild to read.
+    near = [i for i, r in enumerate(raw) if i >= old or (r.get("t") is not None and low - REACH <= r["t"] <= high + REACH)]
+    rebuilt = _rebuilt([raw[i] for i in near])
+    rows += [None] * len(new_rows)
+    for i, row in zip(near, rebuilt):
+        if i >= old or low <= raw[i]["t"] <= high:
+            rows[i] = row
+    return _finish(raw, rows, multi, foods, gear_pdl)
+
+
+def _finish(raw, rows, multi, foods, gear_pdl):
     eaten = foods_eaten(rows, foods or {})
-    rows, _ = infer_cast_debuffs(list(rows))
-    rows, _ = fill_accuracy(rows)
-    multi = {name.split(" @ ")[0].split(" [")[0] for name in profiles if " @ " in name}
+    for row in rows:
+        row["gear_pdl"] = (gear_pdl or {}).get(row.get("gear"))
     mine = [r for r in rows if r.get("is_me") and r.get("target") and r.get("kind") in ("ws", "melee", "melee_miss", "state")]
     by_target = defaultdict(list)
     for row in mine:
@@ -258,7 +319,7 @@ def prepare_run(rows, profiles, foods=None):
                     job=Counter(r.get("job") for r in mine if r.get("job")).most_common(1)[0][0] if any(r.get("job") for r in mine) else None,
                     start=min(r["t"] for r in mine if r.get("t")), end=max(r["t"] for r in mine if r.get("t")),
                     zones=[z for z, _ in Counter(r.get("zone") for r in mine if r.get("zone")).most_common()])
-    return {"rows": rows, "mine": mine, "multi": multi, "food": eaten, "by_target": by_target, "head": head}
+    return {"raw": raw, "rows": rows, "mine": mine, "multi": multi, "food": eaten, "by_target": by_target, "head": head}
 
 
 def run_overview(prep):
@@ -353,13 +414,14 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
         for r in group:
             if r["kind"] not in ("melee", "melee_miss", "state"):
                 continue
-            eva = evasion
+            found = []
             for tag in split_list(r.get("mob_status")):
                 effect = _matches(tag, profile.get("eva_effects") or {})
                 if effect is None:
                     effect = _variable_effect(profile, tag, r, "eva")
                 if effect is not None:
-                    eva += effect
+                    found.append((tag, effect))
+            eva = evasion + eva_offset(found)   # Torpor, Feint and Evasion Down: only the strongest counts
             state = r["kind"] == "state"
             if r.get("accuracy") is not None and (state or r.get("hand") != 1):
                 samples["main"].append((r["accuracy"], eva, shift))
@@ -399,9 +461,9 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
     return entry
 
 
-def build_report(rows, profiles, level_diff=0, modes=None, foods=None):
+def build_report(rows, profiles, level_diff=0, modes=None, foods=None, gear_pdl=None):
     """The whole report for a run: the overview plus every monster's card."""
-    prep = prepare_run(rows, profiles, foods)
+    prep = prepare_run(rows, profiles, foods, gear_pdl)
     out = run_overview(prep)
     del out["monsters"]
     out["targets"] = []

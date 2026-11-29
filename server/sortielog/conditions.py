@@ -16,22 +16,41 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from statistics import median
 
-from .advice import DEF_DOWN, MAGIC_WS, _matches
+from .advice import DEF_DOWN, MAGIC_WS, _matches, defense_now
 from .estimate import WEAPON_CLASS
+from .model import DEF_PATTERNS, EVA_PATTERNS
+from .potency import accuracy_gain, fit_attack, fury_tier, roll_tier, song_tier
 from .schema import split_list
 
 # Buff names as the game client reports them (songs are "Minuet"/"March", Geomancy and other
 # generic boosts are "Attack Boost"/"Accuracy Boost"). First match wins.
 BUFF_KINDS = [
-    ("attack", [r"^Attack (Boost|Down)", r"^Minuet", r"^Chaos Roll", r"^Berserk", r"^Warcry", r"^Last Resort",
-                r"^Food$", r"^STR (Boost|Down)", r"^Boost$", r"^Mighty Strikes", r"^Blood Rage", r"^Brazen Rush",
+    ("multi", [r"^Honor March"]),   # Attack, Accuracy and Haste at once
+    ("attack", [r"^Attack (Boost|Down)", r"Minuet", r"^Chaos Roll", r"^Berserk", r"^Warcry", r"^Last Resort",
+                r"^Food$", r"Fury", r"^STR (Boost|Down)", r"^Boost$", r"^Mighty Strikes", r"^Blood Rage", r"^Brazen Rush",
                 r"^Impetus", r"^Footwork", r"^Endark", r"^Hasso", r"^Innin", r"^Souleater", r"^Defense Down",
                 r"^Double-Up Chance$"]),
-    ("accuracy", [r"^Accuracy (Boost|Down)", r"^Madrigal", r"^Hunter's Roll", r"^Aggressor", r"^Focus",
+    ("accuracy", [r"^Accuracy (Boost|Down)", r"Madrigal", r"^Hunter's Roll", r"^Aggressor", r"^Focus",
                   r"^DEX (Boost|Down)", r"^Blindness", r"^Sharpshot"]),
-    ("speed", [r"^Haste", r"^March", r"Samba$", r"^Samurai Roll", r"^Fighter's Roll", r"^Multi Strikes",
+    ("speed", [r"^Haste", r"March", r"Samba$", r"^Samurai Roll", r"^Fighter's Roll", r"^Multi Strikes",
                r"^Slow", r"^Embrava", r"^Flurry", r"^Store TP", r"^Rogue's Roll", r"^Mighty Guard"]),
 ]
+# Songs, named as cast (the addon names them from the spell that landed on you): what they add
+# and bg-wiki's potency with no Song+ gear and at Song+8 (+9 for Madrigal). Merits (+5) and job
+# points (+20, Minuet only) come on top; Marcato and Soul Voice multiply.
+# Honor March gives all three (its numbers are with Marsyas, and its table stops at Song+4).
+SONGS = {
+    "Valor Minuet": [("Attack", 32, 57)], "Valor Minuet II": [("Attack", 64, 115)], "Valor Minuet III": [("Attack", 96, 172)],
+    "Valor Minuet IV": [("Attack", 112, 201)], "Valor Minuet V": [("Attack", 124, 223)],
+    "Sword Madrigal": [("Accuracy", 45, 85)], "Blade Madrigal": [("Accuracy", 60, 114)],
+    "Advancing March": [("Haste %", 10.55, 18.95)], "Victory March": [("Haste %", 15.92, 28.61)],
+    "Honor March": [("Attack", 168, 232), ("Accuracy", 42, 58), ("Haste %", 12.30, 16.99)],
+}
+SONG_STAT = {"Attack": "attack", "Accuracy": "accuracy"}
+# Debuffs that lower DEF, in the four groups that stack with each other. Light Shot upgrades a Dia.
+DEF_GROUPS = [("dia", (r"^Dia", r"^Light Shot")), ("frailty", (r"Frailty",)), ("step", (r"^Box Step",))]
+# Evasion: Distract and Quick Step stack with each other and with the strongest of Torpor and the rest.
+EVA_GROUPS = [("distract", (r"^Distract",)), ("qstep", (r"^Quick Step",)), ("torpor", (r"Torpor",))]
 MIN_HITS = 5          # a loadout needs this many logged weapon skills, or
 MIN_SWINGS = 30       # this many swings, to be offered
 MAX_LOADOUTS = 8
@@ -48,7 +67,7 @@ def buff_kind(name):
 @lru_cache(maxsize=20000)
 def _key_buffs(buffs):
     """The buffs that change Attack or Accuracy: what tells one loadout from another."""
-    return tuple(sorted({b for b in split_list(buffs) if buff_kind(b) in ("attack", "accuracy")}))
+    return tuple(sorted({b for b in split_list(buffs) if buff_kind(b) in ("attack", "accuracy", "multi")}))
 
 
 def _quantile(values, q):
@@ -59,32 +78,102 @@ def _quantile(values, q):
     return ordered[low] + (ordered[high] - ordered[low]) * (pos - low)
 
 
+def _debuff_group(name):
+    """('def', group) for a DEF-lowering debuff, ('eva', None) for an Evasion one, else ('other', None)."""
+    if any(re.search(p, name, re.I) for p in DEF_PATTERNS):
+        for group, patterns in DEF_GROUPS:
+            if any(re.search(p, name) for p in patterns):
+                return "def", group
+        return "def", "defdown"
+    if any(re.search(p, name, re.I) for p in EVA_PATTERNS):
+        for group, patterns in EVA_GROUPS:
+            if any(re.search(p, name) for p in patterns):
+                return "eva", group
+        return "eva", "evaother"
+    return "other", None
+
+
+def _merge_light_shot(tags):
+    """A hit's debuffs with Light Shot folded into the Dia it upgrades: {"Dia III+": ("Dia III", "Light Shot")}."""
+    shot = next((t for t in tags if t.startswith("Light Shot")), None)
+    dia = next((t for t in tags if t.split("+")[0] in ("Dia", "Dia II", "Dia III", "Diaga")), None)
+    if not (shot and dia):
+        return {t: (t,) for t in tags}
+    out = {t: (t,) for t in tags if t not in (shot, dia)}
+    out[dia.split("+")[0] + "+"] = (dia, shot)
+    return out
+
+
+def torpor_range(name):
+    """What a Torpor can be worth, from how it was cast: (strongest, weakest) Evasion change.
+    bg-wiki: -50 at capped Geomancy skill, plus the caster's best Geomancy+ piece (Dunna Bell +25,
+    Bagua Charm +1/+2 +30/+35, Idris +50), which we can't see, so the range runs from none to
+    Idris. Bolster doubles it; otherwise Blaze of Glory (+50%) and Ecliptic Attrition (+25%) add up
+    on a Geo- spell. An Entrusted Indi- spell gets neither Bolster nor the caster's gear."""
+    mods = set(name.split("+")[1:])
+    if "Entrust" in mods:
+        return -50.0, -50.0
+    scale = 2.0 if "Bolster" in mods else 1 + 0.5 * ("BoG" in mods) + 0.25 * ("EA" in mods)
+    return -100.0 * scale, -50.0 * scale
+
+
 def conditions(rows, profile=None):
     """rows: a player's own hits on one monster. Shares are of those hits."""
     hits = [r for r in rows if r.get("kind") in ("ws", "melee", "melee_miss")]
     with_buffs = [r for r in hits if r.get("buffs") is not None]
     buffs = Counter(b for r in with_buffs for b in set(split_list(r["buffs"])))
-    tags = Counter(t for r in hits for t in set(split_list(r.get("mob_status"))))
-    order = {"attack": 0, "accuracy": 1, "speed": 2, "other": 3}
-    out_buffs = sorted(({"name": name, "kind": buff_kind(name), "share": n / len(with_buffs)} for name, n in buffs.items()),
-                       key=lambda b: (order[b["kind"]], -b["share"], b["name"]))
+    merged = {}
+    tags = Counter()
+    for r in hits:
+        for label, parts in _merge_light_shot(set(split_list(r.get("mob_status")))).items():
+            tags[label] += 1
+            merged[label] = parts
+    order = {"multi": 0, "attack": 1, "accuracy": 2, "speed": 3, "other": 4}
+    fitted = fit_attack(rows)
+    out_buffs = []
+    for name, n in buffs.items():
+        entry = {"name": name, "kind": buff_kind(name), "share": n / len(with_buffs)}
+        if name.split("+")[0] in SONGS:   # named as cast, with +Marcato or +SV when one boosted it
+            parts = []
+            for stat, base, top in SONGS[name.split("+")[0]]:
+                value = (fitted[name][1] if stat == "Attack" and name in fitted
+                         else accuracy_gain(rows, name) if stat == "Accuracy" else None)
+                parts.append({"stat": stat, "base": base, "top": top, "measured": None if value is None else round(value),
+                              "tier": song_tier(name, stat, value)})
+            entry["song"] = parts
+        elif name in fitted and fitted[name][0] == "pct":
+            # Chaos Roll or Fury: percent Attack, and the gear that fits it.
+            value = fitted[name][1]
+            entry["potency"] = {"stat": "Attack", "value": round(value, 1), "unit": "%",
+                                "roll": roll_tier(name, value), "fury": fury_tier(name, value)}
+        out_buffs.append(entry)
+    out_buffs.sort(key=lambda b: (order[b["kind"]], -b["share"], b["name"]))
     out_tags = []
     for name, n in tags.items():
-        entry = {"name": name, "share": n / len(hits), "kind": "other", "def": None, "eva": None}
+        parts = merged[name]
+        kind, group = _debuff_group(parts[0])
+        entry = {"name": name, "share": n / len(hits), "kind": kind, "group": group, "def": None, "eva": None}
+        if len(parts) > 1:
+            entry["upgraded"] = parts   # Dia with Light Shot on top
         if profile:
-            entry["def"] = _matches(name, profile.get("def_effects") or {})
-            if entry["def"] is None and not name.startswith("Light Shot") and _matches(name, DEF_DOWN) is not None:
-                entry["def"], entry["def_assumed"] = _matches(name, DEF_DOWN), True   # fixed bg-wiki value
+            if kind == "def" and not (len(parts) == 1 and name.startswith("Light Shot")):
+                found, assumed, _ = defense_now({"def": 100.0, "def_effects": profile.get("def_effects") or {}}, parts)
+                if found != 100.0:
+                    entry["def"] = round(found - 100.0, 2)
+                    if assumed:
+                        entry["def_assumed"] = True   # fixed bg-wiki value, not measured here yet
             entry["eva"] = _matches(name, profile.get("eva_effects") or {})
+        if group == "torpor":
+            entry["eva_possible"] = list(torpor_range(name))
             seen = (profile.get("def_variable") or {}).get(name)
             if seen:   # no fixed strength: show the range that's been measured
                 entry["def_range"] = [seen["strongest"], seen["weakest"]]
             seen = (profile.get("eva_variable") or {}).get(name)
             if seen:
                 entry["eva_range"] = [seen["strongest"], seen["weakest"]]
-        entry["kind"] = "def" if entry["def"] is not None or entry.get("def_range") else "eva" if entry["eva"] is not None or entry.get("eva_range") else "other"
         out_tags.append(entry)
-    out_tags.sort(key=lambda d: ({"def": 0, "eva": 1, "other": 2}[d["kind"]], -d["share"], d["name"]))
+    groups = {"dia": 0, "frailty": 1, "step": 2, "defdown": 3, "distract": 0, "qstep": 1, "torpor": 2, "evaother": 3, None: 4}
+    out_tags.sort(key=lambda d: ({"def": 0, "eva": 1, "other": 2}[d["kind"]], groups[d["group"]], -d["share"], d["name"]))
     return {"buffs": out_buffs, "debuffs": out_tags, "hits": len(hits), "buffs_known": len(with_buffs)}
 
 

@@ -36,9 +36,10 @@ from .analysis import analyze, collect_digests, parse_tp_bonus
 from .benchmark import benchmarks
 from .conditions import loadouts
 from .families import DAMAGE_TYPES, base_name, damage_type, family_of, family_page, look_up, look_up_abilities, short_list, weaknesses
+from .gearsets import gear_pdl, gear_sets
 from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy, infer_cast_debuffs
-from .report import REPORT_KINDS, build_target, prepare_run, run_overview
+from .report import REPORT_KINDS, build_target, extend_run, prepare_run, run_overview, zone_split
 from .variants import target_label
 from .rules import RULES_TEXT, decode
 from .schema import normalize
@@ -50,7 +51,7 @@ ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions
 MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
 RESULT_VERSION = 3   # bump when a saved analysis from the previous code can't be served as it is
-REPORT_VERSION = 8   # bump when build_report's output changes, so saved reports are rebuilt once
+REPORT_VERSION = 9   # bump when build_report's output changes, so saved reports are rebuilt once
 PREBUILD_RUNS = 40   # how many of the latest runs get their report prepared after each fit
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
@@ -840,18 +841,38 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
 
     def prepared_run(store, known, uploader, session):
         """The run's rows, read and prepared once and shared by every piece asked for around the
-        same time (requests for several monsters arrive together and wait here for one read)."""
-        rows = store.session_count(uploader, session.partition("~")[0])
+        same time (requests for several monsters arrive together and wait here for one read).
+        When rows arrive during a run, only the new ones are read and prepared; the whole run is
+        read again only when stored rows were changed (the revision moved) or the profiles now
+        split a monster by zone differently."""
+        count, revision, multi = store.session_count(uploader, session.partition("~")[0]), store.revision(), zone_split(known)
         with prepare_lock:
             entry = prepared.get((uploader, session))
-            if entry is None or entry[0] != rows:
-                started = time.perf_counter()
-                prep = prepare_run(store.run_rows(REPORT_KINDS, uploader, session), known, store.foods())
-                while len(prepared) >= 6:
-                    prepared.pop(next(iter(prepared)))
-                entry = prepared[(uploader, session)] = (rows, prep)
-                log.info("run %s %s: read %d rows in %.2fs", uploader, session, rows, time.perf_counter() - started)
-        return entry[1]
+            if entry and (entry["count"], entry["revision"], entry["prep"]["multi"]) == (count, revision, multi):
+                return entry["prep"]
+            started, prep = time.perf_counter(), None
+            foods, pdl = store.foods(), gear_pdl(store.gear_pieces(uploader), store.items())
+            if entry and entry["revision"] == revision and entry["prep"]["multi"] == multi:
+                ids = store.run_ids(REPORT_KINDS, uploader, session)
+                if ids[:len(entry["ids"])] == entry["ids"]:   # the rows read before are all still there
+                    new = store.rows_by_id(ids[len(entry["ids"]):])
+                    prep = extend_run(entry["prep"], new, known, foods, pdl)
+                    log.info("run %s %s: added %d new row(s) in %.2fs", uploader, session, len(new), time.perf_counter() - started)
+            if prep is None:
+                why = ("" if entry is None else " (rows were changed)" if entry["revision"] != revision
+                       else " (monsters are split by zone differently)" if entry["prep"]["multi"] != multi else " (rows moved)")
+                log.info("run %s %s: reading all its rows%s", uploader, session, why)
+                found = store.run_rows(REPORT_KINDS, uploader, session)
+                read = time.perf_counter()
+                log.info("run %s %s: read %d rows in %.2fs, preparing them", uploader, session, len(found), read - started)
+                prep, ids = prepare_run(found, known, foods, pdl), [r["id"] for r in found]
+                log.info("run %s %s: prepared %d rows in %.2fs (%d monster(s))", uploader, session, len(found),
+                         time.perf_counter() - read, len(prep["by_target"]))
+            prepared.pop((uploader, session), None)
+            while len(prepared) >= 6:
+                prepared.pop(next(iter(prepared)))
+            prepared[(uploader, session)] = {"count": count, "revision": revision, "ids": ids, "prep": prep}
+        return prep
 
     def piece(store, key, sig_of, build):
         """A saved piece if it's still current, else built and saved. sig_of(value or None) -> sig."""
@@ -883,11 +904,15 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             return f"{REPORT_VERSION}:{counts.get(name, 0)}:{revision}:{profile_hash(known, labels)}"
 
         def build():
-            started = time.perf_counter()
+            asked = time.perf_counter()
+            log.info("report %s %s: building %s", uploader, session, name)
             prep = prepared_run(store, known, uploader, session)
+            started = time.perf_counter()
+            groups = [(label, group) for label, group in prep["by_target"].items() if group[0].get("target") == name]
             entries = [build_target(label, group, known, level_diff, None, prep["head"].get("player"))
-                       for label, group in prep["by_target"].items() if group[0].get("target") == name]
-            log.info("report %s %s: built %s in %.2fs", uploader, session, name, time.perf_counter() - started)
+                       for label, group in groups]
+            log.info("report %s %s: built %s in %.2fs from %d rows (%.2fs waiting for the run's rows)", uploader, session,
+                     name, time.perf_counter() - started, sum(len(g) for _, g in groups), started - asked)
             return {"entries": entries}
 
         return piece(store, f"{uploader}\n{session}\n{name}", sig_of, build)["entries"]
@@ -971,14 +996,9 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
 
     benchmark_cache = {}
 
-    @app.get("/api/benchmark")
-    def player_benchmarks(request: Request, uploader: str, player: str | None = None):
-        """A player's benchmarks: fights where their hits were capped (or that they flagged), and
-        what those say about them. The sessions to read are found when sessions are digested, so
+    def benchmarks_for(store, uploader, player):
+        """A player's benchmarks. The sessions to read are found when sessions are digested, so
         only those are read, and the answer is kept until one of them changes."""
-        own(request, uploader)
-        ensure_worker(request)
-        store = request.app.state.store
         full_result(store)   # keeps the digests (and with them the benchmark sessions) up to date
         found = {key.split("\n", 1)[1]: (sig, items) for key, (sig, items) in store.saved_all("bench").items()
                  if key.startswith(uploader + "\n") and any(not player or item[0] == player for item in items)}
@@ -994,7 +1014,28 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             if len(benchmark_cache) > 100:
                 benchmark_cache.clear()
             cached = benchmark_cache[(uploader, player)] = (sig, benchmarks(rows, names))
-        return {"benchmarks": cached[1], "flag": "bench"}
+        return cached[1]
+
+    @app.get("/api/benchmark")
+    def player_benchmarks(request: Request, uploader: str, player: str | None = None):
+        """A player's benchmarks: fights where their hits were capped (or that they flagged), and
+        what those say about them."""
+        own(request, uploader)
+        ensure_worker(request)
+        return {"benchmarks": benchmarks_for(request.app.state.store, uploader, player), "flag": "bench"}
+
+    @app.get("/api/gearsets")
+    def player_gear_sets(request: Request, uploader: str, player: str | None = None):
+        """A player's gear sets per job: what each is used for, its pieces, the Attack it gives
+        against the TP set under the same buffs, and its damage limit, listed and measured."""
+        own(request, uploader)
+        ensure_worker(request)
+        store = request.app.state.store
+        measured = {}
+        for found in reversed(benchmarks_for(store, uploader, player)):   # oldest first, so the latest wins
+            if found.get("gear") and found.get("damage_limit") is not None:
+                measured[(found.get("job"), found["gear"])] = found["damage_limit"]
+        return {"jobs": gear_sets(store.gear_usage(uploader, player), store.gear_pieces(uploader), store.items(), measured)}
 
     loadout_cache = {}
 

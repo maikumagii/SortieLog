@@ -14,7 +14,7 @@ dashboard's live panel agree.
 """
 
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS, pdif_bounds
-from .model import DEF_PATTERNS, PDIF_CAP, relevant_tags
+from .model import DEF_PATTERNS, PDIF_CAP, eva_offset, relevant_tags
 from .rules import RULES
 from .schema import split_list
 
@@ -253,10 +253,8 @@ def advise(profile, state, ws=None, modes=None):
     if evasion is None and profile.get("eva_max") is not None:
         evasion, basis = profile["eva_max"], "upper bound"
     if evasion is not None:
-        for tag in tags:
-            effect = _matches(tag, profile["eva_effects"])
-            if effect is not None:
-                evasion += effect
+        evasion += eva_offset((tag, _matches(tag, profile["eva_effects"])) for tag in tags
+                              if _matches(tag, profile["eva_effects"]) is not None)
         shift = 2 * (profile.get("level_diff") or 0)
         hands = [("main", state.get("accuracy"), HIT_CAP.get(weapon_class, 95.0))]
         if state.get("acc_sub") is not None and weapon_class != "h2h":

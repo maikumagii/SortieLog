@@ -4,6 +4,7 @@ import threading
 import time
 
 from .foods import parse_food, split_food
+from .gearsets import split_gearset, split_item
 from .schema import COLUMNS, FLOAT_FIELDS, INT_FIELDS
 
 
@@ -50,6 +51,9 @@ class Store:
                                "value TEXT, PRIMARY KEY (kind, key))")
             # Foods seen, with their stats parsed once from the item description the addon sends.
             self._conn.execute("CREATE TABLE IF NOT EXISTS foods (name TEXT PRIMARY KEY, text TEXT, stats TEXT, seen REAL)")
+            # Gear: the game's text for each item seen in a set, and an index over the rows that say which set they were made in.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS items (name TEXT PRIMARY KEY, text TEXT, seen REAL)")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS events_gear ON events(uploader, gear) WHERE gear IS NOT NULL")
             # Accounts, the browsers signed in to them, and the unguessable link each run is shared by.
             self._conn.execute("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, password TEXT, key_hash TEXT, "
                                "created REAL, excluded INTEGER DEFAULT 0)")
@@ -60,6 +64,7 @@ class Store:
             self._conn.commit()
         self.rejected = 0
         self._foods = None
+        self._items = None
 
     def insert(self, rows, uploader):
         rows = [r for r in rows if r.get("kind")]
@@ -77,6 +82,8 @@ class Store:
         for row in rows:
             if row.get("kind") == "food" and row.get("detail"):
                 self.food_seen(*split_food(row["detail"]))
+            elif row.get("kind") == "item" and row.get("detail"):
+                self.item_seen(*split_item(row["detail"]))
         return added
 
     def food_seen(self, name, text):
@@ -89,6 +96,37 @@ class Store:
                                [name, text, json.dumps(parse_food(text)), time.time()])
             self._conn.commit()
         self._foods = None
+
+    def item_seen(self, name, text):
+        """Keeps an item's text the first time it's seen (or once its text first arrives)."""
+        if not name or (name in self.items() and (self.items()[name] or not text)):
+            return
+        with self._lock:
+            self._conn.execute("INSERT OR REPLACE INTO items VALUES (?, ?, ?)", [name, text, time.time()])
+            self._conn.commit()
+        self._items = None
+
+    def items(self):
+        """{item name: the game's text for it}. Read from the database once, then kept."""
+        if self._items is None:
+            with self._lock:
+                self._items = dict(self._conn.execute("SELECT name, text FROM items").fetchall())
+        return self._items
+
+    def gear_pieces(self, uploader):
+        """{signature: {slot: item name}} for every set this uploader's addon has described."""
+        with self._lock:
+            rows = self._conn.execute("SELECT detail FROM events WHERE kind = 'gearset' AND uploader = ? ORDER BY id", [uploader]).fetchall()
+        return dict(split_gearset(detail) for (detail,) in rows if detail)
+
+    def gear_usage(self, uploader, player=None):
+        """How often each set was used for what, and the Attack in it under each set of buffs."""
+        sql = ("SELECT job, gear, CASE WHEN kind = 'ws' THEN 'ws' ELSE 'melee' END AS kind, CASE WHEN kind = 'ws' THEN ws END AS ws, "
+               "buffs, COUNT(*) AS n, AVG(attack) AS attack, MAX(t) AS last FROM events "
+               "WHERE uploader = ? AND gear IS NOT NULL AND is_me = 1 AND kind IN ('melee', 'melee_miss', 'ws')"
+               + (" AND actor = ?" if player else "") + " GROUP BY job, gear, 3, 4, buffs")
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql, [uploader] + ([player] if player else [])).fetchall()]
 
     def foods(self):
         """{name: {"text", "stats"}} for every food seen. Read from the database once, then kept."""
@@ -190,6 +228,31 @@ class Store:
         for row in rows:
             del row["changed"], row["part"]
         return rows
+
+    def run_ids(self, kinds, uploader, run):
+        """The ids of run_rows(kinds, uploader, run), in the same order, without reading the rows:
+        enough to tell which of a run's rows are new since it was last read."""
+        session, _, part = run.partition("~")
+        marks = ", ".join("?" for _ in kinds)
+        if not part.isdigit():
+            sql = f"SELECT id FROM events WHERE session = ? AND uploader = ? AND kind IN ({marks}) ORDER BY id"
+            params = [session, uploader] + list(kinds)
+        else:
+            sql = (self._PARTS.format(where="WHERE uploader = ? AND session = ?", columns="id, t, zone, uploader, session, kind") +
+                   f"SELECT id FROM parts WHERE part = ? AND kind IN ({marks}) ORDER BY id")
+            params = [uploader, session, int(part)] + list(kinds)
+        with self._lock:
+            return [r[0] for r in self._conn.execute(sql, params).fetchall()]
+
+    def rows_by_id(self, ids):
+        """The rows with these ids, in id order."""
+        out = []
+        with self._lock:
+            for start in range(0, len(ids), 500):
+                chunk = list(ids[start:start + 500])
+                out += [dict(r) for r in self._conn.execute(
+                    "SELECT * FROM events WHERE id IN (%s)" % ", ".join("?" for _ in chunk), chunk).fetchall()]
+        return sorted(out, key=lambda r: r["id"])
 
     # ---- accounts
 

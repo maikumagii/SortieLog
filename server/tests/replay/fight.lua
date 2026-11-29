@@ -22,8 +22,12 @@ package.preload['resources'] = function()
         job_abilities = { [36] = { en = 'Saboteur' }, [202] = { en = 'Box Step' }, [244] = { en = 'Bolster' },
                           [132] = { en = 'Light Shot' } },
         zones = { [133] = { en = 'Outer Ra\'Kaznar [U2]' } },
-        item_descriptions = { [6343] = { en = 'A soft grape rice cake.\nHP+20 STR+2 VIT+3\nAcc.+10% (Max. 80)\nAtk.+10% (Max. 50)\nPet: HP+20\nAcc.+10% (Max. 105)' } },
-        items = { [6343] = { en = 'Grape Daifuku' }, [4112] = { en = 'Potion' }, [21000] = { en = 'Mandau', skill = 2, damage = 130 }, [25000] = { en = 'Centovente', skill = 2, damage = 38 } },
+        item_descriptions = { [21000] = { en = 'DMG:130 Delay:176\nPhysical damage limit +10%' },
+                              [25000] = { en = 'DMG:38 Delay:190\nSortie: Ruthless Stroke\nAftermath: Physical damage limit+' },
+                              [26000] = { en = 'DEF:100 Haste+6%\nPhysical damage limit+9%\nPet: Accuracy+30\nPhysical damage limit+5%' },
+                              [27000] = { en = 'DEF:136\nPhysical damage limit+6%' },
+                              [6343] = { en = 'A soft grape rice cake.\nHP+20 STR+2 VIT+3\nAcc.+10% (Max. 80)\nAtk.+10% (Max. 50)\nPet: HP+20\nAcc.+10% (Max. 105)' } },
+        items = { [6343] = { en = 'Grape Daifuku' }, [4112] = { en = 'Potion' }, [26000] = { en = 'Nyame Helm' }, [27000] = { en = "Gleti's Mask" }, [21000] = { en = 'Mandau', skill = 2, damage = 130 }, [25000] = { en = 'Centovente', skill = 2, damage = 38 } },
         skills = { [2] = { en = 'Dagger' } },
         action_messages = {
             [236] = { en = '${target} is afflicted with ${status}.' },
@@ -91,7 +95,7 @@ windower = {
         get_mob_by_target = function() return mobs[500] end,
         get_info = function() return { zone = 133 } end,
         get_items = function(a, b) if a == 'equipment' then return { main = 3, main_bag = 8, sub = 5, sub_bag = 8, head = 4, head_bag = 8 } end
-                                   return { id = b == 3 and 21000 or (b == 5 and 25000) or 26000 } end,
+                                   return { id = b == 3 and 21000 or (b == 5 and 25000) or (b == 7 and 27000) or 26000 } end,
     },
 }
 _addon = {}
@@ -258,7 +262,7 @@ frames(31)
 local new = rows_since(before)
 local magic, sc, added, pet = find_row(new, 'Rdm', 'magic'), find_row(new, 'Dnc', 'skillchain'), find_row(new, 'Kalali', 'added'), find_row(new, 'Geo', 'pet')
 check(magic and field(magic, 'kind') == 'party_damage' and field(magic, 'damage') == '12000', 'spell damage is totalled (a debuff spell adds nothing)')
-check(field(magic, 'target_hpp') == '90' and field(magic, 'v') == '7', 'total rows carry the monster HP% and the schema version')
+check(field(magic, 'target_hpp') == '90' and field(magic, 'v') == '8', 'total rows carry the monster HP% and the schema version')
 check(sc and field(sc, 'damage') == '9000', 'skillchain damage is credited to whoever closed it')
 check(added and field(added, 'damage') == '30' and field(added, 'is_me') == '1', 'my enspell damage is totalled')
 check(pet and field(pet, 'damage') == '55', 'pet damage goes under its owner')
@@ -313,7 +317,7 @@ local swings = has('Dnc', 'source=melee')
 check(swings and field(swings, 'detail'):find('swings=6;hits=6', 1, true) and field(swings, 'detail'):find('rounds=3', 1, true), 'melee totals count attack rounds as well as swings')
 check(has('Kalali', 'name=Enthunder') and field(has('Kalali', 'name=Enthunder'), 'damage') == '77', 'my enspell damage is named after the enspell')
 check(has('Dnc', 'name=Unclassified') and field(has('Dnc', 'name=Unclassified'), 'damage') == '44', "someone else's added effect is kept as unclassified")
-check(field(swings, 'v') == '7', 'rows are the current schema')
+check(field(swings, 'v') == '8', 'rows are the current schema')
 buffs = { 33 }
 local mine
 for l in io.lines(state_csv()) do if field(l, 'kind') == 'melee' and field(l, 'actor') == 'Kalali' then mine = l end end
@@ -359,10 +363,13 @@ frames(2)
 print(plain())
 check(not plain():find('DEF', 1, true) and not plain():find('Dia', 1, true), 'it no longer lists DEF or the debuffs on the monster')
 check(plain():find('\nWeak: None Listed\nStrong: Ranged -95%, All Elements -30 to -95%\n', 1, true), "it shows the bestiary's weaknesses and strengths")
-check(plain():find('\nHighBuff\nAttack Capped', 1, true) and not plain():find('  ', 1, true), 'capped Attack and Accuracy: HighBuff')
+check(plain():find("\nHighBuff\nGear's 19% PDL All Counts, Room for ", 1, true) and not plain():find('  ', 1, true),
+      'capped Attack: HighBuff, and the damage limit the set lists (not what sits under an aftermath or belongs to a pet) all counts')
+profile('875.0', '1000.0', '', '')
+check(plain():find("\nHighBuff\nOnly 10% of Gear's 19% PDL Counts", 1, true), 'more damage limit worn than the Attack can use is said so')
 profile('5000.0', '1000.0', 'Piercing +25%', '')
 check(plain():find('\nWeak: Piercing +25%\nStrong: None Listed\n', 1, true) and plain():find('\nMore Attack (Match)\n', 1, true)
-      and plain():find('Attack Under the Cap', 1, true), 'Attack under the cap: more Attack')
+      and plain():find("Attack Under the Cap, Gear's 19% PDL Idle", 1, true), 'Attack under the cap: more Attack, and the damage limit is idle')
 handlers['addon command']('acc', '1612', '1588')
 profile('5000.0', '3000.0', '', '')
 print(plain())
@@ -371,6 +378,42 @@ check(not plain():find('Weak', 1, true) and plain():find('\nMore Accuracy (Acc)\
 profile('5000.0', '3000.0', 'None Listed', 'None Listed')
 check(plain():find('^Aminon\nNo Weaknesses or Strengths Listed\nMore Accuracy', 1, false), 'a monster listed as normal to everything gets one line saying so')
 check(hud_text:find('\\cs(', 1, true), 'the lines are coloured')
+-- gear sets: every row of mine says which set it was made in, and each set is described once
+local sets, described, helm = {}, 0, nil
+for l in io.lines(state_csv()) do
+    if field(l, 'kind') == 'gearset' then sets[#sets + 1] = l end
+    if field(l, 'kind') == 'item' then described = described + 1; if field(l, 'detail'):find('^Nyame Helm|') then helm = l end end
+end
+local sig = field(mine, 'gear')
+check(sig and #sig == 12 and #sets == 1 and field(sets[1], 'detail') == sig .. '|main=Mandau;sub=Centovente;head=Nyame Helm',
+      'my rows carry a gear signature, and the set is described once with its pieces')
+check(described == 3 and helm and field(helm, 'detail') == 'Nyame Helm|DEF:100 Haste+6% / Physical damage limit+9% / Pet: Accuracy+30 / Physical damage limit+5%',
+      "each piece is described once, with the game's text for it")
+-- GearSwap wraps a weapon skill in swaps: the weapon skill set, the weapon skill, then out of
+-- it again, all sent before the result comes back. The set is taken at the weapon skill's packet.
+local function sent(id, data) handlers['outgoing chunk'](id, data, nil, true, false) end
+local piece = function(index, slot, bag) return string.char(index, slot, bag, 0) end
+frames(16)                                                                       -- settled in the TP set
+sent(0x051, string.char(0x51, 0x24, 0, 0, 3, 0, 0, 0) .. piece(7, 4, 8) .. piece(3, 0, 8) .. piece(5, 1, 8) .. string.rep('\0', 52))   -- a whole set at once
+sent(0x01A, 'ws')
+sent(0x050, string.char(0x50, 4, 0, 0) .. piece(4, 4, 8))                         -- one piece: back into the TP head
+act({ actor_id = 1, category = 3, param = 36, targets = { { id = 500, actions = { { message = 185, param = 20000 } } } } })
+melee(100)
+local wrapped, after, masks
+sets = {}
+for l in io.lines(state_csv()) do
+    if field(l, 'kind') == 'ws' and field(l, 'actor') == 'Kalali' then wrapped = l end
+    if field(l, 'kind') == 'melee' and field(l, 'actor') == 'Kalali' then after = l end
+    if field(l, 'kind') == 'gearset' then sets[#sets + 1] = l end
+    if field(l, 'kind') == 'item' and field(l, 'detail'):find("^Gleti's Mask|") then masks = (masks or 0) + 1 end
+end
+check(field(wrapped, 'gear') ~= sig and field(after, 'gear') == sig,
+      'a weapon skill wrapped in swaps is stamped with the set at its own packet, and the swing after it with the TP set')
+check(#sets == 2 and field(sets[2], 'detail') == field(wrapped, 'gear') .. "|main=Mandau;sub=Centovente;head=Gleti's Mask" and masks == 1,
+      'that set is described too, from the packets, though it was never worn when a result arrived')
+handlers['outgoing chunk'](0x050, string.char(0x50, 4, 0, 0) .. piece(7, 4, 8), nil, true, true)   -- a swap another addon blocked never left
+melee(100)
+check(field(last_row(), 'gear') == sig, 'a blocked equip packet changes nothing')
 frames(40)
 local posts = 0
 for _, conn in ipairs(requests) do

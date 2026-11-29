@@ -545,3 +545,129 @@ def test_profiles_carry_weaknesses_to_the_site_and_the_addon(tmp_path):
         profile = client.get("/api/profiles").json()["profiles"][name]
         assert profile["resist"]["weak"][0]["amount"] == "+25%" and profile["weak_text"] == "Piercing +25%" and profile["strong_text"] == "Dark -70%"
         assert client.get("/api/profiles.txt").text.rstrip("\n").endswith("\tPiercing +25%\tDark -70%")
+
+
+def test_light_shot_shows_as_an_upgraded_dia_and_def_debuffs_are_grouped():
+    from sortielog.conditions import conditions
+    rows = [swing(i, mob_status="Dia III;Light Shot;Box Step lv6" if i < 30 else "Dia III;Indi-Frailty+Entrust;Distract II")
+            for i in range(40)]
+    found = {d["name"]: d for d in conditions(rows, dict(PROFILE, def_effects={}))["debuffs"]}
+    assert set(found) == {"Dia III+", "Dia III", "Box Step lv6", "Indi-Frailty+Entrust", "Distract II"}
+    upgraded = found["Dia III+"]
+    assert upgraded["group"] == "dia" and upgraded["share"] == 0.75 and upgraded["def_assumed"]
+    assert upgraded["def"] == round((1 - 236 / 1024) * 100 - 100, 2)   # 208/1024 + 28/1024
+    assert found["Box Step lv6"]["group"] == "step" and found["Box Step lv6"]["kind"] == "def"
+    assert found["Indi-Frailty+Entrust"]["group"] == "frailty" and found["Distract II"]["kind"] == "eva"
+
+
+def test_a_song_is_described_and_its_potency_read_from_your_attack():
+    from sortielog.conditions import conditions
+    rows = [swing(i, buffs="Haste;Valor Minuet V" if i < 20 else "Haste", attack=1900 if i < 20 else 1700) for i in range(40)]
+    (minuet,) = [b for b in conditions(rows)["buffs"] if b["name"] == "Valor Minuet V"]
+    (part,) = minuet["song"]
+    assert minuet["kind"] == "attack" and (part["stat"], part["base"], part["top"], part["measured"]) == ("Attack", 124, 223, 200)
+    assert (part["tier"]["likely"], part["tier"]["low"], part["tier"]["high"]) == (4, 4, 6)   # +25 from merits and job points
+    rows = [swing(i, buffs="Honor March") for i in range(10)]
+    (honor,) = conditions(rows)["buffs"]
+    assert honor["kind"] == "multi" and [s["stat"] for s in honor["song"]] == ["Attack", "Accuracy", "Haste %"]
+
+
+def test_evasion_debuffs_are_grouped_and_torpor_shows_what_it_could_be():
+    from sortielog.conditions import conditions, torpor_range
+    rows = [swing(i, mob_status="Distract III;Quick Step lv5;Geo-Torpor+Bolster;Feint") for i in range(10)]
+    found = {d["name"]: d for d in conditions(rows, PROFILE)["debuffs"]}
+    assert [found[n]["group"] for n in ("Distract III", "Quick Step lv5", "Geo-Torpor+Bolster", "Feint")] == \
+        ["distract", "qstep", "torpor", "evaother"]
+    assert found["Geo-Torpor+Bolster"]["eva_possible"] == [-200.0, -100.0]
+    assert torpor_range("Indi-Torpor+Entrust") == (-50.0, -50.0)
+    assert torpor_range("Geo-Torpor+BoG+EA") == (-175.0, -87.5)
+
+
+def _live_run(seed, n=1500):
+    """A run as it arrives: Dia casts, Accuracy readings and hits on a few monsters, a little out of time order."""
+    import random
+    rng = random.Random(seed)
+    rows = []
+    for i in range(n):
+        t = 1000.0 + i * 1.5 + rng.choice([0, 0, -40, 3])
+        kind = rng.choices(["melee", "melee_miss", "ws", "state", "party_action", "food"], [60, 8, 6, 4, 6, 1])[0]
+        row = swing(i, t=t, kind=kind, id=i + 1, target_id=i // 200, target=rng.choice(["Locus Dire Bat", "Locus Hati"]),
+                    accuracy=rng.choice([None] * 6 + [1300, 1350]), buffs=rng.choice(["Haste;Food", "Haste;Minuet V", "Food"]),
+                    mob_status=rng.choice(["", "Frailty", "Dia II"]), gear=rng.choice(["a", "b"]),
+                    zone=rng.choice(["Outer Ra'Kaznar [U2]"] * 9 + ["Outer Ra'Kaznar"]))
+        if kind == "party_action":
+            row.update(is_me=0, actor="Whm", detail=rng.choice(["Dia II", "Dia III", "Cure"]))
+        if kind == "food":
+            row.update(detail="Grape Daifuku|STR+2")
+        rows.append(row)
+    return rows
+
+
+def test_a_run_extended_as_rows_arrive_matches_one_prepared_from_scratch():
+    from sortielog.report import extend_run, prepare_run
+    import random
+    profiles = {"Locus Hati @ Outer Ra'Kaznar [U2]": PROFILE}
+    foods, pdl = {}, {"a": 10, "b": 25}
+    fields = ("rows", "mine", "multi", "food", "by_target", "head")
+    for seed in range(4):
+        rows, rng = _live_run(seed), random.Random(seed)
+        cuts = sorted(rng.sample(range(1, len(rows)), 12)) + [len(rows)]
+        prep, done = prepare_run(rows[:cuts[0]], profiles, foods, pdl), cuts[0]
+        for cut in cuts[1:]:
+            prep = extend_run(prep, [dict(r) for r in rows[done:cut]], profiles, foods, pdl)
+            done = cut
+        whole = prepare_run([dict(r) for r in rows], profiles, foods, pdl)
+        for field in fields:
+            assert prep[field] == whole[field], (seed, field)
+    assert extend_run(prep, [], {}, foods, pdl) is None   # the zone split changed: start over
+
+
+def test_report_reads_only_new_rows_once_a_run_is_prepared(tmp_path, caplog, monkeypatch):
+    import logging
+    import sortielog.app as app_module
+    from sortielog.report import REPORT_KINDS, extend_run, prepare_run
+    rows = [dict(r, session="s", is_me=1) for r in _live_run(7, 600)]
+    for r in rows:
+        r.pop("id")
+    extended = []
+    monkeypatch.setattr(app_module, "extend_run", lambda *a, **k: extended.append(extend_run(*a, **k)) or extended[-1])
+    params = {"uploader": "kalali", "session": "s"}
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "p.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows[:300], headers={"X-Token": "k1"})
+        client.get("/api/report", params=params)
+        client.post("/ingest", json=rows[300:], headers={"X-Token": "k1"})
+        with caplog.at_level(logging.INFO, logger="sortielog"):
+            client.get("/api/report", params=params)
+        stored = client.app.state.store.run_rows(REPORT_KINDS, "kalali", "s")
+    assert any("new row(s)" in m for m in caplog.messages) and not any("reading all" in m for m in caplog.messages)
+    prep = extended[-1]
+    whole = prepare_run(stored, {f"{name} @ zone": {} for name in prep["multi"]})   # the same zone split
+    assert len(prep["rows"]) == len(rows)
+    plain = lambda found: [dict(r, gear_pdl=None) for r in found]   # gear isn't what's being checked here
+    assert plain(prep["rows"]) == plain(whole["rows"]) and plain(prep["mine"]) == plain(whole["mine"])
+    assert prep["by_target"].keys() == whole["by_target"].keys() and prep["head"] == whole["head"]
+
+
+def test_flat_and_percent_attack_buffs_are_fitted_together_and_matched_to_gear():
+    from sortielog.potency import fit_attack, fury_tier, roll_tier, song_tier
+    minuet, roll, fury = 124 * 1.6 + 25, 31.25 + 3.125 * 7, (34.7 + 27) * 2   # Song+6, Phantom Roll+7, Idris
+    rows = []
+    for on in range(8):
+        buffs = ["Haste"] + [b for i, b in enumerate(["Valor Minuet V", "Chaos Roll 11", "Geo-Fury+Bolster"]) if on >> i & 1]
+        attack = (1100 + minuet * (on & 1)) * (1 + (roll * (on >> 1 & 1) + fury * (on >> 2 & 1)) / 100)
+        rows += [{"buffs": ";".join(buffs), "attack": int(attack), "weapon": "Dagger"}] * 10
+    fitted = fit_attack(rows)
+    assert abs(fitted["Valor Minuet V"][1] - minuet) < 2 and abs(fitted["Chaos Roll 11"][1] - roll) < 0.3
+    assert song_tier("Valor Minuet V", "Attack", fitted["Valor Minuet V"][1])["likely"] == 6
+    found = roll_tier("Chaos Roll 11", fitted["Chaos Roll 11"][1])
+    assert found["likely"] == 7 and found["low"] == 4   # a Dark Knight's bonus is worth about three Roll+
+    assert fury_tier("Geo-Fury+Bolster", fitted["Geo-Fury+Bolster"][1])["likely"] == "Idris"
+    assert fury_tier("Indi-Fury+Entrust", 34.7)["likely"] == "no Geomancy+ gear"
+
+
+def test_marcato_soul_voice_and_crooked_cards_are_divided_out_before_matching_gear():
+    from sortielog.potency import roll_tier, song_tier
+    plain = 124 * 1.6 + 25   # Song+6, merits and job points maxed
+    assert song_tier("Valor Minuet V+Marcato", "Attack", plain * 1.5)["likely"] == 6
+    assert song_tier("Valor Minuet V+SV", "Attack", plain * 2)["likely"] == 6
+    assert roll_tier("Chaos Roll 11+CC", (31.25 + 3.125 * 7) * 1.5)["likely"] == 7
