@@ -12,15 +12,11 @@ and rows are stored as "anonymous".
 import asyncio
 import collections
 import csv
-import hashlib
 import hmac
 import io
 import json
 import logging
-import multiprocessing
 import os
-import queue as queue_module
-import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,14 +28,11 @@ from fastapi.staticfiles import StaticFiles
 from .accounts import (COOKIE, MIN_PASSWORD, SESSION_DAYS, check_password, clean_name, digest, hash_password, new_key,
                        new_session, new_slug)
 from .advice import advise, build_profiles, profiles_text
-from .analysis import analyze, collect_digests, parse_tp_bonus
-from .benchmark import benchmarks
-from .conditions import loadouts
-from .families import DAMAGE_TYPES, base_name, damage_type, family_of, family_page, look_up, look_up_abilities, short_list, weaknesses
-from .gearsets import gear_pdl, gear_sets
-from .hp import HP_KINDS, estimate_hp
-from .model import fill_accuracy, infer_cast_debuffs
-from .report import REPORT_KINDS, build_target, extend_run, prepare_run, run_overview, zone_split
+from .engine import (FULL, REPORT_TTL, Inline, Results, Settings, bench_sig, monster_key, monster_sig, overview_key,
+                     overview_sig, profile_hash, profiles_with_hp, runs_list, signature, with_wiki)
+from .families import DAMAGE_TYPES, damage_type
+from .gearsets import gear_sets
+from .model import infer_cast_debuffs
 from .variants import target_label
 from .rules import RULES_TEXT, decode
 from .schema import normalize
@@ -47,13 +40,8 @@ from .store import Store
 
 log = logging.getLogger("sortielog")
 STATIC = Path(__file__).parent / "static"
-ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions: Dia casts
 MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
-RESULT_VERSION = 3   # bump when a saved analysis from the previous code can't be served as it is
-REPORT_VERSION = 10  # bump when build_report's output changes, so saved reports are rebuilt once
-PREBUILD_RUNS = 40   # how many of the latest runs get their report prepared after each fit
-REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
 ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/SortieLog/main/SortieLog.lua"
 
@@ -122,92 +110,46 @@ class UdpIngest(asyncio.DatagramProtocol):
         self.store.insert([normalize(obj)], name)
 
 
-def _fit(store, args, tp_bonus, level_diff, report, on_rows):
-    """One analysis over the stored rows: the slow part, minutes on a small server."""
-    target, session, uploader, minutes = args
-    started = time.time()
-    since = time.time() - minutes * 60 if minutes else None
-    if args == (None, None, None, None):
-        # All data: merge each session's saved tallies; only sessions with new rows are read again.
-        digests, redone = collect_digests(store, tp_bonus, report)
-        rows = range(sum(d["rows"] for d in digests))
-        on_rows(len(rows))
-        result = analyze(None, tp_bonus, level_diff, report, cache=store, digests=digests)
-        result.update(sessions=len(digests), sessions_read=redone)
-    else:
-        rows = store.query(ANALYSIS_KINDS, target, session, since, uploader=uploader)
-        on_rows(len(rows))
-        result = analyze(rows, tp_bonus, level_diff, report, cache=store)
-    result.update(rows=len(rows), computed_at=time.time(), fit_seconds=time.time() - started, version=RESULT_VERSION)
-    return result
-
-
-def _hp(store, known):
-    multi = {name.split(" @ ")[0].split(" [")[0] for name in known if " @ " in name}
-    return estimate_hp(store.query(HP_KINDS), lambda row: target_label(row, multi))
-
-
-def _fit_job(db_path, args, tp_bonus, level_diff, conn):
-    """Runs a fit in a process of its own. In the web process a fit holds Python's interpreter
-    lock for minutes and every page request crawls behind it; here it only costs a CPU core."""
-    try:
-        os.nice(10)   # page requests come first
-    except (AttributeError, OSError):
-        pass
-    store = Store(db_path)
-    try:
-        result = _fit(store, args, tp_bonus, level_diff, lambda text, fraction: conn.send(("progress", text, fraction)),
-                      lambda n: conn.send(("rows", n)))
-        conn.send(("done", result))
-    except Exception as err:
-        log.exception("analysis failed")
-        conn.send(("error", str(err)))
-    finally:
-        store.close()
-        conn.close()
-
-
-def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff=None, fit_process=None,
-               wiki_lookup=None, accounts=None):
-    db_path = db_path or os.environ.get("SORTIELOG_DB", "/data/sortielog.db")
-    if wiki_lookup is None:   # look monster families up on BG-Wiki (set in the Docker image)
-        wiki_lookup = os.environ.get("SORTIELOG_WIKI", "0") == "1"
-    if fit_process is None:
-        fit_process = os.environ.get("SORTIELOG_FIT_PROCESS", "0") == "1"
+def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff=None, engine=None,
+               wiki_lookup=None, accounts=None, job_wait=None):
+    settings = Settings(db_path, tp_bonus, level_diff, wiki_lookup)
+    db_path = settings.db_path
+    # The engine does the slow work. "inline" runs it on threads in this process (tests, local
+    # runs); "external" means `python -m sortielog.engine` runs it on its own (the Docker setup).
+    engine = engine or os.environ.get("SORTIELOG_ENGINE", "inline")
+    # How long a request waits for a job it asked for before answering with its progress, so a
+    # quick one comes straight back without a bar.
+    job_wait = float(os.environ.get("SORTIELOG_JOB_WAIT", "1") or 0) if job_wait is None else job_wait
     udp_port = int(os.environ.get("SORTIELOG_UDP_PORT", "0")) if udp_port is None else udp_port
     if keys is None:
         keys = parse_keys(os.environ.get("SORTIELOG_KEYS", ""), os.environ.get("SORTIELOG_TOKEN", ""))
-    tp_bonus = parse_tp_bonus(os.environ.get("SORTIELOG_TP_BONUS", "")) if tp_bonus is None else tp_bonus
-    level_diff = float(os.environ.get("SORTIELOG_LEVEL_DIFF", "0") or 0) if level_diff is None else level_diff
     if accounts is None:   # sign-in, own-characters-only and private run links (set in the Docker image)
         accounts = os.environ.get("SORTIELOG_ACCOUNTS", "0") == "1"
     signup_mode = os.environ.get("SORTIELOG_SIGNUP", "open")        # "open", or "closed"
     invite_code = os.environ.get("SORTIELOG_INVITE", "")            # if set, signing up needs it
     auth = Auth(keys, accounts)
+    inline = {}   # the engine, when it runs here
 
     @asynccontextmanager
     async def lifespan(app):
         app.state.store = Store(db_path)
         auth.store = app.state.store
-        # Saved analyses are served straight away; they refit only if the data has changed since.
-        # One from an older version lacks newer fields (monster states, HP), so it's worked out again;
-        # the per-monster fits it's made from are stored separately, so that takes seconds.
-        for key, sig, saved, result in app.state.store.load_results():
-            if result.get("version") == RESULT_VERSION:
-                cache[key] = (sig, saved, result)
+        if engine == "inline":
+            inline["engine"] = Inline(app.state.store, settings)
+            inline["engine"].start()
         transport = None
         if udp_port:
             loop = asyncio.get_running_loop()
             transport, _ = await loop.create_datagram_endpoint(
                 lambda: UdpIngest(app.state.store, auth), local_addr=("0.0.0.0", udp_port))
             log.info("UDP ingest listening on %d", udp_port)
-        if wiki_lookup:
-            threading.Thread(target=wiki_worker, args=(lambda: app.state.store,), daemon=True).start()
         try:
             yield
         finally:
             if transport:
                 transport.close()
+            if "engine" in inline:
+                inline.pop("engine").close()   # before the store closes under its threads
             app.state.store.close()
 
     app = FastAPI(title="SortieLog", lifespan=lifespan)
@@ -220,7 +162,6 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     # Where the time goes: slow requests and the stages of each fit are logged (docker compose
     # logs sortielog) and kept for /api/timings.
     slow_requests = collections.deque(maxlen=50)
-    fit_history = collections.deque(maxlen=10)
 
     @app.middleware("http")
     async def time_requests(request: Request, call_next):
@@ -229,9 +170,8 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         seconds = time.perf_counter() - started
         if seconds >= SLOW_SECONDS:
             path = request.url.path + ("?" + request.url.query if request.url.query else "")
-            fitting = bool(progress.get("key"))
-            slow_requests.append({"t": time.time(), "path": path, "seconds": round(seconds, 2), "fit_running": fitting})
-            log.info("slow request: %.2fs %s %s%s", seconds, request.method, path, " (a fit was running)" if fitting else "")
+            slow_requests.append({"t": time.time(), "path": path, "seconds": round(seconds, 2)})
+            log.info("slow request: %.2fs %s %s", seconds, request.method, path)
         return response
 
     async def read_body(request):
@@ -480,240 +420,110 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         return request.app.state.store.query(kinds, target, session, after_id=after_id, limit=min(limit, 5000),
                                              newest_first=after_id is None, uploader=uploader)
 
-    # Model fits take tens of seconds on a Pi, so requests never compute. They return the cached
-    # result (or a "fitting" placeholder) and queue a refit; one worker thread runs fits one at a
-    # time, each filter queued at most once. Without this, every dashboard poll during the first
-    # fit started another fit and the server stopped answering anything.
-    cache, cache_lock = {}, threading.Lock()
-    queued, work = set(), queue_module.Queue()
-    progress = {}   # the fit in progress: key, text, fraction, started
+    # Requests never compute. They read what the engine saved and, when it's missing or out of
+    # date, ask the engine for it (a job). A request waits up to job_wait for a job it asked for,
+    # so quick ones come straight back; otherwise it answers with what's saved (if anything) and
+    # how far along the job is, and the page asks again.
+    results, hp_cache = Results(), {}
+    starting = {"stage": None, "fraction": 0.0, "eta": None, "state": "queued"}
 
-    def signature(store):
-        return store.count(), store.revision()
+    def ask(store, kind, key, args, lane="now", units=None, sig=None):
+        job = store.job_request(kind, key, args, lane, units, sig)
+        if "engine" in inline:
+            inline["engine"].poke()
+        return job
 
-    def fit_elsewhere(args, report, on_rows):
-        """Runs the fit in a child process and relays its progress; this thread only waits."""
-        context = multiprocessing.get_context("spawn")
-        receiver, sender = context.Pipe(duplex=False)
-        process = context.Process(target=_fit_job, args=(db_path, args, tp_bonus, level_diff, sender), daemon=True)
-        process.start()
-        sender.close()
-        try:
-            while True:
-                if not receiver.poll(1.0):
-                    if not process.is_alive() and not receiver.poll(0):
-                        raise RuntimeError("the fit process stopped without a result")
-                    continue
-                try:
-                    message = receiver.recv()
-                except EOFError:
-                    raise RuntimeError("the fit process stopped without a result")
-                if message[0] == "progress":
-                    report(message[1], message[2])
-                elif message[0] == "rows":
-                    on_rows(message[1])
-                elif message[0] == "done":
-                    return message[1]
-                else:
-                    raise RuntimeError(message[1])
-        finally:
-            receiver.close()
-            process.join(timeout=5)
+    def wait_for(store, job, seconds=None):
+        """Waits (up to job_wait) for a job to finish; returns it as it then stands."""
+        deadline = time.time() + (job_wait if seconds is None else seconds)
+        while job and job["state"] in ("queued", "running") and time.time() < deadline:
+            time.sleep(0.05)
+            job = store.job_get(job["kind"], job["key"])
+        return job
 
-    def worker(store_getter):
-        while True:
-            key, args = work.get()
-            store = store_getter()
-            started = time.time()
-            with cache_lock:
-                progress.clear()
-                progress.update(key=key, text="loading rows", fraction=0.0, started=started)
+    def building(store, job):
+        """What a page shows while a job is on its way: the stage, how far along, and the time
+        left, counting what's ahead of it in its lane. None once it's done."""
+        if not job or job["state"] not in ("queued", "running"):
+            return {"error": job["error"]} if job and job["state"] == "error" else None
+        out = {"stage": job["stage"], "fraction": job["fraction"] or 0.0, "eta": job["eta"], "state": job["state"]}
+        if job["state"] == "queued":
+            ahead = [j for j in store.jobs_active() if j["lane"] == job["lane"] and j["id"] != job["id"]
+                     and (j["state"] == "running" or j["requested"] < job["requested"])]
+            rate = store.saved_get("rate", job["kind"])
+            own = rate[1] * job["units"] if rate and job["units"] else None
+            etas = [j["eta"] for j in ahead]
+            out["ahead"] = len(ahead)
+            out["eta"] = None if own is None or None in etas else own + sum(etas)
+        return out
 
-            stages, current = [], ["loading rows", started]
+    def analysis_entry(store, key, args, minutes=None):
+        """The saved analysis for these filters, asking for a refit when the data has moved on."""
+        found = results.get(store, key)
+        now = time.time()
+        stale = found is None or tuple(found[0]) != tuple(signature(store)) or bool(minutes and now - found[1] > 30)
+        if stale and (found is None or now - found[1] > 15):
+            ask(store, "fit", key, list(args), lane="background", sig="%d:%d" % signature(store))
+        return found, stale
 
-            def report(text, fraction):
-                stage = text.split(": ")[0]   # "DEF fit 1/2: Bat (Kalali, 9900 hits)", without the step
-                if stage != current[0]:
-                    stages.append((current[0], time.time() - current[1]))
-                    current[:] = [stage, time.time()]
-                with cache_lock:   # never let the bar move backwards (refits restart a stage)
-                    progress.update(text=text, fraction=max(progress.get("fraction", 0.0), min(fraction, 1.0)))
+    def full_result(store):
+        """The all-data analysis, or None before the first one."""
+        found, _ = analysis_entry(store, FULL, (None, None, None, None))
+        return found[2] if found else None
 
-            def on_rows(count):
-                with cache_lock:
-                    progress.update(rows=count)
-
-            try:
-                if fit_process:
-                    result = fit_elsewhere(args, report, on_rows)
-                else:
-                    result = _fit(store, args, tp_bonus, level_diff, report, on_rows)
-            except Exception as err:   # keep serving; don't retry in a loop
-                log.exception("analysis failed")
-                result = {"status": "error", "error": str(err), "computed_at": time.time()}
-            stages.append((current[0], time.time() - current[1]))
-            total = time.time() - started
-            fitted = [f"{f.get('target')} ({f.get('player')})" for kind in ("def_fits", "eva_fits")
-                      for f in result.get(kind, []) if not (f.get("cache") or {}).get("cached")]
-            fit_history.append({"t": time.time(), "key": key, "seconds": round(total, 1), "rows": result.get("rows"),
-                                "refitted": fitted, "error": result.get("error"),
-                                "stages": [{"stage": name, "seconds": round(spent, 1)} for name, spent in stages]})
-            log.info("fit %s: %.1fs over %s rows; refitted: %s; stages: %s", "all data" if key == FULL else key, total,
-                     result.get("rows"), ", ".join(fitted) or "nothing (all reused)",
-                     "; ".join(f"{name} {spent:.1f}s" for name, spent in stages if spent >= 1) or "all under 1s")
-            sig = signature(store)
-            with cache_lock:
-                cache[key] = (sig, time.time(), result)
-                queued.discard(key)
-                progress.clear()
-            if result.get("status") != "error":
-                try:
-                    store.save_result(key, sig, result)   # so a restart can serve it without refitting
-                except Exception:
-                    log.exception("couldn't save analysis result")
-                if key == FULL and work.empty():
-                    try:
-                        prebuild_reports(store, result)
-                    except Exception:
-                        log.exception("couldn't prepare run reports")
-
-    FULL = repr((None, None, None, None))
-
-    # Monster families come from BG-Wiki. A thread of its own asks about the monsters that have
-    # no answer yet, a few at a time, whether or not a fit ever runs; /api/timings says how it went.
-    ability_names = set()   # monster abilities seen in runs, to be looked up
-    wiki_state = {"enabled": wiki_lookup, "asked": 0, "left": None, "error": None, "checked": None}
-
-    def wiki_worker(store_getter):
-        time.sleep(5)
-        while True:
-            wait = 600
-            try:
-                entry = cache.get(FULL)
-                names = [row["target"] for row in (entry[2].get("targets", []) if entry else [])]
-                # A monster whose own page lists no resistances takes its family's, from the family's page.
-                overrides = {name: family for name, (_, family) in store_getter().saved_all("family").items()}
-                wiki = {name: found for name, (_, found) in store_getter().saved_all("wiki").items()}
-                pages = {family_page(family_of(name, overrides, wiki)) for name in names if base_name(name) in wiki and not wiki[base_name(name)].get("resist")}
-                asked, left, error = look_up(store_getter(), names + sorted(pages - {None}))
-                if not error and not left and ability_names:   # then the abilities monsters used on the party
-                    asked, left, error = look_up_abilities(store_getter(), list(ability_names))
-                wiki_state.update(asked=wiki_state["asked"] + asked, left=left, error=error, checked=time.time())
-                if asked:
-                    log.info("wiki: looked up %d monster famil%s, %d to go", asked, "y" if asked == 1 else "ies", left)
-                if error:
-                    log.warning("wiki: couldn't look up monster families (%s); trying again in 10 minutes", error)
-                elif left or asked or not names:   # after asking, look again soon: the answers may name family pages to ask for
-                    wait = 20
-            except Exception:
-                log.exception("wiki: lookup failed")
-            time.sleep(wait)
+    def fit_status(store):
+        """The fit that's running, for the bar over a page: None when there isn't one."""
+        fits = [j for j in store.jobs_active() if j["kind"] == "fit"]
+        running = next((j for j in fits if j["state"] == "running"), None)
+        if running is None:
+            return None
+        return {"text": running["stage"], "fraction": running["fraction"] or 0.0, "eta": running["eta"],
+                "elapsed": time.time() - (running["started"] or time.time()), "pending": len(fits)}
 
     @app.get("/api/analysis")
     def analysis(request: Request, target: str | None = None, session: str | None = None,
                  uploader: str | None = None, minutes: float | None = None):
         store = request.app.state.store
-        ensure_worker(request)
         args = (target, session, uploader, minutes)
         key = repr(args)
+        found, stale = analysis_entry(store, key, args, minutes)
         now = time.time()
-        with cache_lock:
-            entry = cache.get(key)
-            stale = (entry is None or entry[0] != signature(store)
-                     or bool(minutes and now - entry[1] > 30))
-            if stale and key not in queued and (entry is None or now - entry[1] > 15):
-                queued.add(key)
-                work.put((key, args))
-            pending = len(queued)
-            fitting = None
-            if progress.get("key") == key:
-                fitting = {"text": progress.get("text"), "fraction": progress.get("fraction", 0.0),
-                           "elapsed": now - progress["started"], "rows": progress.get("rows")}
-            elif key in queued:
-                busy = bool(progress.get("key"))
-                fitting = {"text": "waiting for another fit to finish" if busy else "starting…",
-                           "fraction": 0.0, "elapsed": 0.0}
-            if entry is None and key != FULL:
-                # Never fitted for this filter: show the all-data result (marked) until its own fit lands.
-                full = cache.get(FULL)
-                if full is not None:
-                    return dict(full[2], stale=True, fallback="all data", pending=pending, progress=fitting)
-        if entry is None:
-            return {"status": "fitting", "pending": pending, "progress": fitting, "targets": [], "def_fits": [],
+        fits = [j for j in store.jobs_active() if j["kind"] == "fit"]
+        job = next((j for j in fits if j["key"] == key), None)
+        fitting = None
+        if job and job["state"] == "running":
+            fitting = {"text": job["stage"], "fraction": job["fraction"] or 0.0, "eta": job["eta"],
+                       "elapsed": now - (job["started"] or now), "rows": job["units"]}
+        elif job:
+            busy = any(j["state"] == "running" for j in fits)
+            fitting = {"text": "waiting for another fit to finish" if busy else "starting…", "fraction": 0.0, "elapsed": 0.0}
+        if found is None and key != FULL:
+            # Never fitted for this filter: show the all-data result (marked) until its own fit lands.
+            full = results.get(store, FULL)
+            if full is not None:
+                return dict(full[2], stale=True, fallback="all data", pending=len(fits), progress=fitting)
+        if found is None:
+            return {"status": "fitting", "pending": len(fits), "progress": fitting, "targets": [], "def_fits": [],
                     "eva_fits": [], "ws": [], "melee": [], "rows": None}
-        return dict(entry[2], stale=stale, pending=pending, progress=fitting)
-
-    def full_result(store):
-        """The all-data analysis (queued for a refit like the dashboard's), or None while fitting."""
-        now = time.time()
-        with cache_lock:
-            entry = cache.get(FULL)
-            stale = entry is None or entry[0] != signature(store)
-            if stale and FULL not in queued and (entry is None or now - entry[1] > 15):
-                queued.add(FULL)
-                work.put((FULL, (None, None, None, None)))
-        return entry[2] if entry else None
-
-    def ensure_worker(request):
-        with cache_lock:
-            if not getattr(request.app.state, "worker", None):
-                request.app.state.worker = threading.Thread(target=worker, args=(lambda: request.app.state.store,),
-                                                            daemon=True)
-                request.app.state.worker.start()
-
-    hp_cache = {}
-
-    def profiles_with_hp(store, result):
-        """Monster profiles plus the HP estimate (damage over HP% lost) the last fit worked out."""
-        known = build_profiles(result) if result else {}
-        found = result.get("hp") if result else None
-        if result and found is None:
-            # An analysis saved before fits carried HP: work it out once; the next fit takes over.
-            if "old" not in hp_cache:
-                saved = store.saved_get("hp", "old")
-                if not saved:
-                    saved = ("", _hp(store, known))
-                    store.saved_put("hp", "old", *saved)
-                hp_cache["old"] = saved[1]
-            found = hp_cache["old"]
-        for name, values in (found or {}).items():
-            if name in known:
-                known[name].update(values)
-        return with_wiki(store, known)
-
-    def with_wiki(store, known):
-        """Adds what BG-Wiki lists for each monster: family, type, and what it's weak and strong against."""
-        overrides = {name: family for name, (_, family) in store.saved_all("family").items()}
-        wiki = {name: found for name, (_, found) in store.saved_all("wiki").items()}
-        for name, profile in known.items():
-            profile["family"] = family_of(name, overrides, wiki)
-            profile["type"] = (wiki.get(base_name(name)) or {}).get("type")
-            found = weaknesses(name, overrides, wiki)
-            profile["resist"] = found
-            if found:   # the short lines the in-game box prints as they are
-                profile["weak_text"], profile["strong_text"] = short_list(found["weak"]) or "None Listed", short_list(found["strong"]) or "None Listed"
-        return known
+        return dict(found[2], stale=stale, pending=len(fits), progress=fitting)
 
     @app.get("/api/profiles")
     def profiles(request: Request):
-        ensure_worker(request)
         result = full_result(request.app.state.store)
-        return {"status": "fitting" if result is None else "ok", "fitting": fit_status(),
-                "profiles": profiles_with_hp(request.app.state.store, result),
+        return {"status": "fitting" if result is None else "ok", "fitting": fit_status(request.app.state.store),
+                "profiles": profiles_with_hp(request.app.state.store, result, hp_cache),
                 "debuff_rates": result.get("debuff_rates", []) if result else [],
                 "computed_at": result.get("computed_at") if result else None}
 
     @app.get("/api/profiles.txt", response_class=PlainTextResponse)
     def profiles_txt(request: Request):
         """Compact profiles for the addon's in-game display."""
-        ensure_worker(request)
         result = full_result(request.app.state.store)
         return profiles_text(with_wiki(request.app.state.store, build_profiles(result))) if result else ""
 
     @app.get("/api/live")
     def live(request: Request, minutes: float = 15):
         """Each player's latest state with advice against the target's profile."""
-        ensure_worker(request)
         store = request.app.state.store
         result = full_result(store)
         known = build_profiles(result) if result else {}
@@ -743,18 +553,16 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             out.append(entry)
         return {"status": "fitting" if result is None else "ok", "players": out}
 
-    def fit_status():
-        with cache_lock:
-            if not progress.get("key"):
-                return None
-            return {"text": progress.get("text"), "fraction": progress.get("fraction", 0.0),
-                    "elapsed": time.time() - progress["started"], "pending": len(queued)}
-
     @app.get("/api/timings")
-    def timings():
-        """Recent slow requests and what the last fits spent their time on."""
+    def timings(request: Request):
+        """Recent slow requests, what the last fits spent their time on, and the engine's jobs."""
+        store = request.app.state.store
+        active = store.jobs_active()
         return {"slow_after_seconds": SLOW_SECONDS, "slow_requests": list(slow_requests)[::-1],
-                "fits": list(fit_history)[::-1], "fit_running": dict(progress) or None, "wiki": wiki_state}
+                "fits": (store.saved_get("history", "fits") or ("", []))[1],
+                "fit_running": next((j for j in active if j["kind"] == "fit" and j["state"] == "running"), None),
+                "jobs": active, "recent_jobs": store.jobs_recent(),
+                "wiki": (store.saved_get("status", "wiki") or ("", {"enabled": False}))[1]}
 
     @app.get("/api/foods")
     def foods(request: Request):
@@ -774,31 +582,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         name = auth.from_request(request)
         return dict(request.app.state.store.uploader_summary(name), uploader=name, now=time.time())
 
-    runs_cache = {}
-
-    def all_runs(store):
-        """Every run. A session's runs are saved with its row count and only worked out again when
-        that session gets new rows, so finished runs are read back, never rebuilt."""
-        sig = (store.count(), store.revision())
-        cached = runs_cache.get("all")
-        if cached is not None and (cached[0] == sig or time.time() - cached[2] < REPORT_TTL):
-            return cached[1]
-        saved, found, rebuilt = store.saved_all("runs"), [], 0
-        for uploader, session, rows in store.session_sizes():
-            if uploader is None or session is None:
-                continue
-            key, wanted = f"{uploader}\n{session}", f"{rows}:{sig[1]}"
-            entry = saved.get(key)
-            if entry is None or entry[0] != wanted:
-                entry = (wanted, store.runs(uploader, session))
-                store.saved_put("runs", key, *entry)
-                rebuilt += 1
-            found.extend(entry[1])
-        found.sort(key=lambda r: -(r["last"] or 0))
-        if rebuilt:
-            log.info("runs: worked out %d session(s) again, %d run(s) in all", rebuilt, len(found))
-        runs_cache["all"] = (sig, found, time.time())
-        return found
+    all_runs = runs_list
 
     @app.get("/api/players")
     def players(request: Request):
@@ -843,134 +627,66 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         return uploader, session
 
     # A run's report is kept in pieces: an overview (who, when, food, the group's damage) and one
-    # piece per monster. Each piece is saved with what it was built from, so it's read back until
-    # that changes: a monster's piece when that monster gets new rows or its estimates move, the
-    # overview when the run gets new rows. The page asks for the pieces one at a time and fills
-    # each section in as it arrives.
-    pieces, prepared, prepare_lock = {}, {}, threading.Lock()
+    # piece per monster, each saved with what it was built from. The page asks for them one at a
+    # time. One that's missing or out of date is asked of the engine; meanwhile the answer carries
+    # the last version (if there is one) and how far along the new one is.
 
-    def profile_hash(known, labels):
-        multi = {name.split(" @ ")[0].split(" [")[0] for name in known if " @ " in name}
-        used = []
-        for label in sorted(set(labels)):
-            base = label.split(" @ ")[0].split(" [")[0]
-            used.append([label, known.get(label), known.get(base), base in multi])
-        return hashlib.sha1(json.dumps(used, sort_keys=True, default=list).encode()).hexdigest()[:16]
+    def known_profiles(store):
+        return profiles_with_hp(store, full_result(store), hp_cache)
 
-    def prepared_run(store, known, uploader, session):
-        """The run's rows, read and prepared once and shared by every piece asked for around the
-        same time (requests for several monsters arrive together and wait here for one read).
-        When rows arrive during a run, only the new ones are read and prepared; the whole run is
-        read again only when stored rows were changed (the revision moved) or the profiles now
-        split a monster by zone differently."""
-        count, revision, multi = store.session_count(uploader, session.partition("~")[0]), store.revision(), zone_split(known)
-        with prepare_lock:
-            entry = prepared.get((uploader, session))
-            if entry and (entry["count"], entry["revision"], entry["prep"]["multi"]) == (count, revision, multi):
-                return entry["prep"]
-            started, prep = time.perf_counter(), None
-            foods, pdl = store.foods(), gear_pdl(store.gear_pieces(uploader), store.items())
-            if entry and entry["revision"] == revision and entry["prep"]["multi"] == multi:
-                ids = store.run_ids(REPORT_KINDS, uploader, session)
-                if ids[:len(entry["ids"])] == entry["ids"]:   # the rows read before are all still there
-                    new = store.rows_by_id(ids[len(entry["ids"]):])
-                    prep = extend_run(entry["prep"], new, known, foods, pdl)
-                    log.info("run %s %s: added %d new row(s) in %.2fs", uploader, session, len(new), time.perf_counter() - started)
-            if prep is None:
-                why = ("" if entry is None else " (rows were changed)" if entry["revision"] != revision
-                       else " (monsters are split by zone differently)" if entry["prep"]["multi"] != multi else " (rows moved)")
-                log.info("run %s %s: reading all its rows%s", uploader, session, why)
-                found = store.run_rows(REPORT_KINDS, uploader, session)
-                read = time.perf_counter()
-                log.info("run %s %s: read %d rows in %.2fs, preparing them", uploader, session, len(found), read - started)
-                prep, ids = prepare_run(found, known, foods, pdl), [r["id"] for r in found]
-                log.info("run %s %s: prepared %d rows in %.2fs (%d monster(s))", uploader, session, len(found),
-                         time.perf_counter() - read, len(prep["by_target"]))
-            prepared.pop((uploader, session), None)
-            while len(prepared) >= 6:
-                prepared.pop(next(iter(prepared)))
-            prepared[(uploader, session)] = {"count": count, "revision": revision, "ids": ids, "prep": prep}
-        return prep
+    def overview_answer(store, uploader, session):
+        """(overview or None, building or None)."""
+        key, sig = overview_key(uploader, session), overview_sig(store, uploader, session)
+        saved = store.saved_get("piece", key)
+        if saved and saved[0] == sig:
+            return saved[1], None
+        units = store.session_count(uploader, session.partition("~")[0])
+        job = wait_for(store, ask(store, "overview", key, [uploader, session], units=units, sig=sig))
+        again = store.saved_get("piece", key)
+        if again and again[0] == overview_sig(store, uploader, session):
+            return again[1], None
+        value = (again or saved or (None, None))[1]
+        return value, building(store, job) or starting
 
-    def piece(store, key, sig_of, build):
-        """A saved piece if it's still current, else built and saved. sig_of(value or None) -> sig."""
-        cached = pieces.get(key)
-        if cached is None:
-            cached = pieces[key] = store.saved_get("piece", key)
-        if cached is not None and cached[0] == sig_of(cached[1]):
-            return cached[1]
-        value = build()
-        if len(pieces) > 2000:
-            pieces.clear()
-        pieces[key] = (sig_of(value), value)
-        store.saved_put("piece", key, *pieces[key])
-        return value
-
-    def overview_piece(store, known, uploader, session):
-        rows = store.session_count(uploader, session.partition("~")[0])
-        sig = f"{REPORT_VERSION}:{rows}:{store.revision()}"
-        return piece(store, f"{uploader}\n{session}\n", lambda value: sig,
-                     lambda: run_overview(prepared_run(store, known, uploader, session)))
-
-    def monster_piece(store, known, uploader, session, name, counts=None):
-        """The cards for one monster name in a run (more than one only when the name has variants)."""
+    def monster_answer(store, known, uploader, session, name, counts=None):
+        """(entries, building or None) for one monster name in a run."""
         counts = store.target_counts(uploader, session.partition("~")[0]) if counts is None else counts
-        revision = store.revision()
-
-        def sig_of(value):
-            labels = [entry["target"] for entry in (value or {}).get("entries", [])]
-            return f"{REPORT_VERSION}:{counts.get(name, 0)}:{revision}:{profile_hash(known, labels)}"
-
-        def build():
-            asked = time.perf_counter()
-            log.info("report %s %s: building %s", uploader, session, name)
-            prep = prepared_run(store, known, uploader, session)
-            started = time.perf_counter()
-            groups = [(label, group) for label, group in prep["by_target"].items() if group[0].get("target") == name]
-            entries = [build_target(label, group, known, level_diff, None, prep["head"].get("player"))
-                       for label, group in groups]
-            log.info("report %s %s: built %s in %.2fs from %d rows (%.2fs waiting for the run's rows)", uploader, session,
-                     name, time.perf_counter() - started, sum(len(g) for _, g in groups), started - asked)
-            return {"entries": entries}
-
-        return piece(store, f"{uploader}\n{session}\n{name}", sig_of, build)["entries"]
-
-    def run_report(store, result, uploader, session):
-        """The whole report, put together from its pieces."""
-        known = profiles_with_hp(store, result)
-        overview = overview_piece(store, known, uploader, session)
-        counts = store.target_counts(uploader, session.partition("~")[0])
-        built = {k: v for k, v in overview.items() if k != "monsters"}
-        built["targets"] = []
-        for name in dict.fromkeys(m["name"] for m in overview["monsters"]):
-            built["targets"] += monster_piece(store, known, uploader, session, name, counts)
-        built["targets"].sort(key=lambda e: -(e["weapon_skills"] * 5 + e["swings"]))
-        if built["targets"]:
-            built["headline"] = [dict(s, target=e["target"]) for e in built["targets"] for s in e["suggestions"]
-                                 if s["level"] == "warn"][:3]
-        built.update(uploader=uploader, session=session)
-        return built
-
-    def prebuild_reports(store, result):
-        """After a fit, gets the latest runs' reports ready in the background, so opening a run
-        reads a saved report instead of building one while you wait."""
-        for run in all_runs(store)[:PREBUILD_RUNS]:
-            try:
-                run_report(store, result, run["uploader"], run["session"])
-            except Exception:
-                log.exception("couldn't prepare the report for %s %s", run.get("uploader"), run.get("session"))
-            time.sleep(0.05)   # let page requests through between builds
+        revision, key = store.revision(), monster_key(uploader, session, name)
+        fresh = lambda found: found is not None and found[0] == monster_sig(known, counts, revision, name, found[1])
+        saved = store.saved_get("piece", key)
+        if fresh(saved):
+            return saved[1]["entries"], None
+        job = wait_for(store, ask(store, "monster", key, [uploader, session, name], units=counts.get(name),
+                                  sig=f"{counts.get(name, 0)}:{revision}:{profile_hash(known, [])}"))
+        again = store.saved_get("piece", key)
+        if fresh(again):
+            return again[1]["entries"], None
+        value = again or saved
+        return (value[1]["entries"] if value else []), building(store, job) or starting
 
     @app.get("/api/report")
     def report(request: Request, run: str | None = None, uploader: str | None = None, session: str | None = None):
         """One player's run against the monster profiles: where they sat against the pDIF and hit
-        caps, and what to change."""
+        caps, and what to change. The whole of it, put together from its pieces."""
         uploader, session = which_run(request, run, uploader, session)
-        ensure_worker(request)
         store = request.app.state.store
         result = full_result(store)
-        built = run_report(store, result, uploader, session)
-        return dict(built, status="fitting" if result is None else "ok", fitting=fit_status())
+        overview, wait = overview_answer(store, uploader, session)
+        if overview is None:
+            return {"status": "building", "building": wait, "targets": [], "uploader": uploader, "session": session}
+        known, counts = known_profiles(store), store.target_counts(uploader, session.partition("~")[0])
+        built = {k: v for k, v in overview.items() if k != "monsters"}
+        built["targets"] = []
+        for name in dict.fromkeys(m["name"] for m in overview["monsters"]):
+            entries, waiting = monster_answer(store, known, uploader, session, name, counts)
+            built["targets"] += entries
+            wait = wait or waiting
+        built["targets"].sort(key=lambda e: -(e["weapon_skills"] * 5 + e["swings"]))
+        if built["targets"]:
+            built["headline"] = [dict(s, target=e["target"]) for e in built["targets"] for s in e["suggestions"]
+                                 if s["level"] == "warn"][:3]
+        built.update(uploader=uploader, session=session, building=wait)
+        return dict(built, status="fitting" if result is None else "ok", fitting=fit_status(store))
 
     def with_damage_types(store, overview):
         """Sorts each character's damage taken into physical, magic, breath and uncategorized.
@@ -987,8 +703,6 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                 kind = damage_type(attack["source"], attack["name"], known)
                 by_type[kind] += attack["damage"]
                 attacks.append(dict(attack, type=kind))
-                if attack["source"] == "ability" and attack["name"]:
-                    ability_names.add(attack["name"])
             players.append(dict(p, attacks=attacks, by_type=by_type))
         return dict(overview, support=dict(support, taken=dict(support["taken"], players=players)))
 
@@ -996,81 +710,84 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def report_overview(request: Request, run: str | None = None, uploader: str | None = None, session: str | None = None):
         """The run without its monster cards: who, when, food, group damage, and which monsters to ask for."""
         uploader, session = which_run(request, run, uploader, session)
-        ensure_worker(request)
         store = request.app.state.store
         result = full_result(store)
-        overview = with_damage_types(store, overview_piece(store, profiles_with_hp(store, result), uploader, session))
-        return dict(overview, status="fitting" if result is None else "ok", fitting=fit_status())
+        overview, wait = overview_answer(store, uploader, session)
+        overview = with_damage_types(store, overview) if overview else {"monsters": [], "rows": None}
+        return dict(overview, building=wait, status="fitting" if result is None else "ok", fitting=fit_status(store))
 
     @app.get("/api/report/monster")
     def report_monster(request: Request, target: str, run: str | None = None, uploader: str | None = None,
                        session: str | None = None):
         """One monster's cards in a run. Asked for separately so the page can fill each in as it's ready."""
         uploader, session = which_run(request, run, uploader, session)
-        ensure_worker(request)
         store = request.app.state.store
-        return {"target": target,
-                "entries": monster_piece(store, profiles_with_hp(store, full_result(store)), uploader, session, target)}
+        entries, wait = monster_answer(store, known_profiles(store), uploader, session, target)
+        return {"target": target, "entries": entries, "building": wait}
 
-    benchmark_cache = {}
-
-    def benchmarks_for(store, uploader, player):
-        """A player's benchmarks. The sessions to read are found when sessions are digested, so
-        only those are read, and the answer is kept until one of them changes."""
-        full_result(store)   # keeps the digests (and with them the benchmark sessions) up to date
-        found = {key.split("\n", 1)[1]: (sig, items) for key, (sig, items) in store.saved_all("bench").items()
-                 if key.startswith(uploader + "\n") and any(not player or item[0] == player for item in items)}
-        sig = tuple(sorted((session, entry[0]) for session, entry in found.items()))
-        cached = benchmark_cache.get((uploader, player))
-        if cached is None or cached[0] != sig:
-            rows, names = [], set()
-            for session, (_, items) in found.items():
-                wanted = {item[1] for item in items if not player or item[0] == player}
-                names |= wanted
-                rows += [r for r in store.session_rows(uploader, session)
-                         if r.get("target") in wanted and (not player or r.get("actor") == player)]
-            if len(benchmark_cache) > 100:
-                benchmark_cache.clear()
-            cached = benchmark_cache[(uploader, player)] = (sig, benchmarks(rows, names))
-        return cached[1]
+    def benchmarks_answer(store, uploader, player):
+        """(a player's benchmarks, building or None). The sessions to read are found when sessions
+        are digested for a fit, so the answer waits for the first one."""
+        key = f"{uploader}\n{player or ''}"
+        sig, _ = bench_sig(store, uploader, player)
+        saved = store.saved_get("benchmarks", key)
+        if saved and saved[0] == sig:
+            return saved[1], None
+        if full_result(store) is None:   # the benchmark fights are found by the first fit: wait for it as for any job
+            fit = wait_for(store, store.job_get("fit", FULL))
+            if full_result(store) is None:
+                waiting = building(store, fit) or starting
+                return (saved[1] if saved else []), dict(waiting, stage="waiting for the first monster estimates")
+            sig = bench_sig(store, uploader, player)[0]
+            if saved and saved[0] == sig:
+                return saved[1], None
+        job = wait_for(store, ask(store, "benchmark", key, [uploader, player], sig=sig))
+        again = store.saved_get("benchmarks", key)
+        if again and again[0] == bench_sig(store, uploader, player)[0]:
+            return again[1], None
+        value = again or saved
+        return (value[1] if value else []), building(store, job) or starting
 
     @app.get("/api/benchmark")
     def player_benchmarks(request: Request, uploader: str, player: str | None = None):
         """A player's benchmarks: fights where their hits were capped (or that they flagged), and
         what those say about them."""
         own(request, uploader)
-        ensure_worker(request)
-        return {"benchmarks": benchmarks_for(request.app.state.store, uploader, player), "flag": "bench"}
+        found, wait = benchmarks_answer(request.app.state.store, uploader, player)
+        return dict({"benchmarks": found, "flag": "bench"}, **({"building": wait} if wait else {}))
 
     @app.get("/api/gearsets")
     def player_gear_sets(request: Request, uploader: str, player: str | None = None):
         """A player's gear sets per job: what each is used for, its pieces, the Attack it gives
         against the TP set under the same buffs, and its damage limit, listed and measured."""
         own(request, uploader)
-        ensure_worker(request)
         store = request.app.state.store
+        found, wait = benchmarks_answer(store, uploader, player)
         measured = {}
-        for found in reversed(benchmarks_for(store, uploader, player)):   # oldest first, so the latest wins
-            if found.get("gear") and found.get("damage_limit") is not None:
-                measured[(found.get("job"), found["gear"])] = found["damage_limit"]
-        return {"jobs": gear_sets(store.gear_usage(uploader, player), store.gear_pieces(uploader), store.items(), measured)}
-
-    loadout_cache = {}
+        for bench in reversed(found):   # oldest first, so the latest wins
+            if bench.get("gear") and bench.get("damage_limit") is not None:
+                measured[(bench.get("job"), bench["gear"])] = bench["damage_limit"]
+        jobs = gear_sets(store.gear_usage(uploader, player), store.gear_pieces(uploader), store.items(), measured)
+        return dict({"jobs": jobs}, **({"building": wait} if wait else {}))
 
     @app.get("/api/loadouts")
     def player_loadouts(request: Request, uploader: str, player: str | None = None):
         """The buff states this player has been logged in, with their Attack and Accuracy in each:
-        what the fight planner offers instead of asking for numbers."""
+        what the fight planner offers instead of asking for numbers. Reused for REPORT_TTL seconds
+        while rows keep arriving."""
         own(request, uploader)
         store = request.app.state.store
-        sig = (store.count(), store.revision())
-        cached = loadout_cache.get((uploader, player))
-        if cached is None or (cached[0] != sig and time.time() - cached[2] >= REPORT_TTL):
-            rows, _ = fill_accuracy(store.query(["ws", "melee", "melee_miss", "state"], uploader=uploader))
-            if len(loadout_cache) > 200:
-                loadout_cache.clear()
-            cached = loadout_cache[(uploader, player)] = (sig, loadouts(rows, player), time.time())
-        return cached[1]
+        key, current = f"{uploader}\n{player or ''}", "%d:%d:" % signature(store)
+        fresh = lambda found: found is not None and (found[0].startswith(current)
+                                                     or time.time() - float(found[0].rsplit(":", 1)[1]) < REPORT_TTL)
+        saved = store.saved_get("loadouts", key)
+        if fresh(saved):
+            return saved[1]
+        job = wait_for(store, ask(store, "loadouts", key, [uploader, player], sig=current))
+        again = store.saved_get("loadouts", key) or saved
+        if again is not None:
+            return again[1] if fresh(again) else dict(again[1], building=building(store, job) or starting)
+        return {"building": building(store, job) or starting}
 
     @app.get("/", response_class=HTMLResponse)
     def home():

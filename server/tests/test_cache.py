@@ -2,6 +2,8 @@ import time
 
 from fastapi.testclient import TestClient
 
+import sortielog.engine as engine_module
+
 from sortielog.model import fit_defense
 from sortielog.rates import debuff_rates
 from sortielog.store import Store
@@ -57,8 +59,8 @@ def test_restart_serves_saved_analysis_without_refitting(tmp_path, monkeypatch):
         client.post("/ingest", json=rows)
         first = wait_for_analysis(client)
     calls = []
-    real = app_module.analyze
-    monkeypatch.setattr(app_module, "analyze", lambda *a, **k: calls.append(1) or real(*a, **k))
+    real = engine_module.analyze
+    monkeypatch.setattr(engine_module, "analyze", lambda *a, **k: calls.append(1) or real(*a, **k))
     with TestClient(app_module.create_app(db_path=path, udp_port=0, keys={}, tp_bonus={})) as client:
         again = client.get("/api/analysis").json()
         time.sleep(0.3)
@@ -78,16 +80,28 @@ def test_unfitted_filter_shows_all_data_result_meanwhile(tmp_path):
         assert first.get("fallback") == "all data" and first["rows"] == full["rows"]
 
 
-def test_fits_can_run_in_their_own_process(tmp_path):
+def test_the_engine_can_run_in_its_own_process(tmp_path):
+    """The Docker setup: the web app only asks, `python -m sortielog.engine` does the work."""
+    import os
+    import subprocess
+    import sys
     import sortielog.app as app_module
     from tests.test_sortielog import wait_for_analysis
+    path = str(tmp_path / "p.db")
     rows = [{"kind": "melee", "is_me": 1, "actor": "Kalali", "target": "Bat", "damage": 100, "session": "s",
              "seq": i, "t": time.time()} for i in range(5)]
-    app = app_module.create_app(db_path=str(tmp_path / "p.db"), udp_port=0, keys={}, tp_bonus={}, fit_process=True)
+    app = app_module.create_app(db_path=path, udp_port=0, keys={}, tp_bonus={}, engine="external", job_wait=0)
     with TestClient(app) as client:
         client.post("/ingest", json=rows)
-        full = wait_for_analysis(client)
-        assert full["rows"] == 5 and full.get("status") != "error"
+        assert client.get("/api/analysis").json()["status"] == "fitting"   # nothing runs it yet
+        engine = subprocess.Popen([sys.executable, "-m", "sortielog.engine"], env=dict(os.environ, SORTIELOG_DB=path),
+                                  cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        try:
+            full = wait_for_analysis(client)
+            assert full["rows"] == 5 and full.get("status") != "error"
+        finally:
+            engine.terminate()
+            engine.wait(10)
 
 
 def test_a_locked_def_fit_closes_the_monster_for_everyone(tmp_path):

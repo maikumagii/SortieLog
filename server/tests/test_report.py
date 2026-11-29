@@ -2,6 +2,8 @@ import time
 
 from fastapi.testclient import TestClient
 
+import sortielog.engine as engine_module
+
 from sortielog.report import build_report
 
 PROFILE = {"target": "Locus Dire Bat", "def": 1322.5, "eva": 1200.0, "eva_max": None, "level_diff": 0,
@@ -199,8 +201,8 @@ def test_a_finished_run_is_read_back_not_rebuilt(tmp_path, monkeypatch):
     import sortielog.app as app_module
     from sortielog.store import Store
     built, listed = [], []
-    real_report, real_runs = app_module.build_target, Store.runs
-    monkeypatch.setattr(app_module, "build_target", lambda *a, **k: built.append(1) or real_report(*a, **k))
+    real_report, real_runs = engine_module.build_target, Store.runs
+    monkeypatch.setattr(engine_module, "build_target", lambda *a, **k: built.append(1) or real_report(*a, **k))
     monkeypatch.setattr(Store, "runs", lambda self, *a, **k: listed.append(a) or real_runs(self, *a, **k))
     now = time.time()
     make = lambda: app_module.create_app(db_path=str(tmp_path / "f.db"), udp_port=0, keys={"k1": "kalali", "k2": "friend"}, tp_bonus={})
@@ -332,8 +334,8 @@ def test_families_are_looked_up_once_and_kept(tmp_path):
 def test_a_run_is_served_in_pieces_and_only_the_changed_monster_is_rebuilt(tmp_path, monkeypatch):
     import sortielog.app as app_module
     built = []
-    real = app_module.build_target
-    monkeypatch.setattr(app_module, "build_target", lambda label, *a, **k: built.append(label) or real(label, *a, **k))
+    real = engine_module.build_target
+    monkeypatch.setattr(engine_module, "build_target", lambda label, *a, **k: built.append(label) or real(label, *a, **k))
     now = time.time()
     rows = [swing(i, t=now + i) for i in range(6)] + [swing(i, t=now + i, target="Leech", target_id=2) for i in range(6, 10)]
     ask = {"uploader": "kalali", "session": "s~1"}
@@ -630,7 +632,7 @@ def test_report_reads_only_new_rows_once_a_run_is_prepared(tmp_path, caplog, mon
     for r in rows:
         r.pop("id")
     extended = []
-    monkeypatch.setattr(app_module, "extend_run", lambda *a, **k: extended.append(extend_run(*a, **k)) or extended[-1])
+    monkeypatch.setattr(engine_module, "extend_run", lambda *a, **k: extended.append(extend_run(*a, **k)) or extended[-1])
     params = {"uploader": "kalali", "session": "s"}
     with TestClient(app_module.create_app(db_path=str(tmp_path / "p.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
         client.post("/ingest", json=rows[:300], headers={"X-Token": "k1"})

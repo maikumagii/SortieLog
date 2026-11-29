@@ -370,9 +370,11 @@ def run_overview(prep):
     return out
 
 
-def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
-    """One monster's card: where this player's hits on it sat against the caps, and what to change."""
+def build_target(label, group, profiles, level_diff=0, modes=None, player=None, on_step=None):
+    """One monster's card: where this player's hits on it sat against the caps, and what to change.
+    on_step(done, total), if given, is told how far along it is: three passes over the rows."""
     modes = dict(DEFAULT_MODES, **(modes or {}))
+    step, size = on_step or (lambda done, total: None), len(group)
     profile = profiles.get(label) or profiles.get(group[0].get("target"))
     level = (profile or {}).get("level_diff") or level_diff or 0
     entry = {"target": label, "start": min(r["t"] for r in group if r.get("t")),
@@ -383,6 +385,7 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
     weapon_class = WEAPON_CLASS.get(Counter(r.get("weapon") or "" for r in group).most_common(1)[0][0], "1h")
     entry["weapon_class"] = weapon_class
     entry["conditions"] = conditions(group, profile)
+    step(size, 3 * size)
     if profile:
         entry["known"] = {k: profile.get(k) for k in ("def", "def_low", "def_high", "def_confidence", "def_status",
                                                       "eva", "eva_max", "eva_status", "confident",
@@ -396,6 +399,7 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
               if r["kind"] == "ws" and r.get("attack") and r.get("ws") not in MAGIC_WS]
         melee = [_attack_sample(r, profile, correction, aria) for r in group
                  if r["kind"] in ("melee", "melee_miss", "state") and r.get("attack")]
+        step(2 * size, 3 * size)
         entry["ws"], entry["melee"] = _attack_section(ws), _attack_section(melee)
         hits = [r for r in group if r["kind"] == "ws" and r.get("damage") and r.get("ws") not in MAGIC_WS]
         ws_stats = {"n": len(hits), "damage_capped": sum(1 for r in hits if r["damage"] >= DAMAGE_CAP)} if hits else None
@@ -441,7 +445,9 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
     if evasion is not None:
         shift = 2 * level
         samples = {"main": [], "off": []}
-        for r in group:
+        for i, r in enumerate(group):
+            if i % 250 == 0:
+                step(2 * size + i, 3 * size)
             if r["kind"] not in ("melee", "melee_miss", "state"):
                 continue
             found = []
@@ -488,6 +494,7 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
                     "The advice here is based on other players' numbers.", "fix": how})
     order = {"warn": 0, "good": 1, "info": 2}
     entry["suggestions"].sort(key=lambda s: order[s["level"]])
+    step(3 * size, 3 * size)
     return entry
 
 

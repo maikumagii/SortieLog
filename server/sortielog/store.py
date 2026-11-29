@@ -66,6 +66,15 @@ class Store:
             self._conn.execute("CREATE TABLE IF NOT EXISTS web_sessions (hash TEXT PRIMARY KEY, account TEXT, expires REAL)")
             self._conn.execute("CREATE TABLE IF NOT EXISTS run_slugs (slug TEXT PRIMARY KEY, uploader TEXT, run TEXT, "
                                "UNIQUE (uploader, run))")
+            # The engine's work: what the web app asked for, and how far along it is. One row per
+            # piece of work (kind, key), kept after it's done so asking again is an update.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, kind TEXT, key TEXT, args TEXT, "
+                               "lane TEXT, state TEXT, again INTEGER DEFAULT 0, stage TEXT, fraction REAL DEFAULT 0, "
+                               "units INTEGER, eta REAL, requested REAL, started REAL, updated REAL, finished REAL, "
+                               "seconds REAL, error TEXT, UNIQUE (kind, key))")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS jobs_waiting ON jobs(state, lane, requested)")
+            if "sig" not in {r[1] for r in self._conn.execute("PRAGMA table_info(jobs)")}:
+                self._conn.execute("ALTER TABLE jobs ADD COLUMN sig TEXT")
             self._conn.commit()
         self.rejected = 0
         self._foods = self._items = None
@@ -486,6 +495,120 @@ class Store:
 
     def locked_fits(self):
         return self._conn.execute("SELECT key, n, locked_n, saved FROM fit_cache WHERE locked = 1 ORDER BY key").fetchall()
+
+    def result_meta(self, key):
+        """((rows, revision), saved) of a saved analysis, without reading its result."""
+        row = self._conn.execute("SELECT count, revision, saved FROM analysis_cache WHERE key = ?", [key]).fetchone()
+        return ((row[0], row[1]), row[2]) if row else None
+
+    def load_result(self, key):
+        row = self._conn.execute("SELECT count, revision, saved, result FROM analysis_cache WHERE key = ?", [key]).fetchone()
+        return ((row[0], row[1]), row[2], json.loads(row[3])) if row else None
+
+    # ---- jobs: the queue between the web app and the engine
+    # A job is asked for by (kind, key), with sig: what the asker wants it built from (row counts
+    # and the like). Asking for one that's waiting changes nothing, except that a page waiting on
+    # it moves it to the "now" lane. Asking for one that's running with a different sig marks it
+    # to run once more when it's done, since the data moved on after it started.
+
+    _JOB_COLUMNS = ("id, kind, key, args, lane, state, again, stage, fraction, units, eta, requested, started, "
+                    "updated, finished, seconds, error, sig")
+
+    def _job(self, row):
+        if row is None:
+            return None
+        job = dict(zip([c.strip() for c in self._JOB_COLUMNS.split(",")], row))
+        job["args"] = json.loads(job["args"]) if job["args"] else None
+        return job
+
+    def job_request(self, kind, key, args=None, lane="background", units=None, sig=None):
+        """Asks for a job; returns it as it now stands."""
+        now = time.time()
+        with self._write:
+            conn = self._conn
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                found = self._job(conn.execute(f"SELECT {self._JOB_COLUMNS} FROM jobs WHERE kind = ? AND key = ?",
+                                               [kind, key]).fetchone())
+                if found is None:
+                    conn.execute("INSERT INTO jobs (kind, key, args, lane, state, units, requested, updated, sig) "
+                                 "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)", [kind, key, json.dumps(args), lane, units, now, now, sig])
+                elif found["state"] == "queued":
+                    conn.execute("UPDATE jobs SET lane = CASE WHEN ? = 'now' THEN 'now' ELSE lane END, args = ?, sig = ? "
+                                 "WHERE id = ?", [lane, json.dumps(args), sig, found["id"]])
+                elif found["state"] == "running":
+                    if sig != found["sig"]:
+                        conn.execute("UPDATE jobs SET again = 1, args = ?, sig = ? WHERE id = ?", [json.dumps(args), sig, found["id"]])
+                elif found["state"] == "error" and now - (found["finished"] or 0) < 30:
+                    pass   # it just failed: don't ask again in a loop
+                else:   # done (or failed a while ago): run it again
+                    conn.execute("UPDATE jobs SET state = 'queued', lane = ?, args = ?, units = COALESCE(?, units), sig = ?, "
+                                 "requested = ?, updated = ?, stage = NULL, fraction = 0, eta = NULL, error = NULL "
+                                 "WHERE id = ?", [lane, json.dumps(args), units, sig, now, now, found["id"]])
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        return self.job_get(kind, key)
+
+    def job_get(self, kind, key):
+        return self._job(self._conn.execute(f"SELECT {self._JOB_COLUMNS} FROM jobs WHERE kind = ? AND key = ?",
+                                            [kind, key]).fetchone())
+
+    def job_claim(self, lane):
+        """Takes the oldest waiting job in this lane and marks it running, or returns None."""
+        now = time.time()
+        with self._write:
+            conn = self._conn
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(f"SELECT {self._JOB_COLUMNS} FROM jobs WHERE state = 'queued' AND lane = ? "
+                                   "ORDER BY requested LIMIT 1", [lane]).fetchone()
+                if row is not None:
+                    conn.execute("UPDATE jobs SET state = 'running', again = 0, started = ?, updated = ?, stage = NULL, "
+                                 "fraction = 0, eta = NULL WHERE id = ?", [now, now, row[0]])
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        job = self._job(row)
+        if job:
+            job.update(state="running", started=now)
+        return job
+
+    def job_progress(self, job_id, stage, fraction, eta, units=None):
+        with self._write:
+            self._conn.execute("UPDATE jobs SET stage = ?, fraction = ?, eta = ?, units = COALESCE(?, units), updated = ? "
+                               "WHERE id = ?", [stage, fraction, eta, units, time.time(), job_id])
+            self._conn.commit()
+
+    def job_finish(self, job_id, error=None):
+        """Done (or failed). One asked for again while it ran goes back in the queue, keeping its lane."""
+        now = time.time()
+        with self._write:
+            self._conn.execute(
+                "UPDATE jobs SET state = CASE WHEN again = 1 THEN 'queued' WHEN ? IS NULL THEN 'done' ELSE 'error' END, "
+                "requested = CASE WHEN again = 1 THEN ? ELSE requested END, again = 0, finished = ?, "
+                "seconds = ? - started, error = ?, fraction = CASE WHEN ? IS NULL THEN 1 ELSE fraction END, eta = 0, "
+                "updated = ? WHERE id = ?", [error, now, now, now, error, error, now, job_id])
+            self._conn.commit()
+
+    def jobs_active(self):
+        """Waiting and running jobs, running first, then in the order they'll run."""
+        rows = self._conn.execute(f"SELECT {self._JOB_COLUMNS} FROM jobs WHERE state IN ('queued', 'running') "
+                                  "ORDER BY state = 'queued', requested").fetchall()
+        return [self._job(r) for r in rows]
+
+    def jobs_recent(self, limit=20):
+        rows = self._conn.execute(f"SELECT {self._JOB_COLUMNS} FROM jobs WHERE state IN ('done', 'error') "
+                                  "ORDER BY finished DESC LIMIT ?", [limit]).fetchall()
+        return [self._job(r) for r in rows]
+
+    def jobs_reset(self):
+        """At the engine's start: whatever was running when it stopped runs again."""
+        with self._write:
+            self._conn.execute("UPDATE jobs SET state = 'queued', again = 0 WHERE state = 'running'")
+            self._conn.commit()
 
     def count(self):
         return self._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]

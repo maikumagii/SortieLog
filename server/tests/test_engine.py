@@ -1,0 +1,98 @@
+import time
+
+from fastapi.testclient import TestClient
+
+import sortielog.app as app_module
+import sortielog.engine as engine_module
+from sortielog.engine import Engine, Progress, Settings
+from sortielog.store import Store
+from tests.test_report import swing
+
+
+def test_a_job_is_asked_for_once_and_a_waiting_page_moves_it_up(tmp_path):
+    store = Store(str(tmp_path / "j.db"))
+    first = store.job_request("monster", "k", ["a"], lane="background", sig="1")
+    again = store.job_request("monster", "k", ["a"], lane="now", sig="1")
+    assert first["id"] == again["id"] and again["state"] == "queued" and again["lane"] == "now"
+    assert store.job_claim("background") is None and store.job_claim("now")["key"] == "k"
+    # Asked for again while running: only when what it should be built from has moved on.
+    assert store.job_request("monster", "k", ["a"], lane="now", sig="1")["again"] == 0
+    assert store.job_request("monster", "k", ["a"], lane="now", sig="2")["again"] == 1
+    store.job_finish(again["id"])
+    assert store.job_get("monster", "k")["state"] == "queued"   # once more, for the newer data
+    store.job_finish(store.job_claim("now")["id"])
+    assert store.job_get("monster", "k")["state"] == "done"
+    store.close()
+
+
+def test_a_failed_job_is_not_asked_for_again_straight_away(tmp_path):
+    store = Store(str(tmp_path / "e.db"))
+    job = store.job_request("fit", "k", [None, None, None, None])
+    store.job_finish(store.job_claim("background")["id"], "broke")
+    assert store.job_request("fit", "k", [None, None, None, None])["state"] == "error"
+    store.close()
+
+
+def test_jobs_that_were_running_when_the_engine_stopped_run_again(tmp_path):
+    store = Store(str(tmp_path / "r.db"))
+    store.job_request("overview", "k", ["kalali", "s"], lane="now")
+    assert store.job_claim("now")["state"] == "running"
+    store.jobs_reset()
+    assert store.job_get("overview", "k")["state"] == "queued" and store.job_claim("now") is not None
+    store.close()
+
+
+def test_progress_never_goes_backwards_and_says_how_long_is_left(tmp_path):
+    store = Store(str(tmp_path / "p.db"))
+    job = store.job_request("monster", "k", ["a"], lane="now", units=1000)
+    job = store.job_claim("now")
+    store.saved_put("rate", "monster", "", 0.01)   # 10 ms a row last time: 10 s for this one
+    progress = Progress(store, job)
+    progress.update(0.0, "reading the run's rows", force=True)
+    assert 9 <= store.job_get("monster", "k")["eta"] <= 10
+    progress.update(0.5, force=True)
+    progress.update(0.3, force=True)
+    found = store.job_get("monster", "k")
+    assert found["fraction"] == 0.5 and found["stage"] == "reading the run's rows" and found["eta"] is not None
+    part = progress.part(0.5, 1.0, "working out Locus Dire Bat")
+    part(50, 100)
+    progress.update(progress.fraction, force=True)
+    assert store.job_get("monster", "k")["fraction"] == 0.75
+    progress.learn()
+    assert store.saved_get("rate", "monster")[1] < 0.01   # this one went faster, so the next estimate is lower
+    store.close()
+
+
+def test_a_report_answers_with_its_progress_and_then_with_the_cards(tmp_path):
+    rows = [swing(i, t=time.time() + i) for i in range(8)]
+    app = app_module.create_app(db_path=str(tmp_path / "b.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={},
+                                engine="external", job_wait=0)   # nothing runs the jobs until the test does
+    ask = {"uploader": "kalali", "session": "s~1"}
+    with TestClient(app) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        overview = client.get("/api/report/overview", params=ask).json()
+        assert overview["building"]["state"] == "queued" and overview["monsters"] == []
+        monster = client.get("/api/report/monster", params=dict(ask, target="Locus Dire Bat")).json()
+        assert monster["entries"] == [] and monster["building"]["fraction"] == 0.0
+        store = client.app.state.store
+        engine = Engine(store, Settings(store._path, {}, 0, False))
+        while engine.run_one("now") or engine.run_one("background"):
+            pass
+        overview = client.get("/api/report/overview", params=ask).json()
+        assert overview["building"] is None and overview["rows"] == 8
+        (bat,) = client.get("/api/report/monster", params=dict(ask, target="Locus Dire Bat")).json()["entries"]
+        assert bat["swings"] == 8
+        jobs = client.get("/api/timings").json()["recent_jobs"]
+        assert {"overview", "monster"} <= {j["kind"] for j in jobs}
+
+
+def test_a_web_request_never_prepares_a_run_itself(tmp_path, monkeypatch):
+    import threading
+    prepared_in = []
+    real = engine_module.prepare_run
+    monkeypatch.setattr(engine_module, "prepare_run",
+                        lambda *a, **k: prepared_in.append(threading.current_thread().name) or real(*a, **k))
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "w.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=[swing(i, t=time.time() + i) for i in range(8)], headers={"X-Token": "k1"})
+        assert client.get("/api/report", params={"uploader": "kalali", "session": "s~1"}).json()["targets"]
+    assert prepared_in and all(name.startswith("engine-") for name in prepared_in)

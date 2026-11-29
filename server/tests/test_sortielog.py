@@ -5,6 +5,8 @@ import time
 
 from fastapi.testclient import TestClient
 
+import sortielog.engine as engine_module
+
 from sortielog.analysis import analyze, ftp_at, parse_tp_bonus
 from sortielog.app import create_app, parse_keys
 from sortielog.schema import COLUMNS, normalize
@@ -205,7 +207,7 @@ def test_analysis_never_computes_in_the_request_and_fits_once(tmp_path, monkeypa
         release.wait(5)
         return {"targets": [], "def_fits": [], "eva_fits": [], "ws": [], "melee": []}
 
-    monkeypatch.setattr(app_module, "analyze", slow_analyze)
+    monkeypatch.setattr(engine_module, "analyze", slow_analyze)
     app = create_app(db_path=str(tmp_path / "c.db"), udp_port=0, keys={}, tp_bonus={})
     with TestClient(app) as client:
         client.post("/ingest", json={"kind": "melee", "session": "s", "seq": 1, "damage": 5})
