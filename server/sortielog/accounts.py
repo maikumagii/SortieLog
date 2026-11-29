@@ -6,7 +6,7 @@ their own characters.
 
     passwords   scrypt with a random 16-byte salt per account, stored as
                 "scrypt$<n>$<r>$<p>$<salt hex>$<hash hex>". Never stored or logged in the clear.
-    keys        what the addon sends ("slk_..."). Only its SHA-256 is stored, so a key is shown
+    keys        what the addon sends ("srt-..."). Only its SHA-256 is stored, so a key is shown
                 once, when it's made; a lost one is replaced, not recovered.
     sign-ins    a random token in an HttpOnly cookie; only its SHA-256 is stored.
     run links   a random slug per run, so a run can be shared by link but not found by guessing.
@@ -53,8 +53,15 @@ def digest(secret):
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
 
+# Keys get typed into the game by hand, so they use lower-case letters and digits only, without
+# the ones that are mistaken for each other: no i, l or 1, and no o or 0. In groups of four.
+KEY_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+KEY_GROUPS = 6   # 24 characters from 31: about 119 random bits
+
+
 def new_key():
-    return "slk_" + secrets.token_urlsafe(24)
+    groups = ["".join(secrets.choice(KEY_ALPHABET) for _ in range(4)) for _ in range(KEY_GROUPS)]
+    return "srt-" + "-".join(groups)   # the prefix follows the same rule: "slk_" had an l in it
 
 
 def new_session():

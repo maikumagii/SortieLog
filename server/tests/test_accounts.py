@@ -19,6 +19,11 @@ def test_passwords_are_salted_and_never_kept_in_the_clear():
     assert not check_password("wrong horse", first) and not check_password("x", "garbage")
     assert clean_name(" Kalali ") == "kalali" and clean_name("a b") is None and clean_name("admin") is None and clean_name("xy") is None
     assert len(digest("slk_abc")) == 64
+    import re
+    from sortielog.accounts import new_key
+    keys = [new_key() for _ in range(300)]
+    assert all(re.fullmatch(r"srt-([a-z2-9]{4}-){5}[a-z2-9]{4}", key) for key in keys) and len(set(keys)) == 300
+    assert not set("".join(keys)) & set("il1o0")      # nothing that reads as something else when typed by hand, prefix included
 
 
 def test_an_account_signs_up_gets_a_key_and_sees_only_its_own_characters(tmp_path):
@@ -27,7 +32,7 @@ def test_an_account_signs_up_gets_a_key_and_sees_only_its_own_characters(tmp_pat
         assert kalali.get("/api/me").json() == {"accounts": True, "account": None, "characters": [], "has_key": False, "signup": "open"}
         assert kalali.post("/api/account/signup", json={"name": "Kalali", "password": "short"}).status_code == 400
         made = kalali.post("/api/account/signup", json={"name": "Kalali", "password": "correct horse"}).json()
-        assert made["account"] == "kalali" and made["key"].startswith("slk_")
+        assert made["account"] == "kalali" and made["key"].startswith("srt-")
         assert kalali.post("/api/account/signup", json={"name": "kalali", "password": "another one"}).status_code == 409
         other = friend.post("/api/account/signup", json={"name": "friend", "password": "battery staple"}).json()
 

@@ -670,6 +670,9 @@ to fill up.
   - *Passwords* are kept only as a salted scrypt hash (a fresh 16-byte salt per account).
   - *Upload keys* are made on the account page or in Set Up and shown once; the server keeps
     only a SHA-256 of them. A lost key is replaced, and the old one stops working.
+    A key looks like `srt-k7mw-3hqd-x9pa-…`: lower-case letters and digits in groups of four,
+    with no i, l, 1, o or 0, so it can be typed into the game without guessing which is which.
+    Keys made before that change keep working; make a new one if yours is hard to read.
   - *Signing in* sets an HttpOnly cookie; only its hash is stored. Sign-in and sign-up are
     limited to 10 tries per 10 minutes from one address.
   - *A forgotten password* is reset on the sign-in page with the account name and the upload
