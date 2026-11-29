@@ -440,3 +440,58 @@ def test_dynamis_runs_are_split_into_waves_with_trash_apart_from_bosses():
     overview = run_overview(prepare_run(rows, {}))
     assert overview["event"] == "Dynamis - Divergence"
     assert {m["name"]: m["role"] for m in overview["monsters"]} == {"Volte Monk": "trash", "Disjoined Mithra": "boss"}
+
+
+def test_healing_done_and_damage_taken_are_summed_per_character():
+    from sortielog.conditions import group_support
+    row = lambda kind, actor, damage, detail, **extra: dict({"kind": kind, "actor": actor, "damage": damage, "detail": detail, "is_me": 0}, **extra)
+    rows = [row("party_heal", "Rdm", 750, "source=magic;swings=2;hits=2;best=450;seconds=4;name=Cure IV;to=Dnc"),
+            row("party_heal", "Rdm", 300, "source=magic;swings=1;hits=1;best=300;seconds=0;name=Cure III;to=Kalali"),
+            row("party_heal", "Kalali", 120, "source=ability;swings=1;hits=1;best=120;seconds=0;name=Curing Waltz III;to=Kalali", is_me=1),
+            row("party_taken", "Dnc", 1100, "source=melee;swings=5;hits=2;best=800;seconds=9;blocked=1;evaded=1;parried=1;shadows=1", target="Aminon", crit=1),
+            row("party_taken", "Dnc", 1400, "source=magic;swings=1;hits=1;best=1400;seconds=0;name=Thunder VI", target="Aminon"),
+            row("party_taken", "Dnc", 900, "source=ability;swings=1;hits=1;best=900;seconds=0;name=Flame Breath", target="Aminon"),
+            row("party_taken", "Dnc", 600, "source=ability;swings=1;hits=1;best=600;seconds=0;name=Dread Dive", target="Aminon"),
+            row("party_taken", "Dnc", 700, "source=ability;swings=1;hits=1;best=700;seconds=0;name=Sickle Slash", target="Skomora")]
+    found = group_support(rows)
+    healers = {p["player"]: p for p in found["healing"]["players"]}
+    assert found["healing"]["total"] == 1170 and healers["Rdm"]["healed"] == 1050 and healers["Rdm"]["casts"] == 3
+    assert [(s["name"], s["healed"]) for s in healers["Rdm"]["spells"]] == [("Cure IV", 750), ("Cure III", 300)]
+    assert healers["Rdm"]["to"] == [{"name": "Dnc", "healed": 750}, {"name": "Kalali", "healed": 300}] and healers["Kalali"]["me"]
+    (dnc,) = found["taken"]["players"]
+    assert dnc["damage"] == 4700 and (dnc["swings"], dnc["hits"], dnc["crits"], dnc["best"]) == (9, 6, 1, 1400)
+    assert dnc["outcomes"] == {"blocked": 1, "evaded": 1, "parried": 1, "shadows": 1}
+    assert dnc["monsters"] == [{"name": "Aminon", "damage": 4000}, {"name": "Skomora", "damage": 700}]
+    assert group_support([swing(1)]) is None
+
+    # sorted into physical, magic, breath, and uncategorized for what nobody has classified
+    from sortielog.families import damage_type, parse_ability
+    known = {"Sickle Slash": {"type": "physical"}}
+    kinds = {a["name"] or a["source"]: damage_type(a["source"], a["name"], known) for a in dnc["attacks"]}
+    assert kinds == {"melee": "physical", "Thunder VI": "magic", "Flame Breath": "breath", "Dread Dive": "uncategorized", "Sickle Slash": "physical"}
+    assert parse_ability("{{Blue Magic\n|class=damage\n|type=Physical\n|damage=H2H\n}}") == {"type": "physical"}
+    assert parse_ability("{{Blue Magic\n|class=nuke\n|type=Magical\n}}") == {"type": "magic"}
+    assert parse_ability("{{Blue Magic\n|class=breath\n|type=Magical\n}}") == {"type": "breath"} and parse_ability("nothing here") == {}
+
+
+def test_the_run_overview_serves_damage_taken_by_type(tmp_path):
+    import sortielog.app as app_module
+    from sortielog.admin import main
+    now = time.time()
+    rows = [swing(i, t=now + i) for i in range(6)]
+    rows.append(dict(swing(10, t=now + 10), kind="party_taken", damage=900, crit=0, detail="source=ability;swings=1;hits=1;best=900;seconds=0;name=Dread Dive"))
+    rows.append(dict(swing(11, t=now + 11), kind="party_taken", damage=400, crit=0, detail="source=melee;swings=3;hits=2;best=250;seconds=5;evaded=1"))
+    rows.append(dict(swing(12, t=now + 12), kind="party_heal", damage=500, crit=0, target=None, target_id=None,
+                     detail="source=magic;swings=1;hits=1;best=500;seconds=0;name=Cure IV;to=Kalali"))
+    path = str(tmp_path / "sup.db")
+    with TestClient(app_module.create_app(db_path=path, udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        ask = {"uploader": "kalali", "session": "s~1"}
+        (me,) = client.get("/api/report/overview", params=ask).json()["support"]["taken"]["players"]
+        assert me["by_type"] == {"physical": 400, "magic": 0, "breath": 0, "uncategorized": 900}
+        assert main(["--db", path, "set-ability-type", "--name", "Dread Dive", "--type", "physical"]) == 0
+        again = client.get("/api/report/overview", params=ask).json()["support"]
+        assert again["taken"]["players"][0]["by_type"]["physical"] == 1300 and again["healing"]["total"] == 500   # no rebuild needed
+        assert again["taken"]["players"][0]["swings"] == 4       # the monster card's own counts are untouched by these rows
+        (target,) = client.get("/api/report", params=ask).json()["targets"]
+        assert target["swings"] == 6

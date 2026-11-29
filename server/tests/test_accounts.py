@@ -1,0 +1,123 @@
+import time
+
+from fastapi.testclient import TestClient
+
+import sortielog.app as app_module
+from sortielog.accounts import check_password, clean_name, digest, hash_password
+from tests.test_report import swing
+
+
+def make(tmp_path, **options):
+    return app_module.create_app(db_path=str(tmp_path / "acc.db"), udp_port=0, keys=options.pop("keys", {}), tp_bonus={},
+                                 accounts=True, **options)
+
+
+def test_passwords_are_salted_and_never_kept_in_the_clear():
+    first, second = hash_password("correct horse"), hash_password("correct horse")
+    assert first != second and "correct horse" not in first and first.startswith("scrypt$")      # a fresh salt each time
+    assert check_password("correct horse", first) and check_password("correct horse", second)
+    assert not check_password("wrong horse", first) and not check_password("x", "garbage")
+    assert clean_name(" Kalali ") == "kalali" and clean_name("a b") is None and clean_name("admin") is None and clean_name("xy") is None
+    assert len(digest("slk_abc")) == 64
+
+
+def test_an_account_signs_up_gets_a_key_and_sees_only_its_own_characters(tmp_path):
+    now = time.time()
+    with TestClient(make(tmp_path)) as kalali, TestClient(kalali.app) as friend, TestClient(kalali.app) as stranger:
+        assert kalali.get("/api/me").json() == {"accounts": True, "account": None, "characters": [], "has_key": False, "signup": "open"}
+        assert kalali.post("/api/account/signup", json={"name": "Kalali", "password": "short"}).status_code == 400
+        made = kalali.post("/api/account/signup", json={"name": "Kalali", "password": "correct horse"}).json()
+        assert made["account"] == "kalali" and made["key"].startswith("slk_")
+        assert kalali.post("/api/account/signup", json={"name": "kalali", "password": "another one"}).status_code == 409
+        other = friend.post("/api/account/signup", json={"name": "friend", "password": "battery staple"}).json()
+
+        # the addon uploads with the key; a made-up key is refused
+        assert kalali.post("/ingest", json=[swing(i, t=now + i) for i in range(8)], headers={"X-Token": "slk_nope"}).status_code == 401
+        assert kalali.post("/ingest", json=[swing(i, t=now + i) for i in range(8)], headers={"X-Token": made["key"]}).json() == {"accepted": 8}
+        friend.post("/ingest", json=[swing(i, t=now + i, actor="Valsur", session="f") for i in range(5)], headers={"X-Token": other["key"]})
+
+        assert kalali.get("/api/me").json()["characters"] == ["Kalali"]
+        assert [p["player"] for p in kalali.get("/api/players").json()] == ["Kalali"]
+        assert [p["player"] for p in friend.get("/api/players").json()] == ["Valsur"]
+        assert stranger.get("/api/players").json() == []                      # signed out: nobody's characters
+        assert stranger.get("/api/runs").status_code == 401
+        assert stranger.get("/api/events").status_code == 401
+        (run,) = kalali.get("/api/runs").json()
+        assert run["uploader"] == "kalali" and len(run["slug"]) >= 12 and run["slug"] != run["session"]
+        assert kalali.get("/api/runs").json()[0]["slug"] == run["slug"]       # the link stays the same
+
+        # a run opens for anyone holding its link, and not by guessing who and when
+        shared = stranger.get("/api/report/overview", params={"run": run["slug"]}).json()
+        assert shared["player"] == "Kalali"
+        assert stranger.get("/api/report/monster", params={"run": run["slug"], "target": "Locus Dire Bat"}).json()["entries"][0]["swings"] == 8
+        assert stranger.get("/api/report/overview", params={"run": "not-a-real-link"}).status_code == 404
+        assert stranger.get("/api/report/overview", params={"uploader": "kalali", "session": run["session"]}).status_code == 401
+        assert friend.get("/api/report/overview", params={"uploader": "kalali", "session": run["session"]}).status_code == 403
+        assert kalali.get("/api/report/overview", params={"uploader": "kalali", "session": run["session"]}).status_code == 200
+        assert friend.get("/api/benchmark", params={"uploader": "kalali"}).status_code == 403
+        assert stranger.get("/api/profiles").status_code == 200               # the bestiary stays open to everyone
+
+
+def test_signing_in_out_changing_password_and_replacing_the_key(tmp_path):
+    with TestClient(make(tmp_path)) as client, TestClient(client.app) as elsewhere:
+        first = client.post("/api/account/signup", json={"name": "kalali", "password": "correct horse"}).json()["key"]
+        assert client.post("/api/account/signout").json() == {"account": None} and client.get("/api/me").json()["account"] is None
+        assert elsewhere.post("/api/account/signin", json={"name": "kalali", "password": "wrong horse"}).status_code == 401
+        assert elsewhere.post("/api/account/signin", json={"name": "nobody", "password": "correct horse"}).status_code == 401
+        assert elsewhere.post("/api/account/signin", json={"name": "KALALI", "password": "correct horse"}).json() == {"account": "kalali"}
+        assert elsewhere.get("/api/me").json()["has_key"] is True
+        second = elsewhere.post("/api/account/key").json()["key"]
+        assert second != first and client.get("/api/whoami", headers={"X-Token": first}).status_code == 401
+        assert client.get("/api/whoami", headers={"X-Token": second}).json()["uploader"] == "kalali"
+        assert client.post("/api/account/key").status_code == 401             # not signed in on this browser
+        assert elsewhere.post("/api/account/password", json={"current": "nope", "new": "tr0ubadour and 3"}).status_code == 401
+        assert elsewhere.post("/api/account/password", json={"current": "correct horse", "new": "tr0ubadour and 3"}).status_code == 200
+        assert elsewhere.get("/api/me").json()["account"] == "kalali"         # still signed in here
+        assert client.post("/api/account/signin", json={"name": "kalali", "password": "correct horse"}).status_code == 401
+        assert client.post("/api/account/signin", json={"name": "kalali", "password": "tr0ubadour and 3"}).status_code == 200
+        stored = client.app.state.store.account("kalali")
+        assert "tr0ubadour" not in stored["password"] and second not in stored["key_hash"]
+
+
+def test_a_name_with_uploads_can_only_be_claimed_with_its_key_and_guessing_is_slowed(tmp_path):
+    with TestClient(make(tmp_path, keys={"oldkey": "kalali"})) as client:
+        client.post("/ingest", json=[swing(i) for i in range(3)], headers={"X-Token": "oldkey"})
+        assert client.post("/api/account/signup", json={"name": "kalali", "password": "correct horse"}).status_code == 409
+        assert client.post("/api/account/signup", json={"name": "kalali", "password": "correct horse", "key": "guess"}).status_code == 409
+        claimed = client.post("/api/account/signup", json={"name": "kalali", "password": "correct horse", "key": "oldkey"})
+        assert claimed.status_code == 200 and client.get("/api/me").json()["characters"] == ["Kalali"]
+        assert client.post("/ingest", json=[swing(9)], headers={"X-Token": "oldkey"}).json() == {"accepted": 1}   # the old key still uploads
+        codes = [client.post("/api/account/signin", json={"name": "kalali", "password": f"guess {i}"}).status_code for i in range(12)]
+        assert codes[:7] == [401] * 7 and codes[-1] == 429
+
+
+def test_an_excluded_accounts_uploads_are_left_out_of_the_estimates(tmp_path):
+    from sortielog.admin import main
+    from sortielog.analysis import collect_digests
+    from sortielog.store import Store
+    path = str(tmp_path / "acc.db")
+    with TestClient(make(tmp_path)) as client:
+        key = client.post("/api/account/signup", json={"name": "kalali", "password": "correct horse"}).json()["key"]
+        client.post("/ingest", json=[swing(i) for i in range(6)], headers={"X-Token": key})
+    store = Store(path)
+    assert len(collect_digests(store)[0]) == 1
+    assert main(["--db", path, "exclude-account", "--name", "kalali"]) == 0
+    assert collect_digests(Store(path))[0] == []
+    assert main(["--db", path, "include-account", "--name", "kalali"]) == 0 and len(collect_digests(Store(path))[0]) == 1
+
+
+def test_a_forgotten_password_is_reset_with_the_upload_key(tmp_path):
+    with TestClient(make(tmp_path, keys={"oldkey": "veteran"})) as client, TestClient(client.app) as elsewhere:
+        key = client.post("/api/account/signup", json={"name": "kalali", "password": "correct horse"}).json()["key"]
+        client.post("/api/account/signout")
+        assert elsewhere.post("/api/account/reset", json={"name": "kalali", "key": "slk_wrong", "password": "a new password"}).status_code == 401
+        assert elsewhere.post("/api/account/reset", json={"name": "nobody", "key": key, "password": "a new password"}).status_code == 401
+        assert elsewhere.post("/api/account/reset", json={"name": "kalali", "key": key, "password": "short"}).status_code == 400
+        assert elsewhere.post("/api/account/reset", json={"name": "kalali", "key": key, "password": "a new password"}).json() == {"account": "kalali"}
+        assert elsewhere.get("/api/me").json()["account"] == "kalali"                       # signed in with it straight away
+        assert client.post("/api/account/signin", json={"name": "kalali", "password": "correct horse"}).status_code == 401
+        assert client.post("/api/account/signin", json={"name": "kalali", "password": "a new password"}).status_code == 200
+        # an account claimed from an old fixed key can use that key too
+        client.post("/ingest", json=[swing(1)], headers={"X-Token": "oldkey"})
+        assert elsewhere.post("/api/account/signup", json={"name": "veteran", "password": "correct horse", "key": "oldkey"}).status_code == 200
+        assert client.post("/api/account/reset", json={"name": "veteran", "key": "oldkey", "password": "another new one"}).status_code == 200

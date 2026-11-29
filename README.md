@@ -178,6 +178,15 @@ player and monster and writes one `party_melee` row every 30 seconds: `damage` i
 `crit` the number of crits, and `detail` holds `swings=..;hits=..;best=..;seconds=..`. That is
 enough for the site's group damage chart at a small fraction of the rows.
 
+From 0.8.0 two more totals are written the same way. `party_heal` is the HP a character
+restored: one row per healer, spell or ability, and character healed (`name=Cure IV;to=Valsur`).
+The game reports the HP that actually came back, so a Cure on someone nearly full counts for
+what it restored, not its potency. Drains count for the caster. Regen and other heals over
+time don't appear in the packets and aren't counted. `party_taken` is what a monster did to
+a character: one row per character, monster and attack, with the attacks that didn't land
+counted by how (`evaded=..;parried=..;shadows=..;blocked=..`). The damage is what got through
+after Phalanx, Stoneskin, damage taken and the rest, which is the number the game sends.
+
 ### Updating
 Replace `SortieLog.lua` with the new one and type `//lua reload sortielog`. Your settings
 (in `SortieLog/data/settings.xml`) and logs stay.
@@ -251,6 +260,12 @@ docker compose exec sortielog python -m sortielog.admin locked
 ```
 Lists targets whose fits are locked. Use `unlock --target "Locus Dire Bat"` to refit one now,
 or `clear-cache` to refit everything.
+
+```bash
+docker compose exec sortielog python -m sortielog.admin set-ability-type --name "Dread Dive" --type physical
+```
+Says what kind of damage a monster's ability does (`physical`, `magic` or `breath`) for the
+Damage Taken table, when BG-Wiki doesn't list it.
 Fills in weapon DMG for rows uploaded without it. Drop `--dry-run` to apply it. By default
 it only changes rows with no DMG yet. Narrow it with `--session <id>` or
 `--from "2026-11-28 20:15" --to "2026-11-28 21:00"` (Pi local time) if you used other weapons
@@ -344,6 +359,10 @@ Each player's rows are tagged with their key's name, and the analysis never mixe
 | GET | `/api/report/monster?uploader=&session=&target=` | One monster's cards in a run |
 | POST | `/ingest/v2` | The addon's compact upload (see `rules.py`) |
 | GET | `/api/rules.txt` | The ruleset, with the addon version the server wants |
+| GET | `/api/me` | Who is signed in and which characters are theirs |
+| POST | `/api/account/signup`, `/signin`, `/signout` | Make an account, sign in (sets the cookie), sign out |
+| POST | `/api/account/key`, `/password` | Make a new upload key; change the password (signed in) |
+| POST | `/api/account/reset` | Set a new password with the account name and its upload key |
 | GET | `/api/timings` | Recent slow requests and what the last fits spent their time on |
 | GET | `/api/players` | Characters seen uploading their own hits |
 | GET | `/api/runs?uploader=` | A player's runs. A run is one stretch of a session in one zone (changing zone starts a new run); its id is `<session>~<part>` |
@@ -570,6 +589,19 @@ to fill up.
   average TP), their melee (average and best hit, critical hits, swings per round, how often a
   round had a multi-attack, main and off hand), or each spell, skillchain and added effect by
   name. Rows never wrap; on a phone the table scrolls sideways.
+- **Healing and Damage Taken.** The card's title is a switch: Damage Dealt, Healing, Damage
+  Taken (the last two from addon 0.8.0; greyed out on older runs). *Healing* lists what each
+  character restored, with casts and their biggest heal; opening one shows each spell or
+  ability and who they healed. *Damage Taken* lists what each character took, split into
+  Physical, Magic, Breath, and Uncategorized when there is any; opening one shows hits taken,
+  the share of attacks avoided, what happened to the attacks (evaded, parried, blocked,
+  absorbed by shadows, critical hits), each attack by name with its type, and which monsters
+  did it.
+- **Damage types.** A monster's auto-attacks are Physical and its spells are Magic. A named
+  ability is looked up once on BG-Wiki, which lists a type only for abilities that are also
+  blue magic; a name with "Breath" in it is Breath; anything else stays Uncategorized until
+  someone says: `admin set-ability-type --name "Dread Dive" --type physical`. Types are
+  applied when a run is shown, so setting one fixes every run at once with nothing rebuilt.
 - **Per Second uses time spent fighting.** Each monster's fights (hits no more than 20 s apart)
   are timed, and fights that overlap count once. Four monsters pulled together for a minute
   are one minute, and the walk between pulls isn't counted. Party totals cover a stretch of
@@ -615,6 +647,28 @@ to fill up.
   monster is which comes from name lists in `server/sortielog/events.py`, checked against
   BG-Wiki; a monster whose name doesn't say (a statue, Aurix, a mini-Naakual) goes with what
   was being fought around it. Zones not listed there aren't grouped.
+- **Accounts.** With `SORTIELOG_ACCOUNTS=1` (set in the Docker image) players make their own
+  account on the site: a name and a password. None of this guards anything secret, it's game
+  data; it's so every upload belongs to someone and can be left out later if it turns out to
+  be bad.
+  - *Passwords* are kept only as a salted scrypt hash (a fresh 16-byte salt per account).
+  - *Upload keys* are made on the account page or in Set Up and shown once; the server keeps
+    only a SHA-256 of them. A lost key is replaced, and the old one stops working.
+  - *Signing in* sets an HttpOnly cookie; only its hash is stored. Sign-in and sign-up are
+    limited to 10 tries per 10 minutes from one address.
+  - *A forgotten password* is reset on the sign-in page with the account name and the upload
+    key from the addon's `data/settings.xml`. Whoever has the key already uploads as that
+    account, so it proves the same thing the password does.
+  - *What you see:* your own characters and runs. The Bestiary stays open to everyone.
+  - *Sharing a run:* each run has a random link (`#/run/<12 characters>`). Anyone with the
+    link can open it; it can't be found by guessing a name and a time.
+  - *Group damage* marks the characters of whoever is signed in as "You", including on a run
+    someone else logged, and still shows everyone.
+  - *Claiming old uploads:* a name that already has uploads can only be registered by giving
+    its existing key from `SORTIELOG_KEYS`. Those keys keep working.
+  - *Leaving bad data out:* `admin exclude-account --name X` drops an account's uploads from
+    the monster estimates (`include-account` brings them back); `admin accounts` lists them.
+  - `SORTIELOG_SIGNUP=closed` stops new accounts; `SORTIELOG_INVITE=<code>` requires a code.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
 

@@ -10,8 +10,21 @@ const store = {
 };
 async function api(path, options) {
   const response = await fetch(path, options);
-  if (!response.ok) throw Object.assign(new Error(`${response.status}`), { status: response.status });
+  if (!response.ok) {
+    let detail = "";
+    try { detail = (await response.json()).detail || ""; } catch (e) {}
+    throw Object.assign(new Error(detail || `${response.status}`), { status: response.status, detail });
+  }
   return response.json();
+}
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+
+// Who is signed in. With accounts off on the server this stays empty and the site works as before.
+let account = { loaded: false, accounts: false, account: null, characters: [], has_key: false, signup: "closed" };
+let freshKey = null;   // a key just made: shown once, on the account page
+async function loadAccount() {
+  try { account = Object.assign({ loaded: true }, await api("api/me")); } catch (e) { account.loaded = true; }
+  return account;
 }
 
 // ---------------------------------------------------------------- shell
@@ -30,9 +43,16 @@ function themeLabel(light) { $("theme-icon").textContent = light ? "☾" : "☀"
 $("theme").onclick = () => setTheme(document.documentElement.dataset.theme !== "light");
 themeLabel(document.documentElement.dataset.theme === "light");
 
+// The account button in the bar: your name when signed in, "Sign In" when not, hidden when the server has no accounts.
+function showAccount() {
+  const link = $("acct");
+  link.hidden = !account.accounts;
+  link.textContent = account.account || "Sign In";
+  link.href = account.account ? "#/account" : "#/signin";
+}
 function showWho() {
   const button = $("who");
-  button.hidden = !me;
+  button.hidden = !me || (account.accounts && !account.account);
   if (me) button.innerHTML = `<span class="avatar small">${esc(me.player[0] || "?")}</span>${esc(me.player)} <span class="small">▾</span>`;
 }
 $("who").title = "Switch player";
@@ -81,11 +101,12 @@ document.addEventListener("click", (event) => {
 const seenRuns = {};   // runs already listed, so a run page can show its header before its report arrives
 
 async function home(token) {
+  if (account.accounts && !account.account) return signInPage(token);
   let players;
   try { players = await api("api/players"); }
   catch (e) { view.innerHTML = `<div class="empty">Couldn't reach the server. It'll retry when you reload.</div>`; return; }
   if (token !== renderToken) return;
-  if (!players.length) return welcome();
+  if (!players.length) return account.account ? noCharactersYet() : welcome();
   if (me && !players.some((p) => p.uploader === me.uploader && p.player === me.player)) me = null;
   if (!me && players.length === 1) pick(players[0], false);
   if (!me) return chooser(players);
@@ -95,7 +116,7 @@ async function home(token) {
     <div class="list rise" id="runs"><div class="empty">Loading…</div></div>`;
   let runs = (await api(`api/runs?uploader=${encodeURIComponent(me.uploader)}`)).filter((r) => r.player === me.player);
   if (token !== renderToken) return;
-  runs.forEach((r) => (seenRuns[`${r.uploader}|${r.session}`] = r));
+  runs.forEach((r) => (seenRuns[r.slug] = r));
   $("runs").innerHTML = runs.map(runCard).join("") || `<div class="empty">No runs yet. Load the addon and fight something.</div>`;
   if (runs.length) headline(runs[0], token);
   live(token);
@@ -122,8 +143,13 @@ function howItWorks() {
   </div>`;
 }
 
+function noCharactersYet() {
+  view.innerHTML = `<div class="banner"><div class="stars"></div><h1>Welcome, ${esc(account.account)}</h1>
+    <p>Nothing has been uploaded with your key yet. Set the addon up and your characters appear here after your first fight.</p>
+    <a class="button primary" href="#/setup">Get Set Up</a></div>${howItWorks()}`;
+}
 function chooser(players) {
-  view.innerHTML = `<p class="question">Whose runs do you want to see?</p><p class="muted">This browser remembers your pick.</p>
+  view.innerHTML = `<p class="question">${account.account ? "Which Character?" : "Whose runs do you want to see?"}</p><p class="muted">This browser remembers your pick.</p>
     <div class="tiles rise">${players.map((p, i) => `<button class="tile" data-i="${i}"><span class="avatar">${esc(p.player[0])}</span>
       <span><strong>${esc(p.player)}</strong><span class="muted small">${p.runs} run${p.runs === 1 ? "" : "s"} · last ${esc(ago(Date.now() / 1000 - p.last))}</span></span></button>`).join("")}
       <a class="tile dashed" href="#/setup"><span class="avatar" style="background:var(--surface-2);color:var(--gold)">+</span>
@@ -135,7 +161,7 @@ function runCard(run, index) {
   const w = when(run.start);
   const targets = run.targets.slice(0, 6).map((t) => `<span class="badge">${esc(t)}</span>`).join("");
   const more = run.targets.length > 6 ? `<span class="badge">+${run.targets.length - 6} more</span>` : "";
-  return `<a class="card run" href="#/run/${encodeURIComponent(run.uploader)}/${encodeURIComponent(run.session)}">
+  return `<a class="card run" href="#/run/${encodeURIComponent(run.slug)}">
     <div class="when"><div class="muted small">${esc(w.weekday)}</div><div class="day">${w.day}</div><div class="muted small">${esc(w.month)}</div></div>
     <div class="body"><h3>${esc(run.zones.join(", ") || "Unknown Area")} ${index === 0 ? '<span class="badge info">Latest</span>' : ""}</h3>
       <div class="muted small">${esc(w.time)} · ${esc(duration(run.last - run.start))} · ${esc(run.jobs.join(", ") || "?")}
@@ -147,7 +173,7 @@ function runCard(run, index) {
 
 async function headline(run, token) {
   let report;
-  try { report = await api(`api/report?uploader=${encodeURIComponent(run.uploader)}&session=${encodeURIComponent(run.session)}`); } catch (e) { return; }
+  try { report = await api(`api/report?run=${encodeURIComponent(run.slug)}`); } catch (e) { return; }
   if (token !== renderToken || !$("headline")) return;
   showFit(report.fitting);
   const tips = report.headline || [];
@@ -287,7 +313,41 @@ const FOCUS = {
   ws: { label: "Weapon Skills", cls: "ws", value: (p) => p.ws_damage },
   melee: { label: "Melee", cls: "melee", value: (p) => p.melee_damage },
   other: { label: "Magic, Pets, Skillchains", cls: "other", value: (p) => p.other_damage },
+  // Not damage dealt: what each character healed, and what each one took. These read the whole run.
+  heal: { label: "Healing", support: "healing", value: (p) => p.healed },
+  taken: { label: "Damage Taken", support: "taken", value: (p) => p.damage },
 };
+const TYPE_NAMES = { physical: "Physical", magic: "Magic", breath: "Breath", uncategorized: "Uncategorized" };
+const OUTCOME_NAMES = { evaded: "Evaded", parried: "Parried", blocked: "Blocked (Lands for Less)", shadows: "Absorbed by Shadows", anticipated: "Anticipated", countered: "Countered", intimidated: "Intimidated" };
+
+// Columns, summary line and opened detail for the Healing and Damage Taken tabs.
+function supportView(focus, data) {
+  const players = data.players;
+  if (focus === "heal") {
+    return {
+      columns: [["3.6rem", "Casts", (p) => num(p.casts)], ["4.8rem", "Biggest", (p) => (p.best ? num(p.best) : "–")]],
+      line: `${num(data.total)} Healed · ${num(players.reduce((n, p) => n + p.casts, 0))} Casts`,
+      detail: (p) => subhead(`${p.player}'s Healing`) + miniTable(["Spell or Ability", "Healed", "Share", "Casts", "Biggest"],
+          p.spells.map((k) => [k.name || sourceName(k.source), num(k.healed), pctOf(k.healed, p.healed), num(k.casts), k.best ? num(k.best) : "–"])) +
+        subhead("Who They Healed") + miniTable(["Character", "Healed", "Share"], p.to.map((t) => [t.name, num(t.healed), pctOf(t.healed, p.healed)])),
+    };
+  }
+  const kinds = Object.keys(TYPE_NAMES).filter((kind) => kind !== "uncategorized" || players.some((p) => (p.by_type || {})[kind] > 0));
+  const avoided = (p) => p.swings - p.hits;
+  // Every way an attack went, most common first. A blocked attack still lands for less; a critical hit is one of the hits.
+  const outcomes = (p) => Object.entries(p.outcomes || {}).sort((x, y) => y[1] - x[1]).map(([outcome, count]) => [OUTCOME_NAMES[outcome] || outcome, count])
+    .concat(p.crits ? [["Critical Hits", p.crits]] : []);
+  return {
+    columns: kinds.map((kind) => [kind === "uncategorized" ? "6rem" : "4.3rem", TYPE_NAMES[kind], (p) => ((p.by_type || {})[kind] ? num(p.by_type[kind]) : "–")]),
+    line: `${num(data.total)} Taken · ${num(players.reduce((n, p) => n + p.hits, 0))} Hits · ${pctOf(players.reduce((n, p) => n + avoided(p), 0), players.reduce((n, p) => n + p.swings, 0))} Avoided`,
+    detail: (p) => subhead(`What ${p.player} Took`) + tileRow([[num(p.hits), "Hits Taken"], [pctOf(avoided(p), p.swings), "Attacks Avoided"],
+          [p.hits ? num(p.damage / p.hits) : "–", "Average Hit"], [p.best ? num(p.best) : "–", "Biggest Hit"]]) +
+      (outcomes(p).length ? subhead("What Happened to the Attacks") + miniTable(["Outcome", "Attacks", "Share"], outcomes(p).map(([label, count]) => [label, num(count), pctOf(count, p.swings)])) : "") +
+      subhead("By Attack") + miniTable(["Attack", "Type", "Damage", "Share", "Hits", "Biggest"],
+        p.attacks.map((a) => [a.name || (a.source === "melee" ? "Auto-Attacks" : sourceName(a.source)), TYPE_NAMES[a.type] || "–", num(a.damage), pctOf(a.damage, p.damage), num(a.hits), a.best ? num(a.best) : "–"]), 2) +
+      (p.monsters.length > 1 ? subhead("By Monster") + miniTable(["Monster", "Damage", "Share"], p.monsters.map((m) => [m.name, num(m.damage), pctOf(m.damage, p.damage)])) : ""),
+  };
+}
 const damageView = Object.assign({ focus: "all", perSecond: false }, store.get("slog-damage") || {});
 
 // The extra columns for the source in focus: [width, heading, cell(player)].
@@ -330,8 +390,10 @@ function damageDetail(p, focus, view, group, whole) {
     return subhead(`${p.player}'s Other Damage`) + miniTable(["Source", "What", "Damage", "Share", "Times", "Best"],
       rows.map((n) => [sourceName(n.source), n.name || "Not Named", num(n.damage), pctOf(n.damage, p.other_damage), n.times ? num(n.times) : "–", n.best ? num(n.best) : "–"]), 2);
   }
-  const split = tileRow([[num(p.ws_damage), `Weapon Skills · ${pctOf(p.ws_damage, p.damage)}`], group.melee_logged ? [num(p.melee_damage), `Melee · ${pctOf(p.melee_damage, p.damage)}`] : null,
-    p.other_damage ? [num(p.other_damage), `Magic, Pets, Skillchains · ${pctOf(p.other_damage, p.damage)}`] : null]);
+  // The three sources as colour-coded buttons: pressing one switches the card to that tab.
+  const source = (id, damage) => `<button class="dtile jump" data-focus="${id}" title="Show ${FOCUS[id].label}"><b class="num">${num(damage)}</b>
+    <span><i class="sw ${FOCUS[id].cls}"></i>${FOCUS[id].label} · ${pctOf(damage, p.damage)}</span></button>`;
+  const split = `<div class="dtiles">${source("ws", p.ws_damage)}${group.melee_logged ? source("melee", p.melee_damage) : ""}${p.other_damage ? source("other", p.other_damage) : ""}</div>`;
   // Which monsters took it: only meaningful when the whole run is showing.
   const dealt = !whole ? [] : Object.entries(group.targets || {}).map(([name, t]) => [name, (t.players.find((x) => x.player === p.player) || {}).damage || 0])
     .filter((x) => x[1] > 0).sort((x, y) => y[1] - x[1]).slice(0, 5);
@@ -340,41 +402,50 @@ function damageDetail(p, focus, view, group, whole) {
 }
 
 function damageCard(group, state) {
-  const whole = !state.monster || !group.targets[state.monster];
-  const view = whole ? group : group.targets[state.monster];
-  const usable = { all: true, ws: true, melee: !!group.melee_logged, other: group.players.some((p) => p.other_damage > 0) };
-  const focus = usable[damageView.focus] ? damageView.focus : "all";
+  const support = state.support || {};
+  const none = { players: [], targets: {}, total: 0, minutes: 1 };
+  group = group && group.players.length ? group : none;
+  const usable = { all: group !== none, ws: group !== none, melee: !!group.melee_logged, other: group.players.some((p) => p.other_damage > 0),
+                   heal: !!(support.healing && support.healing.players.length), taken: !!(support.taken && support.taken.players.length) };
+  const focus = usable[damageView.focus] ? damageView.focus : usable.all ? "all" : usable.taken ? "taken" : "heal";
+  const side = FOCUS[focus].support ? supportView(focus, support[FOCUS[focus].support]) : null;
+  const whole = !!side || !state.monster || !group.targets[state.monster];
+  const view = side ? Object.assign({ fight_seconds: group.fight_seconds, minutes: group.minutes }, support[FOCUS[focus].support]) : whole ? group : group.targets[state.monster];
   const value = FOCUS[focus].value, seconds = view.fight_seconds || view.minutes * 60;
   const players = view.players.slice().sort((x, y) => value(y) - value(x));
   const max = Math.max(...players.map(value), 1);
-  const totals = {}; view.players.forEach((p) => Object.entries(p.sources || {}).forEach(([id, d]) => (totals[id] = (totals[id] || 0) + d)));
+  const totals = {}; (side ? [] : view.players).forEach((p) => Object.entries(p.sources || {}).forEach(([id, d]) => (totals[id] = (totals[id] || 0) + d)));
   const sources = Object.keys(totals).sort((x, y) => totals[y] - totals[x]).slice(0, 3);   // the three biggest get a column; the rest are in the detail
-  const columns = damageColumns(focus, view, sources);
-  const grid = `grid-template-columns:7.5rem minmax(5rem,1fr) 6rem ${columns.map((c) => c[0]).join(" ")} 1rem`;
+  const columns = side ? side.columns : damageColumns(focus, view, sources);
+  const grid = `grid-template-columns:7.5rem minmax(${side ? 3 : 5}rem,1fr) ${side ? 5 : 6}rem ${columns.map((c) => c[0]).join(" ")} 1rem`;
   const shown = (v) => (damageView.perSecond ? num(v / seconds) : num(v));
   const sum = view.players.reduce((total, p) => total + value(p), 0);
-  const line = focus === "all" ? `${num(view.total)} · ${duration(seconds).replace("min", "Min")} of Fighting`
+  const line = side ? side.line : focus === "all" ? `${num(view.total)} · ${duration(seconds).replace("min", "Min")} of Fighting`
     : `${num(sum)} · ${pctOf(sum, view.total)} of All Damage` + (focus === "ws" ? ` · ${num(view.players.reduce((n, p) => n + p.weapon_skills, 0))} Weapon Skills`
       : focus === "melee" ? ` · ${pctOf(view.players.reduce((n, p) => n + p.hits, 0), view.players.reduce((n, p) => n + p.swings, 0))} of Swings Hit` : "");
-  const bar = (p) => focus !== "all" ? `<div class="track"><div class="fill ${FOCUS[focus].cls}" data-focus="${focus}" style="width:${(value(p) / max) * 100}%"></div></div>`
+  const bar = (p) => focus !== "all" ? `<div class="track"><div class="fill ${FOCUS[focus].cls || "plain"}" ${side ? "" : `data-focus="${focus}"`} style="width:${(value(p) / max) * 100}%"></div></div>`
     : `<div class="track">${["ws", "melee", "other"].map((id) => (FOCUS[id].value(p) > 0 ? `<div class="fill ${id}" data-focus="${id}" title="${FOCUS[id].label}: ${num(FOCUS[id].value(p))}" style="width:${(FOCUS[id].value(p) / max) * 100}%"></div>` : "")).join("")}</div>`;
   const monsters = Object.entries(group.targets || {}).sort((x, y) => y[1].total - x[1].total);
-  const tabs = Object.entries(FOCUS).map(([id, f]) => `<button class="toggle ${focus === id ? "on" : ""}" data-focus="${id}" ${usable[id] ? "" : `disabled title="Not logged for the whole party in this run"`}>
+  const tabs = Object.entries(FOCUS).filter(([, f]) => !f.support).map(([id, f]) => `<button class="toggle ${focus === id ? "on" : ""}" data-focus="${id}" ${usable[id] ? "" : `disabled title="Not logged for the whole party in this run"`}>
     ${f.cls ? `<i class="sw ${f.cls}"></i>` : ""}${f.label}</button>`).join("");
-  return `<div class="card damage"><div class="dhead"><h3>Group Damage</h3><span class="spacer"></span>
-      ${monsters.length > 1 ? `<select data-monster aria-label="Monster"><option value="">Whole Run</option>${monsters.map(([name]) => `<option value="${esc(name)}" ${state.monster === name ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>` : ""}
+  // The card's title is the switch between what the group dealt, healed and took.
+  const views = [["all", "Damage Dealt", !side], ["heal", "Healing", focus === "heal"], ["taken", "Damage Taken", focus === "taken"]]
+    .map(([id, label, on]) => `<button class="dview ${on ? "on" : ""}" data-focus="${id}" aria-pressed="${on}" ${usable[id] ? "" : `disabled title="${id === "all" ? "Nothing logged in this run" : "Logged from addon 0.8.0 on"}"`}>${label}</button>`).join("");
+  return `<div class="card damage"><div class="dhead"><h3 class="dviews">${views}</h3><span class="spacer"></span>
+      ${monsters.length > 1 && !side ? `<select data-monster aria-label="Monster"><option value="">Whole Run</option>${monsters.map(([name]) => `<option value="${esc(name)}" ${state.monster === name ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>` : ""}
       <button class="toggle ${damageView.perSecond ? "on" : ""}" data-per-second title="Damage divided by the time spent fighting. Time between pulls isn't counted, and monsters fought together count once.">Per Second</button></div>
-    <div class="dtabs">${tabs}</div><div class="dline muted small">${esc(line)}</div>
+    ${side ? "" : `<div class="dtabs">${tabs}</div>`}<div class="dline muted small">${esc(line)}</div>
     <div class="dscroll"><div class="dgrid">
-      <div class="drow dhd" style="${grid}"><span>Player</span><span></span><span class="n">${damageView.perSecond ? "Per Second" : "Damage"}</span>${columns.map((c) => `<span class="n">${esc(c[1])}</span>`).join("")}<span></span></div>
+      <div class="drow dhd" style="${grid}"><span>Player</span><span></span><span class="n">${damageView.perSecond ? "Per Second" : focus === "heal" ? "Healed" : focus === "taken" ? "Taken" : "Damage"}</span>${columns.map((c) => `<span class="n">${esc(c[1])}</span>`).join("")}<span></span></div>
       ${players.map((p) => {
         const open = state.open === p.player;
-        return `<div class="drow click ${p.me ? "me" : ""}" data-player="${esc(p.player)}" style="${grid}" role="button" tabindex="0" aria-expanded="${open}">
-            <span class="who">${esc(p.player)}${p.me ? ' <span class="badge info">You</span>' : ""}</span>${bar(p)}<span class="n val">${shown(value(p))}</span>
+        const mine = account.accounts ? account.characters.includes(p.player) : p.me;   // yours, whoever logged the run
+        return `<div class="drow click ${mine ? "me" : ""}" data-player="${esc(p.player)}" style="${grid}" role="button" tabindex="0" aria-expanded="${open}">
+            <span class="who">${esc(p.player)}${mine ? ' <span class="badge info">You</span>' : ""}</span>${bar(p)}<span class="n val">${shown(value(p))}</span>
             ${columns.map((c) => `<span class="n q">${esc(c[2](p))}</span>`).join("")}<span class="chev" aria-hidden="true">${open ? "▴" : "▾"}</span></div>
-          ${open ? `<div class="ddetail">${damageDetail(p, focus, view, group, whole)}</div>` : ""}`;
+          ${open ? `<div class="ddetail">${side ? side.detail(p) : damageDetail(p, focus, view, group, whole)}</div>` : ""}`;
       }).join("")}</div></div>
-    ${groupNote(group)}</div>`;
+    ${side ? "" : groupNote(group)}</div>`;
 }
 function groupNote(group) {
   if (group.all_logged) return "";
@@ -384,10 +455,11 @@ function groupNote(group) {
 }
 // Draws the card into `el` and keeps it there: clicks change what's shown without losing the
 // monster picked or the player opened, and new data (a live run) redraws in place.
-function mountDamage(el, group, grow) {
+function mountDamage(el, group, grow, support) {
   const state = el.damageState || (el.damageState = { monster: "", open: null });
-  state.group = group;
-  const draw = () => { el.innerHTML = group && group.players.length ? damageCard(state.group, state) : ""; grow(); };
+  state.group = group; state.support = support;
+  const has = (group && group.players.length) || (support && (support.healing.players.length || support.taken.players.length));
+  const draw = () => { el.innerHTML = has ? damageCard(state.group, state) : ""; grow(); };
   if (!el.damageBound) {
     el.damageBound = true;
     const act = (e) => {
@@ -467,10 +539,12 @@ function foodLine(foods) {
 // A run is asked for in pieces, each filling its own part of the page as it arrives: the overview
 // (who, when, food, group damage) and one request per monster. Nothing waits for anything else,
 // and while the run is still going the pieces are asked for again and only what changed is redrawn.
-async function runPage(token, uploader, session) {
-  const query = `uploader=${encodeURIComponent(uploader)}&session=${encodeURIComponent(session)}`;
-  const run = seenRuns[`${uploader}|${session}`];
-  view.innerHTML = `<p><a class="link" href="#/">‹ Runs</a></p>
+async function runPage(token, slug) {
+  // A run is opened by its link: a random name, so it can be shared but not found by guessing.
+  const query = `run=${encodeURIComponent(slug)}`;
+  const run = seenRuns[slug];
+  view.innerHTML = `<p class="row"><a class="link" href="#/">‹ Runs</a><span class="spacer"></span>
+      <button class="button small" data-copy="${esc(location.href)}" title="Anyone with this link can open the run">Copy Link</button></p>
     <h1 id="r-title">Run</h1><p class="muted" id="r-sub">Loading the run…</p><div id="r-food"></div>
     <div class="list" style="margin-top:1rem"><div id="r-top"></div>
       <div class="row" id="r-order-row" hidden><span class="muted small" id="r-order-text"></span><span class="spacer"></span>
@@ -587,11 +661,11 @@ async function runPage(token, uploader, session) {
     reorder();
   };
   let groupText = "";
-  const drawGroupCard = (group) => {
-    const text = JSON.stringify(group || null);
+  const drawGroupCard = (group, support) => {
+    const text = JSON.stringify([group || null, support || null]);
     if (text === groupText) return;
     groupText = text;
-    mountDamage($("r-group"), group, grow);
+    mountDamage($("r-group"), group, grow, support);
   };
   const loadOverview = async () => {
     let overview;
@@ -605,7 +679,7 @@ async function runPage(token, uploader, session) {
     head(overview.zones, overview.player, overview.job, overview.start, overview.end);
     const food = foodLine(overview.food);
     if ($("r-food").innerHTML !== food) $("r-food").innerHTML = food;
-    drawGroupCard(overview.group);
+    drawGroupCard(overview.group, overview.support);
     monsters.forEach((item) => (item.damage = 0));
     overview.monsters.forEach((m) => {
       const item = ensure(m.name);
@@ -815,7 +889,7 @@ async function monsterPage(token, name) {
   const landing = rates.length ? `<div class="card"><h3>How Often Debuffs Land</h3><div class="tablewrap"><table><tr><th>Action</th><th class="r">Tries</th><th class="r">Landed</th><th class="r">Resisted</th><th class="r">Missed</th></tr>
     ${rates.map((r) => `<tr><td>${esc(r.action)}</td><td class="r num">${num(r.casts)}</td><td class="r num">${num(r.land_rate)}%</td><td class="r num">${num(r.resisted + r.no_effect)}</td><td class="r num">${num(r.missed)}</td></tr>`).join("")}</table></div></div>` : "";
   const mine = runs.length ? `<div class="card"><h3>Your Runs Against It</h3><div class="list" style="gap:.3rem">
-    ${runs.map((r) => { const w = when(r.start); return `<a class="link" href="#/run/${encodeURIComponent(r.uploader)}/${encodeURIComponent(r.session)}">${esc(w.weekday)} ${w.day} ${esc(w.month)}, ${esc(w.time)} · ${esc(r.zones.join(", ") || "Unknown Area")} · ${esc(r.jobs.join(", ") || "?")}</a>`; }).join("")}</div></div>` : "";
+    ${runs.map((r) => { const w = when(r.start); return `<a class="link" href="#/run/${encodeURIComponent(r.slug)}">${esc(w.weekday)} ${w.day} ${esc(w.month)}, ${esc(w.time)} · ${esc(r.zones.join(", ") || "Unknown Area")} · ${esc(r.jobs.join(", ") || "?")}</a>`; }).join("")}</div></div>` : "";
   const facts = [p.family && p.family !== "Not Listed" ? `${p.family}${p.type ? ` (${p.type})` : ""}` : "", (p.zones || []).join(", "), p.last_seen ? `last logged ${ago(Date.now() / 1000 - p.last_seen)}` : "",
                  `${num(p.hits)} hits and ${num(p.swings)} swings logged`].filter(Boolean).join(" · ");
 
@@ -883,6 +957,89 @@ async function benchmarkPage(token) {
   view.innerHTML = `<h1>Benchmark</h1><p class="muted">What ${esc(me.player)}'s hits say about ${esc(me.player)}, measured on something too weak to matter.</p>
     <div class="list rise" style="margin-top:1rem">${list.map(benchmarkCard).join("") || `<div class="card"><div class="tip info"><div class="title">No Benchmark Yet</div>
       <div class="muted small">Nothing of yours has been logged with capped hits so far.</div></div></div>`}${how}</div>`;
+}
+
+// ---------------------------------------------------------------- accounts
+// Sign in to see your own characters. Nothing here is secret (it's game data); an account says
+// whose uploads are whose. Passwords are only ever sent to this server, which keeps a salted hash.
+function signInPage(token) {
+  const open = account.signup !== "closed";
+  view.innerHTML = `<div class="banner"><div class="stars"></div><h1>SortieLog</h1>
+      <p>Find out whether you're hitting the damage cap and the hit cap on each boss, and what to change if you aren't.</p></div>
+    <div class="auth rise">
+      <form class="card" id="f-in"><h3>Sign In</h3>
+        <label><span>Name</span><input type="text" name="name" autocomplete="username" required></label>
+        <label><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
+        <div class="formline"><button class="button primary" type="submit">Sign In</button><span class="err small" data-error></span></div>
+        <details class="inline" style="margin-top:.9rem"><summary>Forgot your password?</summary>
+          <p class="muted small" style="margin:.5rem 0 0">Set a new one with your upload key. It's in the addon's settings file, <code>addons/SortieLog/data/settings.xml</code>, as <code>token</code>.</p></details></form>
+      <form class="card" id="f-reset" hidden><h3>Set a New Password</h3>
+        <label><span>Name</span><input type="text" name="name" autocomplete="username" required></label>
+        <label><span>Upload Key</span><input type="password" name="key" autocomplete="off" required></label>
+        <label><span>New Password</span><input type="password" name="password" autocomplete="new-password" required minlength="8"></label>
+        <div class="formline"><button class="button" type="submit">Set Password</button><span class="err small" data-error></span></div></form>
+      ${open ? `<form class="card" id="f-up"><h3>Create an Account</h3>
+        <label><span>Name</span><input type="text" name="name" autocomplete="username" required minlength="3" maxlength="20" pattern="[A-Za-z0-9_]+" placeholder="Letters, Numbers, Underscores"></label>
+        <label><span>Password</span><input type="password" name="password" autocomplete="new-password" required minlength="8" placeholder="At Least 8 Characters"></label>
+        ${account.signup === "invite" ? `<label><span>Invite Code</span><input type="text" name="invite" autocomplete="off" required></label>` : ""}
+        <details class="inline"><summary>I already upload with a key</summary>
+          <label><span>Your Upload Key</span><input type="password" name="key" autocomplete="off" placeholder="Claims the Name It Uploads As"></label></details>
+        <div class="formline"><button class="button" type="submit">Create Account</button><span class="err small" data-error></span></div></form>`
+      : `<div class="card"><h3>New Accounts Are Closed</h3><p class="muted small">Ask whoever runs this server for one.</p></div>`}
+    </div>
+    <p class="muted small" style="margin-top:1.2rem">The <a class="link" href="#/monsters">Bestiary</a> is open to everyone, signed in or not.</p>`;
+  const submit = (form, path, after) => form && (form.onsubmit = async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form).entries());
+    const error = form.querySelector("[data-error]");
+    error.textContent = "";
+    try {
+      const answer = await post(path, data);
+      if (answer.key) freshKey = answer.key;
+      await loadAccount();
+      after();
+    } catch (problem) { error.textContent = problem.detail || "That didn't work. Try again."; }
+  });
+  submit($("f-in"), "api/account/signin", () => { location.hash = "#/"; route(); });
+  submit($("f-reset"), "api/account/reset", () => { location.hash = "#/"; route(); });
+  $("f-in").querySelector("details").addEventListener("toggle", (e) => { $("f-reset").hidden = !e.target.open; });
+  submit($("f-up"), "api/account/signup", () => { location.hash = "#/account"; route(); });
+}
+
+function accountPage(token) {
+  if (!account.account) return signInPage(token);
+  const command = freshKey ? `//slog token ${freshKey}` : "";
+  view.innerHTML = `<h1>${esc(account.account)}</h1>
+    <p class="muted">${account.characters.length ? `Characters: ${esc(account.characters.join(", "))}.` : "No characters yet: they appear after your first upload."}</p>
+    <div class="list rise" style="margin-top:1rem">
+      <div class="card"><h3>Upload Key</h3>
+        ${freshKey ? `<p class="muted small">This is the only time the key is shown. Paste this into the game once:</p>
+            <div class="copyrow"><code>${esc(command)}</code><button class="button small" data-copy="${esc(command)}">Copy</button></div>`
+          : `<p class="muted small">${account.has_key ? "The addon uploads with your key. It can't be shown again; if you've lost it, make a new one and the old one stops working." : "You don't have a key yet."}</p>`}
+        <div class="formline" style="margin-top:.7rem"><button class="button" id="a-key">${account.has_key && !freshKey ? "Make a New Key" : freshKey ? "Make Another" : "Make My Key"}</button><span class="err small" id="a-key-error"></span></div></div>
+      <form class="card" id="f-pw"><h3>Change Password</h3>
+        <label><span>Current Password</span><input type="password" name="current" autocomplete="current-password" required></label>
+        <label><span>New Password</span><input type="password" name="new" autocomplete="new-password" required minlength="8"></label>
+        <div class="formline"><button class="button" type="submit">Change Password</button><span class="small" data-error></span></div></form>
+      <div class="card"><div class="formline"><button class="button" id="a-out">Sign Out</button></div></div>
+    </div>`;
+  $("a-key").onclick = async () => {
+    if (account.has_key && !confirm("Make a new key? The addon stops uploading until you give it the new one.")) return;
+    try { freshKey = (await post("api/account/key")).key; await loadAccount(); route(); }
+    catch (problem) { $("a-key-error").textContent = problem.detail || "Couldn't make a key."; }
+  };
+  $("f-pw").onsubmit = async (e) => {
+    e.preventDefault();
+    const note = e.target.querySelector("[data-error]");
+    try { await post("api/account/password", Object.fromEntries(new FormData(e.target).entries())); e.target.reset(); note.className = "small good-text"; note.textContent = "Password changed."; }
+    catch (problem) { note.className = "err small"; note.textContent = problem.detail || "That didn't work."; }
+  };
+  $("a-out").onclick = async () => {
+    try { await post("api/account/signout"); } catch (e) {}
+    freshKey = null; me = null; store.set("slog-player", null);
+    await loadAccount();
+    location.hash = "#/"; route();
+  };
 }
 
 // ---------------------------------------------------------------- setup, on rails
@@ -961,6 +1118,9 @@ async function setupPage(token) {
     body = setup.config.keys_required
       ? `${dots}<p class="question">What's your player key?</p>
         <p class="muted">Whoever runs this server gave you one. It marks your hits as yours. <span class="required">Required</span></p>
+        ${account.account ? `<div class="formline"><button class="button" id="s-make">${account.has_key ? "Make a New Key" : "Make My Key"}</button>
+          <span class="muted small">${account.has_key ? "Replaces the one you have. Or paste yours below." : "Or paste one you already have."}</span></div>`
+          : account.accounts ? `<p class="muted small" style="margin-top:.8rem"><a class="link" href="#/signin">Sign in or create an account</a> to get a key.</p>` : ""}
         <div class="row" style="margin-top:1rem"><input type="password" id="s-key" placeholder="Paste your key" style="flex:1;min-width:14rem" autocomplete="off" value="${esc(setup.key)}">
           <button class="button" id="s-check">Check it</button></div>
         <div id="s-keycheck" class="check-line" ${setup.who ? "" : "hidden"}></div>
@@ -1004,6 +1164,11 @@ async function setupPage(token) {
     $("s-key").oninput = (e) => { setup.key = e.target.value.trim(); setup.who = null; $("s-next").disabled = true; $("s-keycheck").hidden = true; };
     $("s-key").onkeydown = (e) => { if (e.key === "Enter") $("s-check").click(); };
     $("s-check").onclick = () => { if (setup.key) { $("s-keycheck").hidden = false; checkKey(); } };
+    if ($("s-make")) $("s-make").onclick = async () => {
+      if (account.has_key && !confirm("Make a new key? The addon stops uploading until you give it the new one.")) return;
+      try { freshKey = setup.key = (await post("api/account/key")).key; await loadAccount(); } catch (e) { return; }
+      $("s-key").value = setup.key; $("s-keycheck").hidden = false; checkKey();
+    };
     if (setup.who) { $("s-keycheck").className = "check-line good"; $("s-keycheck").innerHTML = `<span class="mark">✓</span><span>Key works. You're <b>${esc(setup.who.uploader)}</b>.</span>`; }
   }
   if (name === "fight") {
@@ -1024,6 +1189,7 @@ async function setupPage(token) {
 
 // ---------------------------------------------------------------- router
 function route() {
+  if (!account.loaded) { loadAccount().then(route); return; }
   timers.forEach(clearInterval);
   timers = [];
   const token = ++renderToken;
@@ -1032,7 +1198,10 @@ function route() {
   document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("on", a.dataset.nav === (page === "run" ? "runs" : page === "monster" ? "monsters" : page)));
   showWho();
   window.scrollTo(0, 0);
-  if (page === "run" && parts[1] && parts[2]) runPage(token, parts[1], parts[2]);
+  showAccount();
+  if (page === "run" && parts[1]) runPage(token, parts[1]);
+  else if (page === "signin") signInPage(token);
+  else if (page === "account") accountPage(token);
   else if (page === "monsters") monsters(token);
   else if (page === "monster" && parts[1]) monsterPage(token, parts.slice(1).join("/"));
   else if (page === "benchmark") benchmarkPage(token);

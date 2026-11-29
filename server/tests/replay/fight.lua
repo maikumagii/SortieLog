@@ -2,7 +2,7 @@
 local addon_file, out_dir = arg[1], arg[2]
 local handlers, chat, inputs = {}, {}, {}
 requests = {}
-rules_reply = io.open(arg[3]):read('*a'):gsub('^rules\t%d+', 'rules\t2'):gsub('addon\t[%d%.]+\t[%d%.]+', 'addon\t0.8.0\t0.7.0')
+rules_reply = io.open(arg[3]):read('*a'):gsub('^rules\t%d+', 'rules\t99'):gsub('addon\t[%d%.]+\t[%d%.]+', 'addon\t9.0.0\t0.7.0')
 local now = 1800000000.0
 local buffs = { 33 }                  -- Haste
 local luopan = nil                    -- mob table for the GEO's luopan
@@ -256,7 +256,7 @@ frames(31)
 local new = rows_since(before)
 local magic, sc, added, pet = find_row(new, 'Rdm', 'magic'), find_row(new, 'Dnc', 'skillchain'), find_row(new, 'Kalali', 'added'), find_row(new, 'Geo', 'pet')
 check(magic and field(magic, 'kind') == 'party_damage' and field(magic, 'damage') == '12000', 'spell damage is totalled (a debuff spell adds nothing)')
-check(field(magic, 'target_hpp') == '90' and field(magic, 'v') == '6', 'total rows carry the monster HP% and the schema version')
+check(field(magic, 'target_hpp') == '90' and field(magic, 'v') == '7', 'total rows carry the monster HP% and the schema version')
 check(sc and field(sc, 'damage') == '9000', 'skillchain damage is credited to whoever closed it')
 check(added and field(added, 'damage') == '30' and field(added, 'is_me') == '1', 'my enspell damage is totalled')
 check(pet and field(pet, 'damage') == '55', 'pet damage goes under its owner')
@@ -311,11 +311,35 @@ local swings = has('Dnc', 'source=melee')
 check(swings and field(swings, 'detail'):find('swings=6;hits=6', 1, true) and field(swings, 'detail'):find('rounds=3', 1, true), 'melee totals count attack rounds as well as swings')
 check(has('Kalali', 'name=Enthunder') and field(has('Kalali', 'name=Enthunder'), 'damage') == '77', 'my enspell damage is named after the enspell')
 check(has('Dnc', 'name=Unclassified') and field(has('Dnc', 'name=Unclassified'), 'damage') == '44', "someone else's added effect is kept as unclassified")
-check(field(swings, 'v') == '6', 'rows are schema 6')
+check(field(swings, 'v') == '7', 'rows are the current schema')
 buffs = { 33 }
 local mine
 for l in io.lines(state_csv()) do if field(l, 'kind') == 'melee' and field(l, 'actor') == 'Kalali' then mine = l end end
 check(mine and field(mine, 'tp') == '1000', 'my own swings carry my TP')
+-- healing done and damage taken
+frames(31); before = count_rows()
+act({ actor_id = 2, category = 4, param = 164, targets = { { id = 4, actions = { { message = 7, param = 450 } } } } })       -- Rdm cures Dnc
+act({ actor_id = 2, category = 4, param = 164, targets = { { id = 4, actions = { { message = 7, param = 300 } } } } })
+act({ actor_id = 1, category = 6, param = 202, targets = { { id = 1, actions = { { message = 122, param = 120 } } } } })    -- I heal myself with an ability
+act({ actor_id = 500, category = 1, param = 0, targets = { { id = 4, actions = { { message = 1, param = 800, reaction = 8 },
+    { message = 1, param = 300, reaction = 12 }, { message = 15, param = 0, reaction = 1 }, { message = 70, param = 0, reaction = 2 },
+    { message = 31, param = 1 } } } } })                                                                                    -- Aminon swings at Dnc
+act({ actor_id = 500, category = 4, param = 164, targets = { { id = 1, actions = { { message = 2, param = 1500 } } },
+                                                               { id = 4, actions = { { message = 2, param = 1400 } } } } })   -- and casts on two of us
+frames(31)
+got = rows_since(before)
+local function kind_row(kind, actor, pattern) for _, l in ipairs(got) do
+    if field(l, 'kind') == kind and field(l, 'actor') == actor and field(l, 'detail'):find(pattern, 1, true) then return l end end end
+local heal = kind_row('party_heal', 'Rdm', 'to=Dnc')
+check(heal and field(heal, 'damage') == '750' and field(heal, 'detail'):find('name=Thunder VI', 1, true) and field(heal, 'target') == '',
+      'healing is totalled per healer, spell and who was healed')
+check(kind_row('party_heal', 'Kalali', 'to=Kalali') and field(kind_row('party_heal', 'Kalali', 'to=Kalali'), 'damage') == '120', 'healing yourself counts too')
+local took = kind_row('party_taken', 'Dnc', 'source=melee')
+check(took and field(took, 'damage') == '1100' and field(took, 'target') == 'Aminon', 'damage taken is totalled per character and monster')
+check(field(took, 'detail'):find('swings=5;hits=2;best=800', 1, true) and field(took, 'detail'):find('blocked=1;evaded=1;parried=1;shadows=1', 1, true),
+      'with what was blocked, evaded, parried and absorbed by shadows')
+local spell = kind_row('party_taken', 'Kalali', 'source=magic')
+check(spell and field(spell, 'damage') == '1500' and field(spell, 'is_me') == '1' and field(spell, 'detail'):find('name=Thunder VI', 1, true), "a monster's spell on me is taken damage, named")
 frames(40)
 local posts = 0
 for _, conn in ipairs(requests) do
@@ -327,10 +351,10 @@ for _, conn in ipairs(requests) do
 end
 check(posts >= 3, 'rows were uploaded in the compact format')
 local said = table.concat(chat, '\n')
-check(said:find('rules updated to version 2', 1, true), 'a newer ruleset from the server is taken up')
-check(said:find('SortieLog 0.8.0 is available', 1, true), 'and it says when a newer addon is out')
+check(said:find('rules updated to version 99', 1, true), 'a newer ruleset from the server is taken up')
+check(said:find('SortieLog 9.0.0 is available', 1, true), 'and it says when a newer addon is out')
 local saved = io.open(out_dir .. '/data/rules.txt')
-check(saved and saved:read('*l') == 'rules\t2', 'the ruleset is kept for next time')
+check(saved and saved:read('*l') == 'rules\t99', 'the ruleset is kept for next time')
 handlers['addon command']('status')
 for _, line in ipairs(chat) do print('[chat] ' .. line) end
 print('ALL CHECKS PASSED')

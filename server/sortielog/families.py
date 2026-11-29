@@ -103,3 +103,70 @@ def look_up(store, labels, fetch=fetch_wiki, pause=2.0, limit=PER_PASS):
         store.saved_put("wiki", name, f"{WIKI_VERSION}:{time.time()}", found)
         asked += 1
     return asked, len(todo) - asked, error
+
+
+# ---------------------------------------------------------------- what kind of damage an attack does
+
+DAMAGE_TYPES = ("physical", "magic", "breath", "uncategorized")
+
+
+def parse_ability(wikitext, title=""):
+    """What BG-Wiki says an ability does: {'type': 'physical' | 'magic' | 'breath'}, or {} when
+    the page doesn't say. Monster abilities that are also blue magic have a page with a type."""
+    kind = re.search(r"^\s*\|\s*type\s*=\s*([A-Za-z]+)", wikitext, re.M | re.I)
+    group = re.search(r"^\s*\|\s*class\s*=\s*([A-Za-z ]+)", wikitext, re.M | re.I)
+    found = (kind.group(1) if kind else "").lower()
+    if "breath" in found or "breath" in (group.group(1).lower() if group else ""):
+        return {"type": "breath"}
+    if found.startswith("phys"):
+        return {"type": "physical"}
+    if found.startswith("mag"):
+        return {"type": "magic"}
+    return {}
+
+
+def fetch_ability(name, timeout=15):
+    query = urllib.parse.urlencode({"action": "parse", "page": name, "prop": "wikitext", "format": "json", "redirects": 1})
+    request = urllib.request.Request(f"{WIKI_API}?{query}", headers={"User-Agent": WIKI_AGENT})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = json.loads(response.read().decode("utf-8", "replace"))
+    return {} if "error" in data else parse_ability(data["parse"]["wikitext"]["*"])
+
+
+def damage_type(source, name, known=None):
+    """Physical, magic, breath or uncategorized for one attack a monster made.
+    A plain swing is physical and a spell is magic. A named ability is whatever was set by hand
+    or found on the wiki; failing that, one with "Breath" in its name is a breath; anything else
+    stays uncategorized rather than being guessed."""
+    if source == "melee":
+        return "physical"
+    if source == "magic":
+        return "magic"
+    found = ((known or {}).get(name) or {}).get("type")
+    if found in DAMAGE_TYPES:
+        return found
+    return "breath" if re.search(r"\bbreath\b", name or "", re.I) else "uncategorized"
+
+
+def look_up_abilities(store, names, fetch=fetch_ability, pause=2.0, limit=PER_PASS):
+    """As look_up, for the names of monster abilities. Returns (asked, left, error)."""
+    known = store.saved_all("ability")
+    todo = []
+    for name in sorted({n for n in names if n}):
+        entry = known.get(name)
+        version, _, when = str(entry[0] if entry else "").partition(":")
+        if entry and (version == "hand" or (version == str(WIKI_VERSION) and (entry[1] or time.time() - float(when or 0) < RETRY_MISSING))):
+            continue
+        todo.append(name)
+    asked, error = 0, None
+    for name in todo[:limit]:
+        if asked:
+            time.sleep(pause)
+        try:
+            found = fetch(name)
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as problem:
+            error = f"{type(problem).__name__}: {problem}"
+            break
+        store.saved_put("ability", name, f"{WIKI_VERSION}:{time.time()}", found)
+        asked += 1
+    return asked, len(todo) - asked, error

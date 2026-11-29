@@ -32,7 +32,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.7.0'
+_addon.version = '0.8.0'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -41,7 +41,7 @@ local res = require('resources')
 local packets = require('packets')
 local socket = require('socket')
 
-local SCHEMA_VERSION = 6   -- 6: damage totals carry a name (spell, skillchain, added effect), melee totals count rounds, party weapon skills carry TP
+local SCHEMA_VERSION = 7   -- 7: healing done ('party_heal') and damage taken ('party_taken') are totalled
 local COLUMNS = {
     'v', 't', 'session', 'seq', 'zone', 'kind', 'actor', 'actor_id', 'is_me', 'target', 'target_id',
     'target_hpp', 'ws', 'damage', 'crit', 'hand', 'msg', 'tp', 'job', 'buffs', 'mob_status',
@@ -131,6 +131,7 @@ local MSG_WS_HIT, MSG_WS_MISS, MSG_WS_AOE = 185, 188, 264
 local MSG_DEFEAT = { [6] = true, [20] = true, [97] = true, [113] = true, [406] = true, [605] = true, [646] = true }
 local CAT_MELEE, CAT_RANGED, CAT_WS, CAT_SPELL, CAT_JA, CAT_STEP = 1, 2, 3, 4, 6, 14
 local CAT_ITEM = 5        -- an item was used
+local CAT_MOB_SKILL = 11  -- a monster's TP move landed
 local BUFF_FOOD = 251
 -- Action messages that carry damage dealt to the target (Windower resources, action_messages).
 local function id_set(list) local out = {}; for _, id in ipairs(list) do out[id] = true end; return out end
@@ -150,6 +151,13 @@ local SKILLCHAIN_NAMES = {
     [390] = 'Fusion', [391] = 'Compression', [392] = 'Liquefaction', [393] = 'Induration', [394] = 'Reverberation',
     [395] = 'Transfixion', [396] = 'Scission', [397] = 'Detonation', [398] = 'Impaction', [769] = 'Radiance', [770] = 'Umbra',
 }
+-- Healing: "recovers N HP" from a spell or ability, and HP drained (which heals whoever drained it).
+local MSG_HEAL = id_set({ 7, 24, 26, 102, 103, 122, 238, 263, 306, 318, 367 })
+local MSG_DRAIN = id_set({ 187, 227, 274, 281 })
+-- What became of a monster's attack on one of us, when it did no damage.
+local TAKEN_OUTCOME = { [15] = 'evaded', [63] = 'evaded', [32] = 'evaded', [282] = 'evaded', [188] = 'evaded', [70] = 'parried',
+                        [31] = 'shadows', [30] = 'anticipated', [33] = 'countered', [14] = 'countered', [69] = 'blocked',
+                        [106] = 'intimidated' }
 local WALL_WINDOW = 6
 
 -------------------------------------------------------------------------------
@@ -164,13 +172,16 @@ local WALL_WINDOW = 6
 -------------------------------------------------------------------------------
 
 local DEFAULT_RULES = [==[
-rules	1
-addon	0.7.0	0.7.0
+rules	2
+addon	0.8.0	0.7.0
 num	tally_seconds	30
 set	damage	1,2,67,77,110,157,185,187,197,227,252,264,265,274,281,317,352,353,379,413,522,576,577,648,650,736,747,748,749,802,803
 set	added_damage	161,163,229
 set	skillchain	196,223,288,289,290,291,292,293,294,295,296,297,298,299,300,301,302,732,767,768
 set	skillchain_heal	385,386,387,388,389,390,391,392,393,394,395,396,397,398,769,770
+set	heal	7,24,26,102,103,122,238,263,306,318,367
+set	drain	187,227,274,281
+map	taken_outcome	15=evaded;63=evaded;32=evaded;282=evaded;188=evaded;70=parried;31=shadows;30=anticipated;33=countered;14=countered;69=blocked;106=intimidated
 map	skillchain_name	288=Light;289=Darkness;290=Gravitation;291=Fragmentation;292=Distortion;293=Fusion;294=Compression;295=Liquefaction;296=Induration;297=Reverberation;298=Transfixion;299=Scission;300=Detonation;301=Impaction;302=Cosmic Elucidation;732=Universal Enlightenment;767=Radiance;768=Umbra;385=Light;386=Darkness;387=Gravitation;388=Fragmentation;389=Distortion;390=Fusion;391=Compression;392=Liquefaction;393=Induration;394=Reverberation;395=Transfixion;396=Scission;397=Detonation;398=Impaction;769=Radiance;770=Umbra
 names	magic_ws	Sanguine Blade;Seraph Blade;Red Lotus Blade;Burning Blade;Shining Blade;Uriel Blade;Aeolian Edge;Cyclone;Gust Slash;Energy Drain;Energy Steal;Cataclysm;Earth Crusher;Rock Crusher;Starburst;Sunburst;Shining Strike;Seraph Strike;Flash Nova;Vidohunir;Garland of Bliss;Omniscience;Myrkr;Starlight;Moonlight;Herculean Slash;Freezebite;Frostbite;Shadow of Death;Dark Harvest;Infernal Scythe;Primal Rend;Cloudsplitter;Thunder Thrust;Raiden Thrust;Blade: Ei;Blade: Yu;Blade: Teki;Blade: To;Blade: Chi;Tachi: Jinpu;Tachi: Goten;Tachi: Kagero;Tachi: Koki;Leaden Salute;Wildfire;Hot Shot;Trueflight;Flaming Arrow;Atonement;Tartarus Torpor;Dagan
 map	ja_seconds	Saboteur=60;Bolster=180;Blaze of Glory=60;Entrust=60;Ecliptic Attrition=60
@@ -190,6 +201,8 @@ record	11	state	t	seq	actor_id	target_id	target_hpp	mob_status
 record	12	ranged	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
 record	13	ranged_miss	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
 record	14	food	t	seq	actor_id	detail
+record	15	party_taken	t	seq	actor_id	target_id	target_hpp	damage	crit	detail
+record	16	party_heal	t	seq	actor_id	damage	crit	detail
 ]==]
 
 local rules = { version = 0, nums = {}, sets = {}, maps = {}, names = {}, context = {}, layouts = {},
@@ -310,6 +323,9 @@ bind_rule('sets:skillchain', MSG_SKILLCHAIN)
 bind_rule('sets:skillchain_heal', MSG_SKILLCHAIN_HEAL)
 bind_rule('maps:skillchain_name', SKILLCHAIN_NAMES)
 bind_rule('names:magic_ws', MAGIC_WS)
+bind_rule('sets:heal', MSG_HEAL)
+bind_rule('sets:drain', MSG_DRAIN)
+bind_rule('maps:taken_outcome', TAKEN_OUTCOME)
 
 local state = {
     me_id = nil,
@@ -956,25 +972,46 @@ local TALLY_SECONDS = 30
 
 -- `name` says what it was within its source: the spell or ability, the skillchain, the added
 -- effect. Each name is totalled on its own, so the server can list them.
-tally_add = function(actor_id, actor_name, mob, source, outcome, damage, name)
-    local key = actor_id .. ':' .. mob.id .. ':' .. source .. ':' .. (name or '')
+-- One running total. row_kind is nil for damage dealt (the row kind then follows the source),
+-- 'party_taken' for damage a party member took from `mob`, 'party_heal' for healing done on `to`.
+local function tally_record(row_kind, actor_id, actor_name, mob, source, name, to)
+    local key = table.concat({ row_kind or '', actor_id, mob and mob.id or 0, source, name or '', to or '' }, ':')
     local now = socket.gettime()
     local t = state.tally[key]
     if not t then
-        t = { actor = actor_name, actor_id = actor_id, target = mob.name, target_id = mob.id, source = source, name = name,
-              swings = 0, hits = 0, crits = 0, damage = 0, best = 0, rounds = 0, first = now }
+        t = { row_kind = row_kind, actor = actor_name, actor_id = actor_id, target = mob and mob.name or nil,
+              target_id = mob and mob.id or nil, source = source, name = name, to = to,
+              swings = 0, hits = 0, crits = 0, damage = 0, best = 0, rounds = 0, first = now, outcomes = {} }
         state.tally[key] = t
     end
     t.last = now
-    t.swings = t.swings + 1
-    if outcome ~= 'miss' then
-        damage = damage or 0
-        t.hits = t.hits + 1
-        t.damage = t.damage + damage
-        if damage > t.best then t.best = damage end
-        if outcome == 'crit' then t.crits = t.crits + 1 end
-    end
     return t
+end
+
+local function tally_count(t, amount, crit)
+    t.swings = t.swings + 1
+    if amount then
+        t.hits = t.hits + 1
+        t.damage = t.damage + amount
+        if amount > t.best then t.best = amount end
+        if crit then t.crits = t.crits + 1 end
+    end
+end
+
+tally_add = function(actor_id, actor_name, mob, source, outcome, damage, name)
+    local t = tally_record(nil, actor_id, actor_name, mob, source, name)
+    tally_count(t, outcome ~= 'miss' and (damage or 0) or nil, outcome == 'crit')
+    return t
+end
+
+-- Healing done by a party member on a party member (or, for a drain, on themselves).
+local function tally_heal(actor_id, actor_name, source, name, to_id, amount)
+    local who = to_id == actor_id and actor_name or nil
+    if not who then
+        local mob = windower.ffxi.get_mob_by_id(to_id)
+        who = mob and mob.name or tostring(to_id)
+    end
+    tally_count(tally_record('party_heal', actor_id, actor_name, nil, source, name, who), amount or 0)
 end
 
 -- The name of your own enspell, if one is up: the game's "additional effect" message doesn't say.
@@ -997,6 +1034,7 @@ local function tally_added(actor_id, actor_name, mob, action)
     elseif MSG_ADDED_DAMAGE[msg] then
         local name = (msg == 161 and 'Drain') or (actor_id == state.me_id and my_enspell()) or 'Unclassified'
         tally_add(actor_id, actor_name, mob, 'added', 'hit', amount, name)
+        if msg == 161 then tally_heal(actor_id, actor_name, 'drain', 'Added Effect', actor_id, amount) end
     end
 end
 
@@ -1006,15 +1044,20 @@ tally_flush = function(force)
     state.tally_next = now + (rules.nums.tally_seconds or TALLY_SECONDS)
     for key, t in pairs(state.tally) do
         state.tally[key] = nil
-        local mob = windower.ffxi.get_mob_by_id(t.target_id)
-        emit({ t = t.last, zone = zone_name(), kind = t.source == 'melee' and 'party_melee' or 'party_damage',
+        local mob = t.target_id and windower.ffxi.get_mob_by_id(t.target_id)
+        local detail = ('source=%s;swings=%d;hits=%d;best=%d;seconds=%d'):format(t.source, t.swings, t.hits, t.best,
+                                                                               math.floor(t.last - t.first + 0.5))
+        if t.rounds > 0 then detail = detail .. ';rounds=' .. t.rounds end
+        local outcomes = {}
+        for outcome in pairs(t.outcomes) do outcomes[#outcomes + 1] = outcome end
+        table.sort(outcomes)
+        for _, outcome in ipairs(outcomes) do detail = detail .. ';' .. outcome .. '=' .. t.outcomes[outcome] end
+        if t.name then detail = detail .. ';name=' .. t.name:gsub('[;=,]', ' ') end
+        if t.to then detail = detail .. ';to=' .. t.to:gsub('[;=,]', ' ') end
+        emit({ t = t.last, zone = zone_name(), kind = t.row_kind or (t.source == 'melee' and 'party_melee' or 'party_damage'),
                actor = t.actor, actor_id = t.actor_id, is_me = (t.actor_id == state.me_id) and 1 or 0,
                target = t.target, target_id = t.target_id, target_hpp = mob and mob.name == t.target and mob.hpp or nil,
-               damage = t.damage, crit = t.crits,
-               detail = ('source=%s;swings=%d;hits=%d;best=%d;seconds=%d'):format(t.source, t.swings, t.hits, t.best,
-                                                                                  math.floor(t.last - t.first + 0.5))
-                   .. (t.rounds > 0 and (';rounds=' .. t.rounds) or '')
-                   .. (t.name and (';name=' .. t.name:gsub('[;=,]', ' ')) or '') })
+               damage = t.damage, crit = t.crits, detail = detail })
     end
 end
 
@@ -1227,12 +1270,59 @@ end
 local function tally_actions(act, actor_id, actor_name, source, name)
     for _, target in ipairs(act.targets or {}) do
         local mob = monster_target(target.id)
+        if not mob and state.party[target.id] then
+            -- A cure, a waltz, anything that restores a party member's HP. The game reports what was
+            -- actually restored, not what the spell could have done.
+            for _, action in ipairs(target.actions or {}) do
+                if MSG_HEAL[action.message] then
+                    tally_heal(actor_id, actor_name, source, name, target.id, action.param)
+                end
+            end
+        end
         if mob then
             for _, action in ipairs(target.actions or {}) do
                 if MSG_DAMAGE[action.message] then
                     tally_add(actor_id, actor_name, mob, source, 'hit', action.param, name)
                 end
+                if MSG_DRAIN[action.message] then
+                    tally_heal(actor_id, actor_name, 'drain', name, actor_id, action.param)
+                end
                 tally_added(actor_id, actor_name, mob, action)
+            end
+        end
+    end
+end
+
+-- A monster's action on the party: what each member took, and what they avoided and how.
+local function tally_taken(act, mob)
+    local category = act.category
+    local source = (category == CAT_MELEE or category == CAT_RANGED) and 'melee' or (category == CAT_SPELL and 'magic' or 'ability')
+    local name
+    if category == CAT_SPELL then
+        name = res.spells[act.param] and res.spells[act.param].en
+    elseif category == CAT_MOB_SKILL then
+        name = res.monster_abilities and res.monster_abilities[act.param] and res.monster_abilities[act.param].en
+    elseif category == CAT_WS then
+        name = res.weapon_skills[act.param] and res.weapon_skills[act.param].en
+    end
+    for _, target in ipairs(act.targets or {}) do
+        if state.party[target.id] then
+            local victim = windower.ffxi.get_mob_by_id(target.id)
+            local victim_name = victim and victim.name or tostring(target.id)
+            for _, action in ipairs(target.actions or {}) do
+                local msg = action.message
+                local outcome, damage = TAKEN_OUTCOME[msg], nil
+                if MSG_DAMAGE[msg] then
+                    damage = action.param or 0
+                    -- A shield block still lets some damage through; the packet's reaction says it was one.
+                    local blocked = action.reaction and math.floor(action.reaction / 4) % 2 == 1
+                    outcome = blocked and 'blocked' or 'hit'
+                end
+                if outcome then
+                    local t = tally_record('party_taken', target.id, victim_name, mob, source, name)
+                    tally_count(t, damage, msg == MSG_MELEE_CRIT)
+                    if outcome ~= 'hit' then t.outcomes[outcome] = (t.outcomes[outcome] or 0) + 1 end
+                end
             end
         end
     end
@@ -1256,7 +1346,12 @@ local function handle_action(act)
         tally_actions(act, owner_id, owner and owner.name or tostring(owner_id), 'pet')
         return
     end
-    if not is_me and not (settings.log_party and state.party[actor_id]) then return end
+    if not is_me and not state.party[actor_id] then
+        local attacker = settings.log_party and monster_target(actor_id)
+        if attacker then tally_taken(act, attacker) end
+        return
+    end
+    if not is_me and not settings.log_party then return end
 
     local actor = windower.ffxi.get_mob_by_id(actor_id)
     local actor_name = actor and actor.name or tostring(actor_id)

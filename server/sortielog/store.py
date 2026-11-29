@@ -50,6 +50,13 @@ class Store:
                                "value TEXT, PRIMARY KEY (kind, key))")
             # Foods seen, with their stats parsed once from the item description the addon sends.
             self._conn.execute("CREATE TABLE IF NOT EXISTS foods (name TEXT PRIMARY KEY, text TEXT, stats TEXT, seen REAL)")
+            # Accounts, the browsers signed in to them, and the unguessable link each run is shared by.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, password TEXT, key_hash TEXT, "
+                               "created REAL, excluded INTEGER DEFAULT 0)")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS accounts_key ON accounts(key_hash)")
+            self._conn.execute("CREATE TABLE IF NOT EXISTS web_sessions (hash TEXT PRIMARY KEY, account TEXT, expires REAL)")
+            self._conn.execute("CREATE TABLE IF NOT EXISTS run_slugs (slug TEXT PRIMARY KEY, uploader TEXT, run TEXT, "
+                               "UNIQUE (uploader, run))")
             self._conn.commit()
         self.rejected = 0
         self._foods = None
@@ -183,6 +190,80 @@ class Store:
         for row in rows:
             del row["changed"], row["part"]
         return rows
+
+    # ---- accounts
+
+    def account(self, name):
+        with self._lock:
+            row = self._conn.execute("SELECT name, password, key_hash, created, excluded FROM accounts WHERE name = ?", [name]).fetchone()
+        return dict(row) if row else None
+
+    def account_create(self, name, password_hash, key_hash):
+        """False if the name is taken."""
+        with self._lock:
+            before = self._conn.total_changes
+            self._conn.execute("INSERT OR IGNORE INTO accounts (name, password, key_hash, created, excluded) VALUES (?, ?, ?, ?, 0)",
+                               [name, password_hash, key_hash, time.time()])
+            self._conn.commit()
+            return self._conn.total_changes > before
+
+    def account_update(self, name, **fields):
+        allowed = {k: v for k, v in fields.items() if k in ("password", "key_hash", "excluded")}
+        with self._lock:
+            self._conn.execute("UPDATE accounts SET " + ", ".join(f"{k} = ?" for k in allowed) + " WHERE name = ?",
+                               list(allowed.values()) + [name])
+            if "excluded" in allowed:   # the fits have to be worked out again without (or with) this account
+                self._conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
+            self._conn.commit()
+
+    def account_for_key(self, key_hash):
+        with self._lock:
+            row = self._conn.execute("SELECT name FROM accounts WHERE key_hash = ?", [key_hash]).fetchone()
+        return row[0] if row else None
+
+    def excluded_accounts(self):
+        with self._lock:
+            return {r[0] for r in self._conn.execute("SELECT name FROM accounts WHERE excluded = 1").fetchall()}
+
+    def uploader_exists(self, name):
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM events WHERE uploader = ? LIMIT 1", [name]).fetchone() is not None
+
+    def web_session_put(self, token_hash, account, expires):
+        with self._lock:
+            self._conn.execute("DELETE FROM web_sessions WHERE expires < ?", [time.time()])
+            self._conn.execute("INSERT OR REPLACE INTO web_sessions VALUES (?, ?, ?)", [token_hash, account, expires])
+            self._conn.commit()
+
+    def web_session_account(self, token_hash):
+        with self._lock:
+            row = self._conn.execute("SELECT account FROM web_sessions WHERE hash = ? AND expires > ?", [token_hash, time.time()]).fetchone()
+        return row[0] if row else None
+
+    def web_session_drop(self, token_hash=None, account=None):
+        with self._lock:
+            if account:
+                self._conn.execute("DELETE FROM web_sessions WHERE account = ?", [account])
+            else:
+                self._conn.execute("DELETE FROM web_sessions WHERE hash = ?", [token_hash])
+            self._conn.commit()
+
+    def run_slugs(self, uploader, runs, make):
+        """{run id: slug} for these runs of one uploader, making a slug (with make()) for any that lack one."""
+        with self._lock:
+            known = dict(self._conn.execute("SELECT run, slug FROM run_slugs WHERE uploader = ?", [uploader]).fetchall())
+            missing = [run for run in runs if run not in known]
+            for run in missing:
+                known[run] = make()
+                self._conn.execute("INSERT OR IGNORE INTO run_slugs VALUES (?, ?, ?)", [known[run], uploader, run])
+            if missing:
+                self._conn.commit()
+        return known
+
+    def run_for_slug(self, slug):
+        with self._lock:
+            row = self._conn.execute("SELECT uploader, run FROM run_slugs WHERE slug = ?", [slug]).fetchone()
+        return (row[0], row[1]) if row else None
 
     def session_rows(self, uploader, session):
         """Every row of one session, oldest first (uploader and session may be None)."""

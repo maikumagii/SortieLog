@@ -58,6 +58,14 @@ def main(argv=None):
     setf = commands.add_parser("set-family", help="say which family a monster belongs to (for the bestiary)")
     setf.add_argument("--target", required=True, help='monster name, e.g. "Degei"')
     setf.add_argument("--family", required=True, help='family to list it under, e.g. "Sortie bosses"')
+    seta = commands.add_parser("set-ability-type", help="say what kind of damage a monster's ability does")
+    seta.add_argument("--name", required=True, help='the ability, e.g. "Dread Dive"')
+    seta.add_argument("--type", required=True, choices=["physical", "magic", "breath"])
+    commands.add_parser("accounts", help="list accounts, and which have their data left out")
+    for name, text in (("exclude-account", "leave an account's uploads out of the monster estimates"),
+                       ("include-account", "use an account's uploads again")):
+        sub = commands.add_parser(name, help=text)
+        sub.add_argument("--name", required=True, help="the account name")
     args = parser.parse_args(argv)
 
     store = Store(args.db)
@@ -86,6 +94,26 @@ def main(argv=None):
                 print(f"{kind} {target} ({player}): locked at {locked_n} samples, {when}")
             if not rows:
                 print("no locked targets")
+            return 0
+        if args.command == "set-ability-type":
+            store.saved_put("ability", args.name, "hand:0", {"type": args.type})
+            print(f"{args.name} now counts as {args.type} damage")
+            return 0
+        if args.command == "accounts":
+            rows = store._conn.execute("SELECT name, created, excluded, key_hash IS NOT NULL FROM accounts ORDER BY name").fetchall()
+            for name, created, excluded, has_key in rows:
+                when = datetime.fromtimestamp(created).strftime("%Y-%m-%d") if created else "?"
+                print(f"{name:20} since {when}{'' if has_key else '  (no upload key)'}{'  DATA LEFT OUT' if excluded else ''}")
+            if not rows:
+                print("no accounts")
+            return 0
+        if args.command in ("exclude-account", "include-account"):
+            if not store.account(args.name.lower()):
+                print(f"no account called {args.name}")
+                return 1
+            store.account_update(args.name.lower(), excluded=int(args.command == "exclude-account"))
+            print(f"{args.name}'s uploads are now {'left out of' if args.command == 'exclude-account' else 'used in'} the monster estimates; "
+                  "they're worked out again on the next refresh")
             return 0
         if args.command == "set-family":
             store.saved_put("family", base_name(args.target), "", args.family)

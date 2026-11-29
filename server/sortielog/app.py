@@ -13,6 +13,7 @@ import asyncio
 import collections
 import csv
 import hashlib
+import hmac
 import io
 import json
 import logging
@@ -24,15 +25,17 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from .accounts import (COOKIE, MIN_PASSWORD, SESSION_DAYS, check_password, clean_name, digest, hash_password, new_key,
+                       new_session, new_slug)
 from .advice import advise, build_profiles, profiles_text
 from .analysis import analyze, collect_digests, parse_tp_bonus
 from .benchmark import benchmarks
 from .conditions import loadouts
-from .families import base_name, family_of, look_up
+from .families import DAMAGE_TYPES, base_name, damage_type, family_of, look_up, look_up_abilities
 from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy, infer_cast_debuffs
 from .report import REPORT_KINDS, build_target, prepare_run, run_overview
@@ -47,7 +50,7 @@ ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions
 MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
 RESULT_VERSION = 3   # bump when a saved analysis from the previous code can't be served as it is
-REPORT_VERSION = 7   # bump when build_report's output changes, so saved reports are rebuilt once
+REPORT_VERSION = 8   # bump when build_report's output changes, so saved reports are rebuilt once
 PREBUILD_RUNS = 40   # how many of the latest runs get their report prepared after each fit
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
@@ -68,16 +71,26 @@ def parse_keys(text, legacy_token=""):
 
 
 class Auth:
-    def __init__(self, keys):
+    """Who an upload belongs to. A key is either one of the fixed ones in SORTIELOG_KEYS or an
+    account's own key (looked up by its hash). With accounts off and no fixed keys, anyone can
+    upload and rows are stored as "anonymous"."""
+
+    def __init__(self, keys, accounts=False):
         self.keys = keys
-        if not keys:
+        self.accounts = accounts
+        self.store = None   # set once the database is open
+        if not keys and not accounts:
             log.warning("No SORTIELOG_KEYS set: ingest is open to anyone who can reach it")
 
     def uploader(self, key):
         """Uploader name for a key, or None if it's rejected."""
-        if not self.keys:
+        if not self.keys and not self.accounts:
             return "anonymous"
-        return self.keys.get(key or "")
+        if key and key in self.keys:
+            return self.keys[key]
+        if key and self.accounts and self.store is not None:
+            return self.store.account_for_key(digest(key))
+        return None
 
     def from_request(self, request, body_token=None):
         header = request.headers.get("x-token")
@@ -154,7 +167,7 @@ def _fit_job(db_path, args, tp_bonus, level_diff, conn):
 
 
 def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff=None, fit_process=None,
-               wiki_lookup=None):
+               wiki_lookup=None, accounts=None):
     db_path = db_path or os.environ.get("SORTIELOG_DB", "/data/sortielog.db")
     if wiki_lookup is None:   # look monster families up on BG-Wiki (set in the Docker image)
         wiki_lookup = os.environ.get("SORTIELOG_WIKI", "0") == "1"
@@ -165,11 +178,16 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         keys = parse_keys(os.environ.get("SORTIELOG_KEYS", ""), os.environ.get("SORTIELOG_TOKEN", ""))
     tp_bonus = parse_tp_bonus(os.environ.get("SORTIELOG_TP_BONUS", "")) if tp_bonus is None else tp_bonus
     level_diff = float(os.environ.get("SORTIELOG_LEVEL_DIFF", "0") or 0) if level_diff is None else level_diff
-    auth = Auth(keys)
+    if accounts is None:   # sign-in, own-characters-only and private run links (set in the Docker image)
+        accounts = os.environ.get("SORTIELOG_ACCOUNTS", "0") == "1"
+    signup_mode = os.environ.get("SORTIELOG_SIGNUP", "open")        # "open", or "closed"
+    invite_code = os.environ.get("SORTIELOG_INVITE", "")            # if set, signing up needs it
+    auth = Auth(keys, accounts)
 
     @asynccontextmanager
     async def lifespan(app):
         app.state.store = Store(db_path)
+        auth.store = app.state.store
         # Saved analyses are served straight away; they refit only if the data has changed since.
         # One from an older version lacks newer fields (monster states, HP), so it's worked out again;
         # the per-monster fits it's made from are stored separately, so that takes seconds.
@@ -264,8 +282,162 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         """The ruleset the addon captures and uploads by, and the addon version this server wants."""
         return RULES_TEXT
 
+    # ---- accounts
+    attempts = collections.defaultdict(collections.deque)   # address -> times of recent sign-in / sign-up tries
+
+    def throttle(request):
+        """At most 10 tries per 10 minutes from one address, so passwords can't be guessed at speed."""
+        address = request.headers.get("cf-connecting-ip") or (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() \
+            or (request.client.host if request.client else "?")
+        recent, now = attempts[address], time.time()
+        while recent and now - recent[0] > 600:
+            recent.popleft()
+        if len(recent) >= 10:
+            raise HTTPException(status_code=429, detail="Too many tries. Wait a few minutes.")
+        recent.append(now)
+        if len(attempts) > 5000:
+            attempts.clear()
+
+    def viewer(request):
+        """The account signed in on this browser, or None."""
+        token = request.cookies.get(COOKIE)
+        return request.app.state.store.web_session_account(digest(token)) if accounts and token else None
+
+    def may_see(request, uploader):
+        """Whether this request may list that uploader's own things. With accounts off, anyone may."""
+        return not accounts or (bool(uploader) and viewer(request) == uploader)
+
+    def own(request, uploader):
+        if not may_see(request, uploader):
+            raise HTTPException(status_code=403 if viewer(request) else 401, detail="Sign in to see that.")
+
+    def start_session(request, response, name):
+        token = new_session()
+        request.app.state.store.web_session_put(digest(token), name, time.time() + SESSION_DAYS * 86400)
+        secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+        response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax", secure=secure, path="/")
+
+    async def body_json(request):
+        try:
+            data = json.loads(await read_body(request))
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=400, detail="Expected a JSON object.")
+        return data
+
+    @app.get("/api/me")
+    def me(request: Request):
+        """Who is signed in and which characters are theirs. With accounts off, everyone is nobody."""
+        name = viewer(request)
+        store = request.app.state.store
+        characters = sorted({run["player"] for run in all_runs(store) if run["uploader"] == name and run.get("player")}) if name else []
+        return {"accounts": accounts, "account": name, "characters": characters,
+                "has_key": bool(name and (store.account(name) or {}).get("key_hash")),
+                "signup": "closed" if signup_mode != "open" else "invite" if invite_code else "open"}
+
+    @app.post("/api/account/signup")
+    async def signup(request: Request, response: Response):
+        if not accounts or signup_mode != "open":
+            raise HTTPException(status_code=403, detail="New accounts are closed.")
+        throttle(request)
+        data = await body_json(request)
+        store = request.app.state.store
+        name, password = clean_name(data.get("name")), str(data.get("password") or "")
+        if not name:
+            raise HTTPException(status_code=400, detail="Pick a name of 3 to 20 letters, numbers or underscores.")
+        if len(password) < MIN_PASSWORD:
+            raise HTTPException(status_code=400, detail=f"Use a password of at least {MIN_PASSWORD} characters.")
+        if invite_code and not hmac.compare_digest(str(data.get("invite") or ""), invite_code):
+            raise HTTPException(status_code=403, detail="That invite code isn't right.")
+        # A name that already has uploads belongs to whoever holds its upload key.
+        fixed = {uploader: key for key, uploader in auth.keys.items()}
+        if (name in fixed or store.uploader_exists(name)) and not (
+                name in fixed and hmac.compare_digest(str(data.get("key") or ""), fixed[name])):
+            raise HTTPException(status_code=409, detail="That name already has uploads. Enter its upload key to claim it.")
+        key = new_key()
+        if not store.account_create(name, hash_password(password), digest(key)):
+            raise HTTPException(status_code=409, detail="That name is taken.")
+        start_session(request, response, name)
+        return {"account": name, "key": key}
+
+    @app.post("/api/account/signin")
+    async def signin(request: Request, response: Response):
+        if not accounts:
+            raise HTTPException(status_code=404, detail="Accounts aren't in use on this server.")
+        throttle(request)
+        data = await body_json(request)
+        found = request.app.state.store.account(clean_name(data.get("name")) or "")
+        # Checking a password even when there's no such account keeps the two cases the same speed.
+        good = check_password(str(data.get("password") or ""), found["password"] if found else hash_password("x"))
+        if not found or not good:
+            raise HTTPException(status_code=401, detail="That name and password don't match.")
+        start_session(request, response, found["name"])
+        return {"account": found["name"]}
+
+    @app.post("/api/account/reset")
+    async def reset_password(request: Request, response: Response):
+        """A forgotten password is replaced by proving you hold the account's upload key (it's in
+        the addon's settings file on your own machine). Signs this browser in with the new one."""
+        if not accounts:
+            raise HTTPException(status_code=404, detail="Accounts aren't in use on this server.")
+        throttle(request)
+        data = await body_json(request)
+        store = request.app.state.store
+        found = store.account(clean_name(data.get("name")) or "")
+        key, fresh = str(data.get("key") or ""), str(data.get("password") or "")
+        fixed = {uploader: secret for secret, uploader in auth.keys.items()}
+        holds = bool(found and key) and (hmac.compare_digest(digest(key), found["key_hash"] or "")
+                                         or hmac.compare_digest(key, fixed.get(found["name"], "")))
+        if not holds:
+            raise HTTPException(status_code=401, detail="That name and upload key don't match.")
+        if len(fresh) < MIN_PASSWORD:
+            raise HTTPException(status_code=400, detail=f"Use a password of at least {MIN_PASSWORD} characters.")
+        store.account_update(found["name"], password=hash_password(fresh))
+        store.web_session_drop(account=found["name"])
+        start_session(request, response, found["name"])
+        return {"account": found["name"]}
+
+    @app.post("/api/account/signout")
+    def signout(request: Request, response: Response):
+        token = request.cookies.get(COOKIE)
+        if token:
+            request.app.state.store.web_session_drop(digest(token))
+        response.delete_cookie(COOKIE, path="/")
+        return {"account": None}
+
+    @app.post("/api/account/key")
+    def make_key(request: Request):
+        """A new upload key for the signed-in account. It replaces the old one and is shown once."""
+        name = viewer(request)
+        if not name:
+            raise HTTPException(status_code=401, detail="Sign in first.")
+        key = new_key()
+        request.app.state.store.account_update(name, key_hash=digest(key))
+        return {"key": key}
+
+    @app.post("/api/account/password")
+    async def change_password(request: Request, response: Response):
+        name = viewer(request)
+        if not name:
+            raise HTTPException(status_code=401, detail="Sign in first.")
+        throttle(request)
+        data = await body_json(request)
+        store = request.app.state.store
+        if not check_password(str(data.get("current") or ""), store.account(name)["password"]):
+            raise HTTPException(status_code=401, detail="That isn't your current password.")
+        if len(str(data.get("new") or "")) < MIN_PASSWORD:
+            raise HTTPException(status_code=400, detail=f"Use a password of at least {MIN_PASSWORD} characters.")
+        store.account_update(name, password=hash_password(str(data["new"])))
+        store.web_session_drop(account=name)   # every browser signs in again, this one straight away
+        start_session(request, response, name)
+        return {"account": name}
+
     @app.get("/api/sessions")
     def sessions(request: Request, uploader: str | None = None):
+        if accounts:   # only your own
+            uploader = viewer(request)
+            own(request, uploader)
         return request.app.state.store.sessions(uploader)
 
     @app.get("/api/targets")
@@ -274,6 +446,8 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
 
     @app.get("/api/uploaders")
     def uploaders(request: Request):
+        if accounts:
+            return [name for name in [viewer(request)] if name]
         return request.app.state.store.distinct("uploader")
 
     @app.get("/api/events")
@@ -281,6 +455,9 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                session: str | None = None, uploader: str | None = None,
                after_id: int | None = None, limit: int = 200):
         kinds = kind.split(",") if kind else None
+        if accounts:   # raw rows are only handed to the account that uploaded them
+            uploader = viewer(request)
+            own(request, uploader)
         return request.app.state.store.query(kinds, target, session, after_id=after_id, limit=min(limit, 5000),
                                              newest_first=after_id is None, uploader=uploader)
 
@@ -385,6 +562,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
 
     # Monster families come from BG-Wiki. A thread of its own asks about the monsters that have
     # no answer yet, a few at a time, whether or not a fit ever runs; /api/timings says how it went.
+    ability_names = set()   # monster abilities seen in runs, to be looked up
     wiki_state = {"enabled": wiki_lookup, "asked": 0, "left": None, "error": None, "checked": None}
 
     def wiki_worker(store_getter):
@@ -395,6 +573,8 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                 entry = cache.get(FULL)
                 names = [row["target"] for row in (entry[2].get("targets", []) if entry else [])]
                 asked, left, error = look_up(store_getter(), names)
+                if not error and not left and ability_names:   # then the abilities monsters used on the party
+                    asked, left, error = look_up_abilities(store_getter(), list(ability_names))
                 wiki_state.update(asked=wiki_state["asked"] + asked, left=left, error=error, checked=time.time())
                 if asked:
                     log.info("wiki: looked up %d monster famil%s, %d to go", asked, "y" if asked == 1 else "ies", left)
@@ -507,7 +687,10 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         result = full_result(store)
         known = build_profiles(result) if result else {}
         out = []
+        mine = viewer(request)
         for state in store.latest_states(time.time() - minutes * 60):
+            if accounts and state.get("uploader") != mine:
+                continue   # "right now" is for your own characters
             casts = store.casts_on(state["target_id"], state["t"] - 200) if state.get("target_id") is not None else []
             rebuilt, _ = infer_cast_debuffs(casts + [state])   # rebuild Dia from recent casts
             state = rebuilt[-1]
@@ -552,7 +735,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         """What the setup page needs: where the addon lives and whether uploads need a key."""
         return {"addon_url": os.environ.get("SORTIELOG_ADDON_URL", ADDON_URL),
                 "addon_file": os.environ.get("SORTIELOG_ADDON_FILE", ADDON_FILE),
-                "keys_required": bool(auth.keys)}
+                "keys_required": bool(auth.keys) or accounts, "accounts": accounts}
 
     @app.get("/api/whoami")
     def whoami(request: Request):
@@ -589,10 +772,10 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     @app.get("/api/players")
     def players(request: Request):
         # From the saved run list, so this never reads the hit rows.
-        found = {}
+        found, mine = {}, viewer(request)
         for run in all_runs(request.app.state.store):
-            if not run.get("player"):
-                continue
+            if not run.get("player") or (accounts and run["uploader"] != mine):
+                continue   # signed in, you see your own characters; signed out, none
             entry = found.setdefault((run["uploader"], run["player"]),
                                      {"uploader": run["uploader"], "player": run["player"], "last": 0, "runs": 0})
             entry["runs"] += 1
@@ -601,7 +784,32 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
 
     @app.get("/api/runs")
     def runs(request: Request, uploader: str | None = None):
-        return [r for r in all_runs(request.app.state.store) if not uploader or r["uploader"] == uploader]
+        """Runs, each with the unguessable link ("slug") it's opened and shared by."""
+        store = request.app.state.store
+        if accounts:
+            uploader = viewer(request)
+            own(request, uploader)
+        found = [dict(r) for r in all_runs(store) if not uploader or r["uploader"] == uploader]
+        by_uploader = collections.defaultdict(list)
+        for run in found:
+            by_uploader[run["uploader"]].append(run["session"])
+        slugs = {name: store.run_slugs(name, ids, new_slug) for name, ids in by_uploader.items()}
+        for run in found:
+            run["slug"] = slugs[run["uploader"]][run["session"]]
+        return found
+
+    def which_run(request, run, uploader, session):
+        """The (uploader, run id) a report request is about. A run's link works for anyone who has
+        it; asking by uploader and session is only for the account that owns them."""
+        if run:
+            found = request.app.state.store.run_for_slug(run)
+            if not found:
+                raise HTTPException(status_code=404, detail="No run has that link.")
+            return found
+        if not uploader or not session:
+            raise HTTPException(status_code=400, detail="Say which run.")
+        own(request, uploader)
+        return uploader, session
 
     # A run's report is kept in pieces: an overview (who, when, food, the group's damage) and one
     # piece per monster. Each piece is saved with what it was built from, so it's read back until
@@ -699,27 +907,51 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             time.sleep(0.05)   # let page requests through between builds
 
     @app.get("/api/report")
-    def report(request: Request, uploader: str, session: str):
+    def report(request: Request, run: str | None = None, uploader: str | None = None, session: str | None = None):
         """One player's run against the monster profiles: where they sat against the pDIF and hit
         caps, and what to change."""
+        uploader, session = which_run(request, run, uploader, session)
         ensure_worker(request)
         store = request.app.state.store
         result = full_result(store)
         built = run_report(store, result, uploader, session)
         return dict(built, status="fitting" if result is None else "ok", fitting=fit_status())
 
+    def with_damage_types(store, overview):
+        """Sorts each character's damage taken into physical, magic, breath and uncategorized.
+        Done as the overview is served, not saved with it, so a type learned later shows at once."""
+        support = overview.get("support")
+        if not support:
+            return overview
+        known = {name: found for name, (_, found) in store.saved_all("ability").items()}
+        players = []
+        for p in support["taken"]["players"]:
+            by_type = dict.fromkeys(DAMAGE_TYPES, 0)
+            attacks = []
+            for attack in p["attacks"]:
+                kind = damage_type(attack["source"], attack["name"], known)
+                by_type[kind] += attack["damage"]
+                attacks.append(dict(attack, type=kind))
+                if attack["source"] == "ability" and attack["name"]:
+                    ability_names.add(attack["name"])
+            players.append(dict(p, attacks=attacks, by_type=by_type))
+        return dict(overview, support=dict(support, taken=dict(support["taken"], players=players)))
+
     @app.get("/api/report/overview")
-    def report_overview(request: Request, uploader: str, session: str):
+    def report_overview(request: Request, run: str | None = None, uploader: str | None = None, session: str | None = None):
         """The run without its monster cards: who, when, food, group damage, and which monsters to ask for."""
+        uploader, session = which_run(request, run, uploader, session)
         ensure_worker(request)
         store = request.app.state.store
         result = full_result(store)
-        overview = overview_piece(store, profiles_with_hp(store, result), uploader, session)
+        overview = with_damage_types(store, overview_piece(store, profiles_with_hp(store, result), uploader, session))
         return dict(overview, status="fitting" if result is None else "ok", fitting=fit_status())
 
     @app.get("/api/report/monster")
-    def report_monster(request: Request, uploader: str, session: str, target: str):
+    def report_monster(request: Request, target: str, run: str | None = None, uploader: str | None = None,
+                       session: str | None = None):
         """One monster's cards in a run. Asked for separately so the page can fill each in as it's ready."""
+        uploader, session = which_run(request, run, uploader, session)
         ensure_worker(request)
         store = request.app.state.store
         return {"target": target,
@@ -732,6 +964,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         """A player's benchmarks: fights where their hits were capped (or that they flagged), and
         what those say about them. The sessions to read are found when sessions are digested, so
         only those are read, and the answer is kept until one of them changes."""
+        own(request, uploader)
         ensure_worker(request)
         store = request.app.state.store
         full_result(store)   # keeps the digests (and with them the benchmark sessions) up to date
@@ -757,6 +990,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def player_loadouts(request: Request, uploader: str, player: str | None = None):
         """The buff states this player has been logged in, with their Attack and Accuracy in each:
         what the fight planner offers instead of asking for numbers."""
+        own(request, uploader)
         store = request.app.state.store
         sig = (store.count(), store.revision())
         cached = loadout_cache.get((uploader, player))

@@ -269,6 +269,63 @@ def group_damage(rows, label=lambda row: row.get("target")):
     return out
 
 
+OUTCOMES = ("evaded", "parried", "blocked", "shadows", "anticipated", "countered", "intimidated")
+
+
+def group_support(rows):
+    """Healing done and damage taken per character, from the addon's 'party_heal' and
+    'party_taken' totals (0.8.0 on). Healing is what was actually restored; damage taken keeps
+    what each attack was (so it can be sorted into physical, magic and breath) and what became
+    of the attacks that did nothing. Returns None when the run has neither."""
+    number = lambda detail, key: detail.get(key, 0) if isinstance(detail.get(key, 0), int) else 0
+    taken = defaultdict(lambda: {"damage": 0, "swings": 0, "hits": 0, "crits": 0, "best": 0, "me": False, "outcomes": Counter(),
+                                 "monsters": Counter(), "attacks": defaultdict(lambda: {"damage": 0, "swings": 0, "hits": 0, "best": 0})})
+    healing = defaultdict(lambda: {"healed": 0, "casts": 0, "best": 0, "me": False, "to": Counter(),
+                                   "spells": defaultdict(lambda: {"healed": 0, "casts": 0, "best": 0})})
+    for r in rows:
+        kind = r.get("kind")
+        if kind not in ("party_taken", "party_heal"):
+            continue
+        detail, actor, amount = _detail(r), r.get("actor") or "?", r.get("damage") or 0
+        source, name = str(detail.get("source") or "ability"), str(detail.get("name") or "")
+        if kind == "party_taken":
+            p = taken[actor]
+            attack = p["attacks"][(source, name)]
+            for entry in (p, attack):
+                entry["damage"] += amount
+                entry["swings"] += number(detail, "swings")
+                entry["hits"] += number(detail, "hits")
+                entry["best"] = max(entry["best"], number(detail, "best"))
+            p["crits"] += r.get("crit") or 0
+            p["monsters"][r.get("target") or "?"] += amount
+            for outcome in OUTCOMES:
+                p["outcomes"][outcome] += number(detail, outcome)
+        else:
+            p = healing[actor]
+            spell = p["spells"][(source, name)]
+            for entry in (p, spell):
+                entry["healed"] += amount
+                entry["casts"] += number(detail, "hits")
+                entry["best"] = max(entry["best"], number(detail, "best"))
+            p["to"][str(detail.get("to") or "?")] += amount
+        p["me"] = p["me"] or bool(r.get("is_me"))
+    if not taken and not healing:
+        return None
+    took = [{"player": actor, "me": p["me"], "damage": p["damage"], "swings": p["swings"], "hits": p["hits"], "crits": p["crits"],
+             "best": p["best"], "outcomes": {k: v for k, v in p["outcomes"].items() if v},
+             "monsters": [{"name": name, "damage": damage} for name, damage in p["monsters"].most_common(8)],
+             "attacks": sorted(({"source": source, "name": name, **attack} for (source, name), attack in p["attacks"].items()),
+                               key=lambda a: -a["damage"])}
+            for actor, p in taken.items()]
+    healed = [{"player": actor, "me": p["me"], "healed": p["healed"], "casts": p["casts"], "best": p["best"],
+               "to": [{"name": name, "healed": amount} for name, amount in p["to"].most_common(8)],
+               "spells": sorted(({"source": source, "name": name, **spell} for (source, name), spell in p["spells"].items()),
+                                key=lambda k: -k["healed"])}
+              for actor, p in healing.items()]
+    return {"taken": {"players": sorted(took, key=lambda p: -p["damage"]), "total": sum(p["damage"] for p in took)},
+            "healing": {"players": sorted(healed, key=lambda p: -p["healed"]), "total": sum(p["healed"] for p in healed)}}
+
+
 def loadouts(rows, player=None):
     """rows: a player's own weapon skills and swings across their runs (Accuracy already filled in)."""
     groups = defaultdict(list)

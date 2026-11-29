@@ -19,7 +19,7 @@ from statistics import median
 from .advice import CAP_MARGIN, DEFAULT_MODES, MAGIC_WS, _matches
 from .events import classify
 from .foods import foods_eaten
-from .conditions import conditions, group_damage
+from .conditions import conditions, group_damage, group_support
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS
 from .model import DEF_PATTERNS, PDIF_CAP, fill_accuracy, infer_cast_debuffs, relevant_tags
 from .schema import split_list
@@ -30,7 +30,8 @@ MIN_SAMPLES = 5        # a section needs this many logged hits to say anything
 MOSTLY = 0.8           # share of hits at (or below) the cap for a flat verdict
 Z99 = 2.576
 CHECK_SWINGS = 100     # observed hit rate is compared with the expected one from this many swings
-REPORT_KINDS = ["ws", "ws_miss", "party_melee", "party_damage", "melee", "melee_miss", "state", "party_action", "food"]
+REPORT_KINDS = ["ws", "ws_miss", "party_melee", "party_damage", "melee", "melee_miss", "state", "party_action", "food",
+                "party_taken", "party_heal"]
 
 
 def _quantile(values, q):
@@ -281,6 +282,7 @@ def run_overview(prep):
         out["food"] = prep["food"]
         out.update(prep["head"])
         # In a Dynamis or Sortie run, which monsters are bosses, which are trash, and which wave each was in.
+        out["support"] = group_support(prep["rows"])
         out["event"] = classify((prep["head"].get("zones") or [None])[0], out["monsters"])
     return out
 

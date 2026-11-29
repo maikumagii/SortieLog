@@ -321,7 +321,9 @@ def collect_digests(store, tp_bonus=None, progress=None):
     revision = store.revision()
     setting = ",".join(f"{k}={v}" for k, v in sorted((tp_bonus or {}).items()))
     saved, digests, redone = store.saved_all("digest"), [], 0
-    sizes = sorted(store.session_sizes(), key=lambda item: (str(item[0]), str(item[1])))
+    # An account whose data has been set aside (admin exclude-account) isn't read at all.
+    left_out = store.excluded_accounts() if hasattr(store, "excluded_accounts") else set()
+    sizes = sorted((item for item in store.session_sizes() if item[0] not in left_out), key=lambda item: (str(item[0]), str(item[1])))
     for number, (uploader, session, count) in enumerate(sizes):
         key, wanted = f"{uploader}\n{session}", f"{count}:{revision}:{DIGEST_VERSION}:{setting}"
         entry = saved.get(key)

@@ -19,5 +19,8 @@ EXPOSE 8080 5140/udp
 ENV SORTIELOG_FIT_PROCESS=1
 # Monster families are looked up on BG-Wiki, once per monster. Set to 0 to keep the server offline.
 ENV SORTIELOG_WIKI=1
+# Accounts: sign in to see your own characters, runs shared by an unguessable link. Set
+# SORTIELOG_SIGNUP=closed to stop new accounts, or SORTIELOG_INVITE=<code> to require a code.
+ENV SORTIELOG_ACCOUNTS=1
 
 CMD ["uvicorn", "sortielog.app:app", "--host", "0.0.0.0", "--port", "8080"]

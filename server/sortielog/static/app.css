@@ -314,6 +314,7 @@ button.letter:disabled { color: var(--muted); opacity: .45; cursor: default; }
 @media (max-width: 560px) {
   .damage .dhead { flex-wrap: wrap; }
   .damage .dhead h3 { width: 100%; }
+  .damage .dhead h3.dviews { gap: .9rem; font-size: 1rem; }
   .damage .dhead .spacer { display: none; }
   .damage .dhead select { flex: 1; max-width: none; }
 }
@@ -331,3 +332,20 @@ details.trash > summary .more::after { content: "Show Monsters ▾"; }
 details.trash[open] > summary .more::after { content: "Hide ▴"; }
 details.trash[open] > summary { margin-bottom: .7rem; }
 details.trash .trash-list .card { background: var(--surface-2); }
+.dtiles button.dtile.jump { font: inherit; color: inherit; cursor: pointer; border: 1px solid transparent; }
+.dtiles button.dtile.jump:hover, .dtiles button.dtile.jump:focus-visible { border-color: var(--accent); }
+.dtiles .dtile .sw { margin-right: .35rem; vertical-align: -1px; }
+/* accounts */
+.topbar .acct { background: var(--bar-tint); color: var(--bar-text); border-radius: 8px; padding: .3rem .75rem; font-size: .85rem; font-weight: 500; white-space: nowrap; }
+.topbar .acct:hover { background: var(--bar-tint-hover); }
+.auth { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); margin-top: 1.2rem; align-items: start; }
+.card label { display: grid; gap: .25rem; margin-top: .7rem; font-size: .85rem; color: var(--muted); }
+.card label input { width: 100%; }
+.formline { display: flex; align-items: center; gap: .8rem; margin-top: .9rem; flex-wrap: wrap; }
+.err { color: var(--bad); } .good-text { color: var(--good); }
+.damage .fill.plain { background: var(--accent); cursor: default; }
+.damage .dviews { display: flex; gap: 1.1rem; }
+.damage .dview { padding: .1rem 0 .25rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; font: inherit; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.damage .dview:hover:not(:disabled) { color: var(--text); }
+.damage .dview.on { color: var(--text); border-bottom-color: var(--accent); }
+.damage .dview:disabled { opacity: .45; cursor: default; }
