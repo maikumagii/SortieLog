@@ -14,8 +14,14 @@ dashboard's live panel agree.
 """
 
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS, pdif_bounds
-from .model import PDIF_CAP
+from .model import DEF_PATTERNS, PDIF_CAP, relevant_tags
+from .rules import RULES
 from .schema import split_list
+
+# Debuffs whose DEF Down is a fixed rate, in percent, used until one is measured on a monster
+# (bg-wiki: Dia 104/1024, Dia II 156/1024, Dia III 208/1024, Diaga 104/1024; Light Shot adds 28/1024
+# to a Dia that's up). The ruleset carries them so the addon's HUD uses the same numbers.
+DEF_DOWN = {tag: float(v) for tag, v in RULES["maps"].get("def_down", {}).items()}
 
 CONFIDENT = 90.0   # % chance the DEF estimate is within +/-5%
 CAP_MARGIN = 0.03  # stay out of the 3% band around the cap so the suggested mode doesn't flip-flop
@@ -159,6 +165,42 @@ def _matches(tag, effects):
     return effects.get(plain)
 
 
+def _is_dia(tag):
+    return tag.split("+")[0] in ("Dia", "Dia II", "Dia III", "Diaga")
+
+
+def defense_now(profile, tags, variable=None):
+    """DEF with the debuffs in tags up: (DEF, tags taken at their fixed value, tags not counted).
+
+    A debuff measured on this monster uses that measurement. Otherwise one with a fixed strength
+    (Dia's tiers, and Light Shot, which only adds to a Dia that's up) uses DEF_DOWN, the bg-wiki
+    value; those come back as assumed. variable(tag): the strength of a variable debuff at that
+    moment, or None. Tags already folded into the base DEF are skipped."""
+    effects = profile.get("def_effects") or {}
+    folded = set(profile.get("base_includes") or [])
+    defense, assumed, unmeasured, dia = profile["def"], [], [], None
+    for tag in sorted(tags, key=lambda t: t.startswith("Light Shot")):   # Dia before Light Shot
+        if tag in folded:
+            continue
+        effect = _matches(tag, effects)
+        if effect is None and variable is not None:
+            effect = variable(tag)
+        if effect is None and _matches(tag, DEF_DOWN) is not None:
+            effect = _matches(tag, DEF_DOWN)
+            if tag.startswith("Light Shot"):
+                # Its 28/1024 adds to Dia's reduction (DEF x (1 - dia - shot)); with no Dia it does nothing.
+                effect = None if dia is None else effect * 100 / (100 + dia)
+            if effect is not None:
+                assumed.append(tag)
+        if effect is not None:
+            defense *= 1 + effect / 100
+            if _is_dia(tag):
+                dia = effect
+        elif relevant_tags({"mob_status": tag}, DEF_PATTERNS) and not tag.startswith("Light Shot"):
+            unmeasured.append(tag)
+    return defense, assumed, unmeasured
+
+
 def advise(profile, state, ws=None, modes=None):
     """Advice for one player's current state against a target profile.
 
@@ -171,14 +213,7 @@ def advise(profile, state, ws=None, modes=None):
 
     # DEF now and distance to the pDIF cap.
     if profile.get("def") and state.get("attack"):
-        defense = profile["def"]
-        for tag in tags:
-            effect = _matches(tag, profile["def_effects"])
-            if effect is not None:
-                defense *= 1 + effect / 100
-            elif any(tag.startswith(p) for p in ("Dia", "Box Step", "Geo-Frailty", "Indi-Frailty", "Angon",
-                                                   "Armor Break", "Defense Down", "Swooping")):
-                out["unmeasured"].append(tag)
+        defense, out["assumed"], out["unmeasured"] = defense_now(profile, tags)
         attack = state["attack"]
         ratio = attack / defense - correction
         lower, upper = pdif_bounds(max(ratio, 0.05))
@@ -195,6 +230,8 @@ def advise(profile, state, ws=None, modes=None):
             pdl = max((ratio - 0.375) / cap - 1, 0.0) * 100
             out["pdl_useful"] = pdl
             out["messages"].append(f"pDIF capped: up to {pdl:.0f}% total PDL is useful")
+        if out["assumed"]:
+            out["messages"].append(f"DEF uses bg-wiki values for {', '.join(out['assumed'])} (not measured here yet)")
 
     # Weapon skills: the WS set's Attack decides whether PDL (HighBuff) or WSD/Attack pays off.
     if ws and ws.get("attack") and out.get("def_now") and ws.get("name") not in MAGIC_WS:

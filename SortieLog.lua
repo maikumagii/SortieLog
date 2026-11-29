@@ -186,6 +186,7 @@ map	skillchain_name	288=Light;289=Darkness;290=Gravitation;291=Fragmentation;292
 names	magic_ws	Sanguine Blade;Seraph Blade;Red Lotus Blade;Burning Blade;Shining Blade;Uriel Blade;Aeolian Edge;Cyclone;Gust Slash;Energy Drain;Energy Steal;Cataclysm;Earth Crusher;Rock Crusher;Starburst;Sunburst;Shining Strike;Seraph Strike;Flash Nova;Vidohunir;Garland of Bliss;Omniscience;Myrkr;Starlight;Moonlight;Herculean Slash;Freezebite;Frostbite;Shadow of Death;Dark Harvest;Infernal Scythe;Primal Rend;Cloudsplitter;Thunder Thrust;Raiden Thrust;Blade: Ei;Blade: Yu;Blade: Teki;Blade: To;Blade: Chi;Tachi: Jinpu;Tachi: Goten;Tachi: Kagero;Tachi: Koki;Leaden Salute;Wildfire;Hot Shot;Trueflight;Flaming Arrow;Atonement;Tartarus Torpor;Dagan
 map	ja_seconds	Saboteur=60;Bolster=180;Blaze of Glory=60;Entrust=60;Ecliptic Attrition=60
 map	dot_seconds	Dia=60;Dia II=120;Dia III=180;Diaga=60
+map	def_down	Dia=-10.15625;Dia II=-15.234375;Dia III=-20.3125;Diaga=-10.15625;Light Shot=-2.734375
 context	zone	flags	job	buffs	attack	accuracy	acc_sub	weapon	main_weapon	main_dmg	sub_weapon	sub_dmg
 record	1	melee	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
 record	2	melee_miss	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
@@ -1794,6 +1795,36 @@ local function effect_of(tag, effects)
     return effects[tag:match('^([^+]*)')]
 end
 
+-- Debuffs with a fixed DEF Down (Dia's tiers; Light Shot adds to a Dia that's up), in percent,
+-- from the ruleset. Used until the server has measured one on this monster.
+local DEF_DOWN = bind_rule('maps:def_down', {})
+local DIA_TIERS = { ['Dia'] = true, ['Dia II'] = true, ['Dia III'] = true, ['Diaga'] = true }
+
+-- DEF with the debuffs in tags up.
+local function defense_now(profile, tags)
+    local defense, dia = profile.def, nil
+    local ordered = {}
+    for _, tag in ipairs(tags) do
+        if tag:sub(1, 10) == 'Light Shot' then ordered[#ordered + 1] = tag else table.insert(ordered, 1, tag) end
+    end
+    for _, tag in ipairs(ordered) do
+        if not profile.base_includes[tag] then
+            local effect = effect_of(tag, profile.def_effects)
+            if not effect then
+                effect = effect_of(tag, DEF_DOWN)
+                if effect and tag:sub(1, 10) == 'Light Shot' then
+                    effect = dia and effect * 100 / (100 + dia) or nil   -- adds to Dia's reduction; nothing without it
+                end
+            end
+            if effect then
+                defense = defense * (1 + effect / 100)
+                if DIA_TIERS[tag:match('^([^+]*)')] then dia = effect end
+            end
+        end
+    end
+    return defense
+end
+
 local function fmt(n)
     local s = tostring(math.floor(n + 0.5))
     return (s:reverse():gsub('(%d%d%d)', '%1,'):reverse():gsub('^,', ''))
@@ -1817,11 +1848,7 @@ local function advise(profile, mob)
     local correction = 0.05 * (profile.level or 0)
 
     if profile.def and state.attack then
-        local defense = profile.def
-        for _, tag in ipairs(tags) do
-            local effect = effect_of(tag, profile.def_effects)
-            if effect then defense = defense * (1 + effect / 100) end
-        end
+        local defense = defense_now(profile, tags)
         a.def_now = defense
         local ws = state.last_ws
         if ws then

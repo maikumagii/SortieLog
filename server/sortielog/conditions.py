@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from statistics import median
 
-from .advice import MAGIC_WS, _matches
+from .advice import DEF_DOWN, MAGIC_WS, _matches
 from .estimate import WEAPON_CLASS
 from .schema import split_list
 
@@ -73,6 +73,8 @@ def conditions(rows, profile=None):
         entry = {"name": name, "share": n / len(hits), "kind": "other", "def": None, "eva": None}
         if profile:
             entry["def"] = _matches(name, profile.get("def_effects") or {})
+            if entry["def"] is None and not name.startswith("Light Shot") and _matches(name, DEF_DOWN) is not None:
+                entry["def"], entry["def_assumed"] = _matches(name, DEF_DOWN), True   # fixed bg-wiki value
             entry["eva"] = _matches(name, profile.get("eva_effects") or {})
             seen = (profile.get("def_variable") or {}).get(name)
             if seen:   # no fixed strength: show the range that's been measured

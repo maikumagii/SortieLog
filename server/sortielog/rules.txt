@@ -12,6 +12,7 @@ map	skillchain_name	288=Light;289=Darkness;290=Gravitation;291=Fragmentation;292
 names	magic_ws	Sanguine Blade;Seraph Blade;Red Lotus Blade;Burning Blade;Shining Blade;Uriel Blade;Aeolian Edge;Cyclone;Gust Slash;Energy Drain;Energy Steal;Cataclysm;Earth Crusher;Rock Crusher;Starburst;Sunburst;Shining Strike;Seraph Strike;Flash Nova;Vidohunir;Garland of Bliss;Omniscience;Myrkr;Starlight;Moonlight;Herculean Slash;Freezebite;Frostbite;Shadow of Death;Dark Harvest;Infernal Scythe;Primal Rend;Cloudsplitter;Thunder Thrust;Raiden Thrust;Blade: Ei;Blade: Yu;Blade: Teki;Blade: To;Blade: Chi;Tachi: Jinpu;Tachi: Goten;Tachi: Kagero;Tachi: Koki;Leaden Salute;Wildfire;Hot Shot;Trueflight;Flaming Arrow;Atonement;Tartarus Torpor;Dagan
 map	ja_seconds	Saboteur=60;Bolster=180;Blaze of Glory=60;Entrust=60;Ecliptic Attrition=60
 map	dot_seconds	Dia=60;Dia II=120;Dia III=180;Diaga=60
+map	def_down	Dia=-10.15625;Dia II=-15.234375;Dia III=-20.3125;Diaga=-10.15625;Light Shot=-2.734375
 context	zone	flags	job	buffs	attack	accuracy	acc_sub	weapon	main_weapon	main_dmg	sub_weapon	sub_dmg
 record	1	melee	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
 record	2	melee_miss	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status

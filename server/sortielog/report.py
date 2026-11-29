@@ -16,7 +16,7 @@ import math
 from collections import Counter, defaultdict
 from statistics import median
 
-from .advice import CAP_MARGIN, DEFAULT_MODES, MAGIC_WS, _matches
+from .advice import CAP_MARGIN, DEFAULT_MODES, MAGIC_WS, _matches, defense_now
 from .events import classify
 from .foods import foods_eaten
 from .conditions import conditions, group_damage, group_support
@@ -70,23 +70,15 @@ def _variable_effect(profile, tag, row, kind="def"):
 
 
 def _defense_now(profile, tags, row=None):
-    """DEF with the measured effect of each debuff up, and the DEF debuffs that have no measurement."""
-    defense, unmeasured = profile["def"], []
-    for tag in tags:
-        effect = _matches(tag, profile.get("def_effects") or {})
-        if effect is None and row is not None:
-            effect = _variable_effect(profile, tag, row)
-        if effect is not None:
-            defense *= 1 + effect / 100
-        elif tag in relevant_tags({"mob_status": tag}, DEF_PATTERNS):
-            unmeasured.append(tag)
-    return defense, unmeasured
+    """DEF with each debuff up: (DEF, debuffs taken at their fixed bg-wiki value, debuffs not counted)."""
+    variable = (lambda tag: _variable_effect(profile, tag, row)) if row is not None else None
+    return defense_now(profile, tags, variable)
 
 
 def _attack_sample(row, profile, correction):
     weapon_class = WEAPON_CLASS.get(row.get("weapon") or "", "1h")
     tags = split_list(row.get("mob_status"))
-    defense, unmeasured = _defense_now(profile, tags, row)
+    defense, assumed, unmeasured = _defense_now(profile, tags, row)
     cap, cap_ratio = PDIF_CAP.get(weapon_class, 3.25), RATIO_CAP.get(weapon_class, 3.625)
     ratio = row["attack"] / defense - correction
     need = (cap_ratio + correction) * defense
@@ -100,7 +92,7 @@ def _attack_sample(row, profile, correction):
             "pdl": max((ratio - 0.375) / cap - 1, 0.0) * 100,
             "def_cut": max(1 - row["attack"] / need, 0.0) * 100,
             "context": ", ".join(sorted(relevant_tags(row, DEF_PATTERNS))) or "no DEF debuffs",
-            "unmeasured": unmeasured, "damage": row.get("damage"), "ws": row.get("ws")}
+            "assumed": assumed, "unmeasured": unmeasured, "damage": row.get("damage"), "ws": row.get("ws")}
 
 
 def _attack_section(samples):
@@ -325,6 +317,7 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None):
             for name, g in sorted(names.items(), key=lambda kv: -len(kv[1]))]
         entry["contexts"] = {"ws": _contexts(ws), "melee": _contexts(melee)}
         entry["unmeasured"] = sorted({t for s in ws + melee for t in s["unmeasured"]})
+        entry["assumed"] = sorted({t for s in ws + melee for t in s["assumed"]})
         entry["suggestions"] += _attack_suggestions("ws", entry["ws"], ws_stats, modes)
         entry["suggestions"] += _attack_suggestions("melee", entry["melee"], None, modes)
         magic = Counter(r.get("ws") for r in group if r["kind"] == "ws" and r.get("ws") in MAGIC_WS)

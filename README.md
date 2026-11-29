@@ -463,7 +463,10 @@ to fill up.
   effect of each DEF-relevant debuff up at that hit. The fit also learns how often hits did
   ×2 or ×3 damage (relic-style "occasionally deals double damage"). It reports:
   - **Base DEF** with a 90% range and the chance it's within ±5%.
-  - **Each debuff's measured effect**, for example "Box Step lv6: −14%".
+  - **Each debuff's measured effect**, for example "Box Step lv6: −14%". Until Dia or Light
+    Shot has been measured on a monster, the advice uses their fixed DEF Down from bg-wiki
+    (Dia and Diaga 104/1024, Dia II 156/1024, Dia III 208/1024; Light Shot adds 28/1024 to a
+    Dia that's up) and says so. These are the `def_down` map in the ruleset, so the HUD uses the same numbers.
   - **Right now:** DEF under the debuffs at your latest hit, your Attack, the Attack ÷ DEF
     ratio, its pDIF range, and the Attack you'd need for the pDIF cap.
 - **Weapon DMG:** some damage spreads fit two different ratios equally well, and knowing the

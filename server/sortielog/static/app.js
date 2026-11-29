@@ -293,7 +293,7 @@ function conditionsBlock(c) {
     <div class="chips">${rest.map((b) => statusChip(b)).join("")}</div></details>` : "";
   const buffs = !c.buffs_known ? `<span class="muted small">Not logged for this run.</span>`
     : (main.map((b) => statusChip(b)).join("") || `<span class="muted small">Nothing that changes Attack, Accuracy or speed.</span>`);
-  const effect = (d) => [d.def_range ? `${rangeText(d.def_range)} DEF` : "", d.eva_range ? `${rangeText(d.eva_range, "")} Eva` : "", d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : ""].filter(Boolean).join(", ");
+  const effect = (d) => [d.def_range ? `${rangeText(d.def_range)} DEF` : "", d.eva_range ? `${rangeText(d.eva_range, "")} Eva` : "", d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF${d.def_assumed ? " (bg-wiki)" : ""}` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : ""].filter(Boolean).join(", ");
   const debuffs = c.debuffs.map((d) => statusChip(d, effect(d))).join("") || `<span class="muted small">None were logged on it.</span>`;
   return `<div class="conditions"><div class="side"><div class="label">On You</div><div class="chips">${buffs}</div>${c.buffs_known ? others : ""}</div>
     <div class="side"><div class="label">On the Monster</div><div class="chips">${debuffs}</div></div></div>`;
@@ -492,6 +492,7 @@ function monsterBody(t) {
       details += `<h3 style="margin-top:1rem">By Weapon Skill</h3><div class="tablewrap"><table><tr><th>Weapon Skill</th><th class="r">Used</th><th class="r">Below Cap</th><th class="r">At Cap</th><th class="r">Typical Damage</th></tr>
         ${t.ws.by_name.map((w) => `<tr><td>${esc(w.ws)}</td><td class="r num">${num(w.n)}</td><td class="r num">${num(w.below)}</td><td class="r num">${num(w.capped)}</td><td class="r num">${num(w.damage)}</td></tr>`).join("")}</table></div>`;
     }
+    if (t.assumed && t.assumed.length) details += `<p class="muted small">Not measured on this monster yet, so counted at their fixed bg-wiki value: ${esc(t.assumed.join(", "))}.</p>`;
     if (t.unmeasured && t.unmeasured.length) details += `<p class="muted small">Not counted (no measurement yet): ${esc(t.unmeasured.join(", "))}. Its DEF was lower than shown while these were up.</p>`;
   }
   if (t.accuracy && t.accuracy.some((a) => a.verdict !== "few")) {
