@@ -38,11 +38,11 @@ def test_fit_cache_reuses_unchanged_and_locked_fits(tmp_path):
     (again,) = fit_defense(rows, cache=store)
     assert again["cache"]["cached"] is True and again["base_def"] == first["base_def"]
     more = rows + [dict(r, t=r["t"] + 1000) for r in rows[:50]]
-    (locked,) = fit_defense(more, cache=store)                  # 50 new hits < 200: still locked
+    (locked,) = fit_defense(more, cache=store)
     assert locked["cache"]["cached"] is True and locked["cache"]["new_since_lock"] == 50
     lots = rows + [dict(r, t=r["t"] + 1000 + i) for i, r in enumerate(rows[:250])]
-    (refit,) = fit_defense(lots, cache=store)                   # 250 new hits: rechecked
-    assert refit["cache"]["cached"] is False
+    (final,) = fit_defense(lots, cache=store)                   # locked is final: more hits change nothing
+    assert final["cache"]["cached"] is True and final["base_def"] == first["base_def"]
     assert store.forget_fits("Locus Dire Bat") >= 1
     store.close()
 
@@ -90,21 +90,35 @@ def test_fits_can_run_in_their_own_process(tmp_path):
         assert full["rows"] == 5 and full.get("status") != "error"
 
 
-def test_a_pinned_monster_is_not_refitted_for_other_players(tmp_path):
+def test_a_locked_def_fit_closes_the_monster_for_everyone(tmp_path):
     store = Store(str(tmp_path / "pin.db"))
     pinned = hits(320, 1320, [1650, 1760], seed=5)
     for i, r in enumerate(pinned):
         r.update(main_dmg=130, target_id=1, t=i)
+    me = pinned[0]["actor"]
     # Someone else on the same monster with no weapon DMG logged: that fit can never lock.
     other = [dict(r, actor="Friend", main_dmg=None, t=5000 + i) for i, r in enumerate(hits(120, 1320, [1650, 1760], seed=9))]
-    fits = {f["player"]: f for f in fit_defense(pinned + other, cache=store)}
-    mine = next(p for p in fits if p != "Friend")
-    assert fits[mine]["cache"]["locked"] is True and fits["Friend"]["cache"]["cached"] is False
-    # The friend doubles their hits. Without the pin that's a refit; with it the stored fit stays.
-    more = other + [dict(r, t=r["t"] + 9000) for r in other]
-    again = {f["player"]: f for f in fit_defense(pinned + more, cache=store)}
-    assert again["Friend"]["cache"]["cached"] is True and again["Friend"]["cache"]["frozen"] is True
+    by = lambda fits: {f["player"]: f for f in fits}
+    first = by(fit_defense(pinned + other, cache=store))
+    assert first[me]["cache"]["locked"] is True and first["Friend"]["cache"]["cached"] is False
+    # More hits from all three: mine is final, the friend's stays as it is, and a newcomer isn't fitted.
+    more = [dict(r, t=r["t"] + 9000) for r in pinned + other] + [dict(r, actor="Late", t=r["t"] + 20000) for r in other]
+    again = by(fit_defense(pinned + other + more, cache=store))
+    assert again[me]["cache"]["cached"] is True and again[me]["cache"]["refresh_after"] is None
+    assert again["Friend"]["cache"]["frozen"] is True
+    assert again["Late"]["status"].startswith("not fitted") and store.fit_get("DEF|Late|Locus Dire Bat|Dagger|0|0") is None
     store.close()
+
+
+def test_evasion_needs_two_players_who_agree_before_it_closes():
+    from sortielog.model import _is_pinned
+    pins = {"Bat": {"Kalali": [1200.0]}}
+    assert _is_pinned(pins, "EVA", "Bat", "Kalali") == 1 and _is_pinned(pins, "EVA", "Bat", "Friend") == 0
+    pins["Bat"]["Stale"] = [1290.0]   # two locks that disagree: someone's Accuracy is off
+    assert _is_pinned(pins, "EVA", "Bat", "Friend") == 0
+    pins["Bat"]["Erin"] = [1210.0]
+    assert _is_pinned(pins, "EVA", "Bat", "Friend") == 2
+    assert _is_pinned({"Bat": {"Kalali": [1320.0]}}, "DEF", "Bat", "Friend") == 2   # Attack is read from a packet
 
 
 def test_an_unlocked_fit_waits_for_enough_new_data(tmp_path):

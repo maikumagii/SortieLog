@@ -285,6 +285,11 @@ class Store:
                                [key, data_hash, n, int(locked), locked_n, time.time(), json.dumps(fit, default=list)])
             self._conn.commit()
 
+    def fit_delete(self, key):
+        with self._lock:
+            self._conn.execute("DELETE FROM fit_cache WHERE key = ?", [key])
+            self._conn.commit()
+
     def forget_fits(self, target=None):
         """Drops cached fits (all, or one target's) and bumps the revision so analyses refit."""
         with self._lock:

@@ -54,11 +54,25 @@ def _round_to(value, step):
     return int(math.ceil(value / step) * step)
 
 
-def _defense_now(profile, tags):
+def _variable_effect(profile, tag, row):
+    """The measured strength of a variable debuff (Frailty) at this row: the application on that
+    monster covering that moment, or None if that one wasn't measured."""
+    seen = (profile.get("def_variable") or {}).get(tag)
+    if not seen or row.get("t") is None:
+        return None
+    for found in seen["applications"]:
+        if found.get("mob") == row.get("target_id") and found["start"] - 60 <= row["t"] <= found["end"] + 60:
+            return found["pct"]
+    return None
+
+
+def _defense_now(profile, tags, row=None):
     """DEF with the measured effect of each debuff up, and the DEF debuffs that have no measurement."""
     defense, unmeasured = profile["def"], []
     for tag in tags:
         effect = _matches(tag, profile.get("def_effects") or {})
+        if effect is None and row is not None:
+            effect = _variable_effect(profile, tag, row)
         if effect is not None:
             defense *= 1 + effect / 100
         elif tag in relevant_tags({"mob_status": tag}, DEF_PATTERNS):
@@ -69,7 +83,7 @@ def _defense_now(profile, tags):
 def _attack_sample(row, profile, correction):
     weapon_class = WEAPON_CLASS.get(row.get("weapon") or "", "1h")
     tags = split_list(row.get("mob_status"))
-    defense, unmeasured = _defense_now(profile, tags)
+    defense, unmeasured = _defense_now(profile, tags, row)
     cap, cap_ratio = PDIF_CAP.get(weapon_class, 3.25), RATIO_CAP.get(weapon_class, 3.625)
     ratio = row["attack"] / defense - correction
     need = (cap_ratio + correction) * defense
@@ -350,6 +364,16 @@ def build_report(rows, profiles, level_diff=0, modes=None):
                         "text": f"Expected {section['expected']:.0f}% but you hit {section['observed']:.0f}% of "
                                 f"{section['swings']:,} swings. An Accuracy or Evasion effect probably wasn't logged.",
                         "fix": ""})
+        for flag in ((profile or {}).get("flagged") or {}).get(out["player"], []):
+            what = "Attack or weapon DMG" if flag["kind"] == "DEF" else "Accuracy"
+            how = ("Check the weapon DMG recorded for you." if flag["kind"] == "DEF" else
+                   "Let the addon read it with /checkparam after every buff, food or gear change, "
+                   "and don't type it in with //slog acc unless it's current.")
+            entry["suggestions"].append({
+                "area": "data", "level": "warn", "title": f"Your logged {what} looks wrong",
+                "text": f"Your hits on {label} aren't being used for its {'DEF' if flag['kind'] == 'DEF' else 'Evasion'}: "
+                        f"{flag['reason'].replace('their', 'your').replace('them', 'you')}. "
+                        "The advice here is based on other players' numbers.", "fix": how})
         order = {"warn": 0, "good": 1, "info": 2}
         entry["suggestions"].sort(key=lambda s: order[s["level"]])
         out["targets"].append(entry)

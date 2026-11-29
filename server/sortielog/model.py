@@ -26,6 +26,7 @@ import random
 import re
 from collections import Counter, defaultdict
 
+from .aggregate import chi2_p
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS, pdif_bounds
 from .schema import split_list
 
@@ -553,6 +554,72 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
     }
 
 
+# Debuffs whose strength depends on who cast them (a geomancer's Frailty runs from about -15%
+# to past -40% with their gear and abilities), so there's no single number to learn. Hits under
+# one never go into the base fit. Each application is measured on its own against the base DEF
+# from the hits around it, and the monster carries the range of what's been seen.
+VARIABLE_PATTERNS = [r"Frailty"]
+VARIABLE_GRID = [-x / 100 for x in range(0, 91)]   # log change in DEF: none .. about -59%
+VARIABLE_GAP = 120       # seconds without a hit under it: a new application
+VARIABLE_MIN = 20        # hits an application needs to be measured
+
+
+def variable_tags(tags):
+    return frozenset(t for t in tags if any(re.search(p, t.replace("flag:", ""), re.I) for p in VARIABLE_PATTERNS))
+
+
+def measure_variable(fit, samples, level_diff=0):
+    """Measures each application of a variable debuff against a fitted base DEF.
+    samples: this player's hits on the monster with a variable debuff up. Returns one entry per
+    application: {tag, mob, start, end, n, pct, low, high} (pct: change in DEF, 90% range)."""
+    if not fit.get("base_def") or not samples:
+        return []
+    steady = {e["tag"]: math.log(1 + e["pct"] / 100) for e in fit.get("effects") or []}
+    folded = set(fit.get("folded") or [])
+    double, triple = (fit.get("double_damage_pct") or 0) / 100, (fit.get("triple_damage_pct") or 0) / 100
+    mix = (1 - double - triple, double, triple)
+    use_dmg = fit.get("fstr") is not None
+    log_def, correction = math.log(fit["base_def"]), 0.05 * level_diff
+
+    groups, current = [], []
+    for s in sorted(samples, key=lambda s: (s.get("mob") or 0, s["t"])):
+        tag = _label(variable_tags(s["tags"]))
+        if current and (s.get("mob") != current[-1][1].get("mob") or tag != current[-1][0]
+                        or s["t"] - current[-1][1]["t"] > VARIABLE_GAP):
+            groups.append(current)
+            current = []
+        current.append((tag, s))
+    if current:
+        groups.append(current)
+
+    out = []
+    for group in groups:
+        tag = group[0][0]
+        usable = [s for _, s in group if (s["tags"] - variable_tags(s["tags"]) - folded) <= steady.keys()
+                  and (s.get("dmg") or not use_dmg)]
+        if len(usable) < VARIABLE_MIN:
+            continue
+        uniform = OUTLIER_SHARE / (max(s["damage"] for s in usable) * 1.3)
+        curve = []
+        for extra in VARIABLE_GRID:
+            total = 0.0
+            for s in usable:
+                base = s["dmg"] + fit["fstr"] if use_dmg else fit["base_damage"]
+                others = sum(steady[t] for t in s["tags"] if t in steady)
+                lower, upper = _bounds(s["attack"] / math.exp(log_def + extra + others) - correction)
+                density = sum(q * _pdif_density(s["damage"] / (m * base), lower, upper) / (m * base)
+                              for q, m in zip(mix, MULTIPLIERS) if q > 0)
+                total -= math.log((1 - OUTLIER_SHARE) * density + uniform)
+            curve.append(total)
+        best = min(curve)
+        inside = [g for v, g in zip(curve, VARIABLE_GRID) if v <= best + NLL_90]
+        to_pct = lambda g: (math.exp(g) - 1) * 100
+        out.append({"tag": tag, "mob": group[0][1].get("mob"), "start": group[0][1]["t"], "end": group[-1][1]["t"],
+                    "n": len(usable), "pct": to_pct(VARIABLE_GRID[curve.index(best)]),
+                    "low": to_pct(min(inside)), "high": to_pct(max(inside))})
+    return out
+
+
 def current_state(fit, samples, level_diff, weapon_class):
     """DEF under the debuffs up at your most recent hit, with your Attack then, the resulting
     Attack/DEF ratio and pDIF range, and the Attack you'd need to reach the pDIF cap."""
@@ -581,7 +648,7 @@ def current_state(fit, samples, level_diff, weapon_class):
 LOCK_MIN_HITS = 300        # DEF: a fit anchored on weapon DMG, 90%+ confident within +/-5%
 LOCK_MIN_SWINGS = 400      # EVA: an estimate within +/-2%, or a hit-capped bound from 600+ swings
 LOCK_CONFIDENCE = 90.0
-REFRESH_MIN, REFRESH_SHARE = 200, 0.25   # a locked fit is rechecked after this much new data
+REFRESH_SHARE = 0.25
 UNLOCKED_MIN = 50          # a fit that isn't locked yet is redone after 50 new samples or 25% more
 
 
@@ -593,47 +660,98 @@ def _hash_samples(key, samples):
     return digest.hexdigest()
 
 
-def _pinned_targets(cache, kind):
-    """Targets that already have a locked fit of this kind ('DEF' or 'EVA') from anyone."""
+PIN_AGREE = {"DEF": lambda a, b: abs(math.log(a / b)) <= math.log(1.05), "EVA": lambda a, b: abs(a - b) <= 20}
+
+
+def _pinned_targets(cache, kind, level_diff=0):
+    """Locked fits of this kind ('DEF' or 'EVA') made under the current level correction:
+    {target: {player: [value, ...]}}."""
+    out = defaultdict(lambda: defaultdict(list))
     if cache is None or not hasattr(cache, "locked_fits"):
-        return set()
-    out = set()
+        return out
     for key, *_ in cache.locked_fits():
         parts = key.split("|")
-        if parts[0] == kind and len(parts) > 2:
-            out.add(parts[2])
+        if parts[0] != kind or len(parts) <= 2 or parts[-1] != str(level_diff):
+            continue   # (a fit under another level correction isn't being served, so it settles nothing)
+        fit = (cache.fit_get(key) or {}).get("fit") or {}
+        out[parts[2]][parts[1]].append(fit.get("base_def" if kind == "DEF" else "base_eva"))
     return out
 
 
-def _cached_fit(cache, key, samples, compute, lockable, pinned=False):
+def _verified(locked, kind):
+    """Whether locked fits ({player: [values]}) settle the monster for everyone.
+
+    DEF: one locked fit is enough. Attack comes straight from the game's status packet and the
+    fit is anchored on weapon DMG, so there's little a player can get wrong.
+    Evasion: two different players' locked fits must agree. Accuracy isn't in any packet; it
+    comes from /checkparam or is typed in, so one player's can be stale without anyone knowing."""
+    values = [(name, v) for name, found in locked.items() for v in found if v]
+    if kind == "DEF":
+        return bool(values)
+    return any(a != b and PIN_AGREE[kind](x, y) for a, x in values for b, y in values)
+
+
+def _is_pinned(pins, kind, target, player):
+    """How settled the monster is for this player's fits of this kind:
+      2  verified (see _verified): closed to everyone.
+      1  measured by this player: they have a locked fit of their own, so their other fits on it
+         stop too. For Evasion that never stops anyone else: if their Accuracy was wrong, another
+         player's data is the only thing that can show it.
+      0  still learning."""
+    locked = pins.get(target) or {}
+    return 2 if _verified(locked, kind) else 1 if player in locked else 0
+
+
+_USABLE = ("estimate", "near cap", "hit-capped", "pDIF-capped", "at hit floor")
+
+
+def _cached_fit(cache, key, samples, compute, lockable, pinned=0):
     """Reuses a stored fit instead of fitting again (a fit of a few thousand hits takes minutes
-    on a small server). A stored fit is reused when:
-      - its data is unchanged, or
-      - it's locked and fewer than REFRESH_MIN / REFRESH_SHARE new samples have arrived, or
-      - the monster is already pinned down by someone else's locked fit (`pinned`): this one adds
-        nothing, so it's kept as it is until `admin unlock`, or
-      - it isn't locked but fewer than UNLOCKED_MIN / REFRESH_SHARE new samples have arrived.
-    Otherwise it fits and stores the result."""
+    on a small server), and stops fitting altogether once there's nothing left to learn.
+    `pinned` is _is_pinned's answer for this player and monster. A stored fit is reused when:
+      - it's locked: that player has measured the monster and is done with it, or
+      - the monster is verified (pinned 2), or measured by this player (pinned 1) and this fit
+        has reached an estimate, or
+      - its data is unchanged, or fewer than UNLOCKED_MIN / REFRESH_SHARE new samples have arrived.
+    A verified monster isn't fitted for a player with no stored fit either. Locked fits reopen
+    only with `admin unlock`. Otherwise it fits and stores the result."""
     n = len(samples)
     if cache is None:
         return compute(), {"cached": False, "locked": False}
     data_hash = _hash_samples(key, samples)
     entry = cache.fit_get(key)
     if entry:
-        grown = n - (entry["locked_n"] if entry["locked"] else entry["n"])
-        base = entry["locked_n"] if entry["locked"] else entry["n"]
-        limit = max(REFRESH_MIN if entry["locked"] else UNLOCKED_MIN, REFRESH_SHARE * base)
-        if entry["hash"] == data_hash or (pinned and not entry["locked"]) or 0 <= grown < limit:
+        limit = max(UNLOCKED_MIN, REFRESH_SHARE * entry["n"])
+        frozen = bool(not entry["locked"] and (pinned == 2 or (
+            pinned and entry["fit"].get("status", "").startswith(_USABLE))))
+        if entry["locked"] or frozen or entry["hash"] == data_hash or 0 <= n - entry["n"] < limit:
+            done = entry["locked"] or frozen
             info = {"cached": True, "locked": entry["locked"], "locked_n": entry["locked_n"],
-                    "frozen": bool(pinned and not entry["locked"]), "fitted_n": entry["n"],
+                    "frozen": frozen, "fitted_n": entry["n"],
                     "new_since_lock": n - entry["locked_n"] if entry["locked"] else 0,
-                    "refresh_after": int(limit) if not (pinned and not entry["locked"]) else None}
+                    "refresh_after": None if done else int(limit)}
             return json.loads(json.dumps(entry["fit"])), info
+    elif pinned == 2:
+        return ({"status": "not fitted: this monster is already verified", "n": n, "swings": n},
+                {"cached": True, "locked": False, "frozen": True, "fitted_n": 0, "refresh_after": None})
     fit = compute()
     locked = bool(lockable(fit, n))
     cache.fit_put(key, data_hash, n, locked, n if locked else None, fit)
     return fit, {"cached": False, "locked": locked, "locked_n": n if locked else None, "new_since_lock": 0,
-                 "refresh_after": max(REFRESH_MIN if locked else UNLOCKED_MIN, int(REFRESH_SHARE * n))}
+                 "refresh_after": None if locked else max(UNLOCKED_MIN, int(REFRESH_SHARE * n))}
+
+
+def _cached_variable(cache, key, fit, varied, level_diff):
+    """measure_variable, reused while the base fit and the hits under the debuff are unchanged."""
+    if cache is None or not hasattr(cache, "saved_get"):
+        return measure_variable(fit, varied, level_diff)
+    sig = _hash_samples(f"{key}|{fit['base_def']:.3f}|{fit.get('fstr')}|{fit.get('base_damage')}", varied)
+    saved = cache.saved_get("variable", key)
+    if saved and saved[0] == sig:
+        return saved[1]
+    found = measure_variable(fit, varied, level_diff)
+    cache.saved_put("variable", key, sig, found)
+    return found
 
 
 def _with_findings(fit, casts, grid, to_size):
@@ -650,6 +768,8 @@ def _def_lockable(fit, n, has_dmg):
 
 
 def _eva_lockable(fit, n):
+    if fit.get("accuracy_check") == "doesn't track":
+        return False
     if fit.get("status") == "estimate" and n >= LOCK_MIN_SWINGS and fit.get("low") is not None:
         return (fit["high"] - fit["low"]) / 2 <= 0.02 * abs(fit["base_eva"])
     return fit.get("status", "").startswith("hit-capped") and n >= 1.5 * LOCK_MIN_SWINGS
@@ -677,21 +797,34 @@ def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None):
                             "hpp": row.get("target_hpp")})
     out = []
     keys = sorted(groups)
-    pinned = _pinned_targets(cache, "DEF")
+    pinned = _pinned_targets(cache, "DEF", level_diff)
     for number, (player, target, weapon, has_dmg) in enumerate(keys, 1):
-        samples = groups[(player, target, weapon, has_dmg)]
+        everything = groups[(player, target, weapon, has_dmg)]
+        varied = [s for s in everything if variable_tags(s["tags"])]
+        samples = [s for s in everything if not variable_tags(s["tags"])] if varied else everything
         report = None
         if progress:
             label = f"DEF fit {number}/{len(keys)}: {target} ({player}, {len(samples)} hits)"
             report = lambda text, fraction, label=label, number=number: progress(
                 f"{label}: {text}", (number - 1 + fraction) / len(keys))
         key = f"DEF|{player}|{target}|{weapon}|{int(has_dmg)}|{level_diff}"
+        stored = cache.fit_get(key) if cache is not None else None
+        if stored and any(variable_tags({e["tag"]}) for e in stored["fit"].get("effects") or []) or (
+                stored and variable_tags(set(stored["fit"].get("folded") or []))):
+            cache.fit_delete(key)   # fitted before variable debuffs were kept out of the base: redo it
         fit, cache_info = _cached_fit(
             cache, key, samples,
             lambda: _with_findings(fit_defense_one(samples, level_diff, weapon, report) or {}, casts, DEF_GRID,
                                    lambda g: (math.exp(g) - 1) * 100),
-            lambda f, n: _def_lockable(f, n, has_dmg), pinned=target in pinned)
+            lambda f, n: _def_lockable(f, n, has_dmg), pinned=_is_pinned(pinned, "DEF", target, player))
         fit.update(player=player, target=target, weapon=weapon, dmg_known=has_dmg, cache=cache_info)
+        if varied:
+            fit["variable_hits"] = len(varied)
+            if fit.get("status") == "need more hits":
+                fit["status"] = "need more hits without Frailty: its strength varies, so it can't set the base DEF"
+            elif fit.get("status") == "estimate":
+                fit["variable"] = _cached_variable(cache, key, fit, varied, level_diff)
+        samples = everything
         weapon_class = WEAPON_CLASS.get(weapon, "1h")
         cap = RATIO_CAP.get(weapon_class, 3.625)
         if fit.get("status") == "estimate" and fit.get("alternatives"):
@@ -796,6 +929,38 @@ def fill_accuracy(rows):
 
 # ---------------------------------------------------------------- EVA
 
+TRACK_SWINGS = 100       # swings needed at both the lower and the higher Accuracy
+TRACK_GAP = 4.0          # the two must be expected to differ by this many points of hit rate
+TRACK_Z = 3.0
+
+
+def _accuracy_check(data, point, shift):
+    """Whether hit rate moves with the logged Accuracy the way it must (0.5% per point).
+
+    Accuracy isn't in any packet: it's read from /checkparam or typed in, and can be stale. If
+    the log says Accuracy changed, the hit rate has to change with it. Swings are split at the
+    median Accuracy; when the two halves should differ by a few points of hit rate and don't
+    (or differ far too much), the Accuracy on these rows isn't what the player really had.
+    Returns 'tracks', "doesn't track", or 'not checkable' (one Accuracy value, too few swings,
+    or everything at the hit cap or floor)."""
+    accs = sorted(acc for _, acc, _, _ in data)
+    middle = accs[len(accs) // 2]
+    halves = ([], [])
+    for hit, acc, cap, tags in data:
+        rate = 75 + (acc - (point[0] + sum(point[1 + k] for k in tags))) / 2 - shift
+        if HIT_FLOOR + 2 < rate < cap - 2:   # at a cap or the floor Accuracy changes nothing
+            halves[acc >= middle].append((hit, rate / 100))
+    if accs[0] == accs[-1] or min(len(h) for h in halves) < TRACK_SWINGS:
+        return "not checkable"
+    expected = [sum(r for _, r in h) / len(h) for h in halves]
+    if (expected[1] - expected[0]) * 100 < TRACK_GAP:
+        return "not checkable"
+    observed = [sum(1 for hit, _ in h if hit) / len(h) for h in halves]
+    variance = sum(sum(r * (1 - r) for _, r in h) / len(h) ** 2 for h in halves)
+    z = ((observed[1] - observed[0]) - (expected[1] - expected[0])) / math.sqrt(variance)
+    return "tracks" if abs(z) < TRACK_Z else "doesn't track"
+
+
 def fit_evasion_one(samples, level_diff=0):
     kept, folded, params, dropped = _select_tags(samples, lambda s: s["tags"])
     if len(kept) < MIN_EVA_SWINGS:
@@ -855,6 +1020,7 @@ def fit_evasion_one(samples, level_diff=0):
     hit_curves = [[swing_nll(item, extra) for extra in EVA_GRID] for item in data]
 
     result = {"swings": len(kept), "dropped": dropped, "folded": folded, "effects": effects,
+              "accuracy_check": _accuracy_check(data, point, shift),
               "contexts": contexts, "hit_rate": sum(1 for d in data if d[0]) / len(data) * 100,
               "_kept": kept, "_hit_curves": hit_curves}
     if open_low and open_high:
@@ -894,7 +1060,7 @@ def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None):
                             "tags": relevant_tags(row, EVA_PATTERNS), "t": row.get("t") or 0,
                             "mob": row.get("target_id"), "hpp": row.get("target_hpp")})
     out = []
-    pinned = _pinned_targets(cache, "EVA")
+    pinned = _pinned_targets(cache, "EVA", level_diff)
     for number, ((player, target), samples) in enumerate(sorted(groups.items()), 1):
         if progress:
             progress(f"EVA fit {number}/{len(groups)}: {target} ({player}, {len(samples)} swings)",
@@ -903,7 +1069,7 @@ def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None):
         fit, cache_info = _cached_fit(
             cache, key, samples,
             lambda: _with_findings(fit_evasion_one(samples, level_diff), casts, EVA_GRID, lambda g: g),
-            _eva_lockable, pinned=target in pinned)
+            _eva_lockable, pinned=_is_pinned(pinned, "EVA", target, player))
         fit.update(player=player, target=target, cache=cache_info,
                    hands={"main": sum(1 for s in samples if s["hand"] == 0),
                           "off": sum(1 for s in samples if s["hand"] == 1)})
@@ -913,9 +1079,116 @@ def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None):
 
 # ---------------------------------------------------------------- per-target summary
 
+OUTLIER_Z = 3.0          # a player this far from everyone else is left out
+DISAGREE_P = 0.05
+DEF_FLOOR, EVA_FLOOR = 0.02, 8.0   # players closer than this (2% DEF, 8 Evasion) aren't "disagreeing"
+
+
+def _pool(items):
+    weights = [1 / se ** 2 for _, se in items]
+    mean = sum(w * v for w, (v, _) in zip(weights, items)) / sum(weights)
+    return mean, math.sqrt(1 / sum(weights))
+
+
+def _agree(measurements, floor):
+    """Combines one monster's fits across players, guarding against one player's bad numbers.
+
+    A fit can be tight and wrong: thousands of swings logged with the wrong Accuracy give a
+    confident, wrong Evasion. So players are compared with each other first. With three or more,
+    a player far from the rest (OUTLIER_Z) is left out. If those left still disagree more than
+    chance allows (two players who can't both be right), nobody can say who's wrong, so the
+    range is widened to cover them instead. measurements: [(value, se, fit)].
+    Returns (mean, se, {"players", "left_out", "disagree"})."""
+    by_player = defaultdict(list)
+    for value, se, fit in measurements:
+        by_player[fit.get("player") or "?"].append((value, se))
+    players = {name: _pool(items) for name, items in by_player.items()}
+    wide = lambda name: (players[name][0], max(players[name][1], floor))
+    left_out = []
+    while len(players) >= 3:
+        scores = {}
+        for name in players:
+            mean, se = _pool([wide(other) for other in players if other != name])
+            value, own = wide(name)
+            scores[name] = abs(value - mean) / math.sqrt(own ** 2 + se ** 2)
+        worst = max(scores, key=scores.get)
+        if scores[worst] < OUTLIER_Z:
+            break
+        left_out.append(worst)
+        del players[worst]
+    mean, se = _pool(list(players.values()))
+    disagree = False
+    if len(players) >= 2:
+        chi2 = sum(((v - mean) / s) ** 2 for v, s in map(wide, players))
+        dof = len(players) - 1
+        if chi2_p(chi2, dof) < DISAGREE_P:
+            disagree = True
+            spread = max(abs(v - mean) for v, _ in players.values())
+            se = max(se * math.sqrt(chi2 / dof), spread / Z90)   # the range covers every player left
+    for *_, fit in measurements:
+        fit["left_out"] = (fit.get("player") or "?") in left_out
+    return mean, se, {"players": len(players), "left_out": sorted(left_out), "disagree": disagree}
+
+
+def _state(fits, kind):
+    """Where a monster stands: 'verified' (final, closed: see _verified), 'measured' (one player
+    has a locked fit, waiting for a second to agree) or 'learning'. Also who measured it."""
+    locked = defaultdict(list)
+    for fit in fits:
+        if (fit.get("cache") or {}).get("locked") and not fit.get("left_out"):
+            locked[fit.get("player") or "?"].append(fit.get("base_def" if kind == "DEF" else "base_eva"))
+    state = "verified" if _verified(locked, kind) else "measured" if locked else "learning"
+    return {"state": state, "measured_by": sorted(locked)}
+
+
+CALIBRATION = {"DEF": lambda value, ref: abs(math.log(value / ref)) > math.log(1.10),
+               "EVA": lambda value, ref: abs(value - ref) > 40}
+
+
+def _untrusted(def_fits, eva_fits):
+    """Players whose numbers fail a known answer: {(kind, player): reason}.
+
+    A monster two other players' locked fits agree on is a reference. Someone whose own fit of
+    it lands well away (10% DEF, 40 Evasion) is reading their Attack or Accuracy wrong, and that
+    won't be limited to one monster, so their fits of that kind aren't used anywhere."""
+    out = {}
+    for kind, fits, field in (("DEF", def_fits, "base_def"), ("EVA", eva_fits, "base_eva")):
+        by_target = defaultdict(list)
+        for fit in fits:
+            if fit.get(field) and fit.get("status", "").startswith(("estimate", "near cap")):
+                by_target[fit["target"]].append(fit)
+        for target, found in by_target.items():
+            for fit in found:
+                player = fit.get("player") or "?"
+                others = defaultdict(list)
+                for other in found:
+                    if (other.get("player") or "?") != player and (other.get("cache") or {}).get("locked"):
+                        others[other.get("player") or "?"].append(other[field])
+                values = [(name, v) for name, seen in others.items() for v in seen]
+                agreeing = [x for a, x in values for b, y in values if a != b and PIN_AGREE[kind](x, y)]
+                if agreeing and CALIBRATION[kind](fit[field], sum(agreeing) / len(agreeing)):
+                    out.setdefault((kind, player), f"their {'DEF' if kind == 'DEF' else 'Evasion'} for {target} "
+                                                   "doesn't match what two other players agree on")
+    return out
+
+
 def summarize(def_fits, eva_fits):
-    """Combines players per target (inverse-variance on log DEF / on EVA)."""
-    targets = defaultdict(lambda: {"def": [], "eva": [], "def_bounds": [], "eva_bounds": [], "def_ambiguous": []})
+    """Combines players per target (inverse-variance on log DEF / on EVA), after setting aside
+    fits that fail a data check. Each row lists those under "not_used"."""
+    targets = defaultdict(lambda: {"def": [], "eva": [], "def_bounds": [], "eva_bounds": [], "def_ambiguous": [],
+                                   "not_used": []})
+    untrusted = _untrusted(def_fits, eva_fits)
+
+    def set_aside(kind, fit):
+        reason = untrusted.get((kind, fit.get("player") or "?"))
+        if not reason and kind == "EVA" and fit.get("accuracy_check") == "doesn't track":
+            reason = "their hit rate doesn't follow the Accuracy logged for them"
+        if reason:
+            fit["left_out"], fit["left_out_reason"] = True, reason
+            targets[fit["target"]]["not_used"].append(
+                {"kind": kind, "player": fit.get("player") or "?", "reason": reason})
+        return bool(reason)
+
     # Fits anchored on weapon DMG are far more reliable; when a target has any, ignore the rest.
     anchored = {f["target"] for f in def_fits if f.get("dmg_known") and f.get("se_log")
                 and f.get("status", "").startswith(("estimate", "near cap"))}
@@ -923,6 +1196,8 @@ def summarize(def_fits, eva_fits):
         if fit["target"] in anchored and not fit.get("dmg_known"):
             continue
         t = targets[fit["target"]]
+        if set_aside("DEF", fit):
+            continue
         if fit.get("status", "").startswith(("estimate", "near cap")) and fit.get("se_log"):
             t["def"].append((math.log(fit["base_def"]), fit["se_log"], fit))
         elif fit.get("def_max"):
@@ -931,6 +1206,8 @@ def summarize(def_fits, eva_fits):
             t["def_ambiguous"].append(fit)
     for fit in eva_fits:
         t = targets[fit["target"]]
+        if set_aside("EVA", fit):
+            continue
         if fit.get("status") == "estimate" and fit.get("low") is not None:
             t["eva"].append((fit["base_eva"], (fit["high"] - fit["low"]) / (2 * Z90) or 1.0, fit))
         elif fit.get("eva_max") is not None:
@@ -938,20 +1215,28 @@ def summarize(def_fits, eva_fits):
 
     out = []
     for target, t in sorted(targets.items()):
-        row = {"target": target}
+        row = {"target": target, "not_used": t["not_used"]}
         nows = [fit["now"] for *_, fit in t["def"] if fit.get("now")]
         row["now"] = dict(max(nows, key=lambda n: n["t"])) if nows else None
         if row["now"]:
             row["now"]["player"] = next(fit["player"] for *_, fit in t["def"] if fit.get("now") is not None
                                         and fit["now"]["t"] == row["now"]["t"])
         if t["def"]:
-            weights = [1 / se ** 2 for _, se, _ in t["def"]]
-            mean = sum(w * v for w, (v, _, _) in zip(weights, t["def"])) / sum(weights)
-            se = math.sqrt(1 / sum(weights))
+            mean, se, checked = _agree(t["def"], DEF_FLOOR)
             folded = sorted({f for *_, fit in t["def"] for f in fit.get("folded", [])})
+            variable = defaultdict(list)
+            for *_, fit in t["def"]:
+                if not fit.get("left_out"):
+                    for seen in fit.get("variable") or []:
+                        variable[seen["tag"]].append(dict(seen, player=fit.get("player")))
+            row["def_variable"] = {
+                tag: {"strongest": min(a["pct"] for a in seen), "weakest": max(a["pct"] for a in seen),
+                      "applications": sorted(seen, key=lambda a: a["start"])}
+                for tag, seen in variable.items()}
             row["def"] = {"value": math.exp(mean), "low": math.exp(mean - Z90 * se), "high": math.exp(mean + Z90 * se),
                           "confidence": _within_5pct(se), "hits": sum(fit["n"] for *_, fit in t["def"]),
-                          "base_includes": folded, "status": "estimate"}
+                          "base_includes": folded, "status": "estimate", **checked,
+                          **_state([fit for *_, fit in t["def"]], "DEF")}
         elif t["def_bounds"]:
             row["def"] = {"value": None, "upper_bound": min(t["def_bounds"]), "status": "pDIF-capped: upper bound only"}
         elif t["def_ambiguous"]:
@@ -961,14 +1246,13 @@ def summarize(def_fits, eva_fits):
         else:
             row["def"] = {"value": None, "status": "need more hits"}
         if t["eva"]:
-            weights = [1 / se ** 2 for _, se, _ in t["eva"]]
-            mean = sum(w * v for w, (v, _, _) in zip(weights, t["eva"])) / sum(weights)
-            se = math.sqrt(1 / sum(weights))
+            mean, se, checked = _agree(t["eva"], EVA_FLOOR)
             folded = sorted({f for *_, fit in t["eva"] for f in fit.get("folded", [])})
             row["eva"] = {"value": mean, "low": mean - Z90 * se, "high": mean + Z90 * se,
                           "confidence": math.erf(0.05 * abs(mean) / (se * math.sqrt(2))) * 100,
                           "swings": sum(fit["swings"] for *_, fit in t["eva"]),
-                          "base_includes": folded, "status": "estimate"}
+                          "base_includes": folded, "status": "estimate", **checked,
+                          **_state([fit for *_, fit in t["eva"]], "EVA")}
         elif t["eva_bounds"]:
             row["eva"] = {"value": None, "upper_bound": min(t["eva_bounds"]), "status": "hit-capped: upper bound only"}
         else:

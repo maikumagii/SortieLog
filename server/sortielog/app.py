@@ -43,6 +43,7 @@ STATIC = Path(__file__).parent / "static"
 ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions: Dia casts
 MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
+RESULT_VERSION = 2   # bump when a saved analysis from the previous code can't be served as it is
 REPORT_TTL = 20   # seconds a run's report is reused while its inputs keep changing
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
 ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/SortieLog/main/SortieLog.lua"
@@ -114,7 +115,7 @@ def _fit(store, args, tp_bonus, level_diff, report, on_rows):
         # HP needs every damage row, so it's worked out here with the fit and never by a page request.
         report("HP estimates", 0.99)
         result["hp"] = _hp(store, build_profiles(result))
-    result.update(rows=len(rows), computed_at=time.time(), fit_seconds=time.time() - started)
+    result.update(rows=len(rows), computed_at=time.time(), fit_seconds=time.time() - started, version=RESULT_VERSION)
     return result
 
 
@@ -158,8 +159,11 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     async def lifespan(app):
         app.state.store = Store(db_path)
         # Saved analyses are served straight away; they refit only if the data has changed since.
+        # One from an older version lacks newer fields (monster states, HP), so it's worked out again;
+        # the per-monster fits it's made from are stored separately, so that takes seconds.
         for key, sig, saved, result in app.state.store.load_results():
-            cache[key] = (sig, saved, result)
+            if result.get("version") == RESULT_VERSION:
+                cache[key] = (sig, saved, result)
         transport = None
         if udp_port:
             loop = asyncio.get_running_loop()

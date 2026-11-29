@@ -74,7 +74,10 @@ def conditions(rows, profile=None):
         if profile:
             entry["def"] = _matches(name, profile.get("def_effects") or {})
             entry["eva"] = _matches(name, profile.get("eva_effects") or {})
-        entry["kind"] = "def" if entry["def"] is not None else "eva" if entry["eva"] is not None else "other"
+            seen = (profile.get("def_variable") or {}).get(name)
+            if seen:   # no fixed strength: show the range that's been measured
+                entry["def_range"] = [seen["strongest"], seen["weakest"]]
+        entry["kind"] = "def" if entry["def"] is not None or entry.get("def_range") else "eva" if entry["eva"] is not None else "other"
         out_tags.append(entry)
     out_tags.sort(key=lambda d: ({"def": 0, "eva": 1, "other": 2}[d["kind"]], -d["share"], d["name"]))
     return {"buffs": out_buffs, "debuffs": out_tags, "hits": len(hits), "buffs_known": len(with_buffs)}

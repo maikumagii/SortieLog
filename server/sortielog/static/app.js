@@ -246,6 +246,8 @@ const ICONS = {
   other: '<circle cx="8" cy="8" r="2" fill="currentColor"/>',
 };
 const KIND_WORDS = { attack: "Attack", accuracy: "Accuracy", speed: "Speed", def: "Lowers DEF", eva: "Lowers Evasion", other: "" };
+// A debuff with no fixed strength (Frailty): strongest to weakest measured, e.g. "−35% to −15%".
+const rangeText = ([strong, weak]) => Math.round(strong) === Math.round(weak) ? `${num(weak)}%` : `${num(strong)}% to ${num(weak)}%`;
 function statusChip(item, extra) {
   const pct = Math.round(item.share * 100);
   const part = item.share != null && pct < 99 ? `<span class="up">up ${Math.max(pct, 1)}%</span>` : "";
@@ -260,7 +262,7 @@ function conditionsBlock(c) {
     <div class="chips">${rest.map((b) => statusChip(b)).join("")}</div></details>` : "";
   const buffs = !c.buffs_known ? `<span class="muted small">Not logged for this run.</span>`
     : (main.map((b) => statusChip(b)).join("") || `<span class="muted small">Nothing that changes Attack, Accuracy or speed.</span>`);
-  const effect = (d) => [d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : ""].filter(Boolean).join(", ");
+  const effect = (d) => [d.def_range ? `${rangeText(d.def_range)} DEF` : "", d.def != null ? `${d.def > 0 ? "+" : ""}${num(d.def, 1)}% DEF` : "", d.eva != null ? `${d.eva > 0 ? "+" : ""}${num(d.eva)} Eva` : ""].filter(Boolean).join(", ");
   const debuffs = c.debuffs.map((d) => statusChip(d, effect(d))).join("") || `<span class="muted small">None were logged on it.</span>`;
   return `<div class="conditions"><div class="side"><div class="label">On you</div><div class="chips">${buffs}</div>${c.buffs_known ? others : ""}</div>
     <div class="side"><div class="label">On the monster</div><div class="chips">${debuffs}</div></div></div>`;
@@ -432,6 +434,8 @@ function planResult(p) {
   if (p.def && Number(plan.attack) > 0) {
     let def = p.def;
     on.forEach((tag) => { if (p.def_effects[tag] != null) def *= 1 + p.def_effects[tag] / 100; });
+    // A variable debuff counts at the weakest strength measured, so the plan doesn't promise too much.
+    on.forEach((tag) => { if ((p.def_variable || {})[tag]) def *= 1 + p.def_variable[tag].weakest / 100; });
     const attack = Number(plan.attack), need = capRatio * def, ratio = attack / def;
     if (ratio >= capRatio) {
       const pdl = Math.max((ratio - 0.375) / cap - 1, 0) * 100;
@@ -463,25 +467,37 @@ function planResult(p) {
 
 function monsterProfile(p, rates) {
   const effects = Object.entries(p.def_effects || {}).map(([tag, pct]) => [tag, `${pct > 0 ? "+" : ""}${num(pct, 1)}% DEF`])
+    .concat(Object.entries(p.def_variable || {}).map(([tag, seen]) => [tag, `${rangeText([seen.strongest, seen.weakest])} DEF, varies by caster`]))
     .concat(Object.entries(p.eva_effects || {}).map(([tag, off]) => [tag, `${off > 0 ? "+" : ""}${num(off)} Evasion`]));
   const on = plan.tags[p.target] || [];
   const toggles = effects.map(([tag, text]) => `<button class="toggle ${on.includes(tag) ? "on" : ""}" data-target="${esc(p.target)}" data-tag="${esc(tag)}">${esc(tag)} <span class="muted">${esc(text)}</span></button>`).join("");
   const mine = rates.filter((r) => r.target === p.target && r.land_rate != null);
   const landing = mine.length ? `<details><summary>How often debuffs land</summary><div class="tablewrap"><table><tr><th>Action</th><th class="r">Tries</th><th class="r">Landed</th><th class="r">Resisted</th><th class="r">Missed</th></tr>
     ${mine.map((r) => `<tr><td>${esc(r.action)}</td><td class="r num">${num(r.casts)}</td><td class="r num">${num(r.land_rate)}%</td><td class="r num">${num(r.resisted + r.no_effect)}</td><td class="r num">${num(r.missed)}</td></tr>`).join("")}</table></div></details>` : "";
-  const def = p.def ? `<div class="stat"><span class="v num">${num(p.def)}</span><span class="muted small">DEF ${p.confident ? "" : "(rough) "}· ${num(p.def_low)}–${num(p.def_high)}</span></div>`
+  const stateText = (state, by) => state === "verified" ? " · verified" : state === "measured" ? ` · from ${by.length === 1 ? esc(by[0]) : "one player"} only` : "";
+  const def = p.def ? `<div class="stat"><span class="v num">${num(p.def)}</span><span class="muted small">DEF ${p.confident ? "" : "(rough) "}· ${num(p.def_low)}–${num(p.def_high)}${stateText(p.def_state, p.def_measured_by || [])}</span></div>`
     : `<div class="stat"><span class="v muted">?</span><span class="muted small">DEF: ${esc((p.def_status || "need more hits").split(":")[0])}</span></div>`;
-  const eva = p.eva ? `<div class="stat"><span class="v num">${num(p.eva)}</span><span class="muted small">Evasion</span></div>`
+  const eva = p.eva ? `<div class="stat"><span class="v num">${num(p.eva)}</span><span class="muted small">Evasion${stateText(p.eva_state, p.eva_measured_by || [])}</span></div>`
     : p.eva_max ? `<div class="stat"><span class="v num">≤ ${num(p.eva_max)}</span><span class="muted small">Evasion (upper limit)</span></div>`
     : `<div class="stat"><span class="v muted">?</span><span class="muted small">Evasion: need more swings</span></div>`;
   const hpInfo = hpText(p);
   const hp = hpInfo ? `<div class="stat" title="${esc(hpInfo.title)}"><span class="v num">${esc(hpInfo.value)}</span><span class="muted small">${esc(hpInfo.note)}</span></div>` : "";
   return `<div class="card" data-monster="${esc(p.target)}"><div class="monster-head"><h3>${esc(p.target)}</h3>
-      <span class="badge ${p.confident ? "good" : "warn"}">${p.confident ? "Pinned down" : "Still learning"}</span></div>
+      ${monsterBadge(p)}</div>
     <div class="stats">${def}${eva}${hp}</div>
+    ${(p.notes || []).map((n) => `<div class="note warn small">${esc(n)}</div>`).join("")}
     ${effects.length ? `<div class="muted small">Debuffs measured on it. Tick the ones you expect to have up:</div><div class="chips" style="margin-top:.4rem">${toggles}</div>`
                      : `<div class="muted small">No debuff has been measured on it yet.</div>`}
     <div class="result" data-result>${planResult(p)}</div>${landing}</div>`;
+}
+
+// Where the monster stands. DEF is final after one locked fit (Attack is read from the game);
+// Evasion needs two players who agree, because Accuracy is typed in or read from /checkparam.
+function monsterBadge(p) {
+  const defDone = p.def_state === "verified", evaDone = p.eva_state === "verified";
+  if (defDone && evaDone) return `<span class="badge good" title="DEF and Evasion are final. No more data is needed for this monster.">Verified</span>`;
+  if (defDone) return `<span class="badge good" title="${p.eva_state === "measured" ? "Evasion has been measured by one player and needs a second to agree." : "Evasion is still being measured."}">DEF verified</span>`;
+  return `<span class="badge ${p.confident ? "good" : "warn"}">${p.confident ? "Pinned down" : "Still learning"}</span>`;
 }
 
 async function monsters(token) {

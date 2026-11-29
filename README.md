@@ -469,15 +469,22 @@ to fill up.
 - **Caching and locking:** each target's fit is stored with a fingerprint of its data and reused
   while that data is unchanged. Once a target is well defined, its fit is **locked** and reused
   even as new hits arrive. That means DEF anchored on weapon DMG, 90%+ confident within ±5%, and
-  300+ hits; or EVA within ±2% from 400+ swings, or a hit-capped bound from 600+. It's only
-  rechecked after +25% or +200 new samples. Finished analyses are saved too, so a restart serves
+  300+ hits; or EVA within ±2% from 400+ swings, or a hit-capped bound from 600+. Finished analyses are saved too, so a restart serves
   them immediately and refits nothing unless the data changed. On Locus Dire Bat a refit went
   from 7.6 s to 0.2 s. `admin locked` lists locked targets, `admin unlock --target "<name>"`
   refits one now, and `admin clear-cache` refits everything.
-  Two more rules keep fits rare: once a monster is locked from one player's hits, other
-  players' fits for it (other weapons, or hits without weapon DMG) are kept as they are and not
-  redone as their data grows; and a fit that isn't locked yet is redone only after 50 new
-  samples or 25% more, whichever is larger.
+  A fit that isn't locked yet is redone only after 50 new samples or 25% more.
+- **When a monster is finished.** The point is a database that's measured once.
+  - A **locked** fit is final for that player: more of their hits on that monster change
+    nothing (they're still stored, because their run pages use them).
+  - **DEF is verified by one locked fit.** Attack is read from the game's status packet and
+    the fit is anchored on weapon DMG, so there's little to get wrong. The monster's DEF is
+    then closed: nobody's hits are fitted for it again.
+  - **Evasion is verified when two players' locked fits agree** (within 20). Accuracy isn't in
+    any packet; it comes from `/checkparam` or is typed in, so one player's can be stale. Until
+    a second player agrees it shows as "from <player> only" and other players' swings still
+    count.
+  - A verified value reopens only with `admin unlock`.
 - **Where the time goes:** fits run in their own process (`SORTIELOG_FIT_PROCESS=1`, set in the
   Docker image), so a fit no longer slows the pages down. Every request slower than half a
   second and every fit (how long, which monsters were refitted, time per stage) is written to
@@ -493,6 +500,27 @@ to fill up.
   fight for the HP estimate (the fullest account is kept), and a debuff cast seen by six is one
   cast for the land rates (the caster's own account, else the fullest). Each player's run page
   is built from their own upload only.
+- **One player's bad numbers.** A fit can be tight and wrong: thousands of swings logged with
+  the wrong Accuracy give a confident, wrong Evasion. Players are compared before their fits
+  are combined. With three or more on a monster, one far from the rest is left out and the
+  monster's card says so. Two who disagree can't be told apart, so the range widens to cover
+  both. A monster measured by one player has nothing to check against.
+- **Frailty has no single value.** Its strength depends on the geomancer, so hits under it
+  never go into a monster's base DEF, and it's never averaged. Each application (one stretch
+  of Frailty on one monster) is measured on its own against the base DEF from the hits without
+  it. The monster shows the range seen (for example −35% to −15%); a run uses the value measured
+  for its own application; the planner uses the weakest. A player who only ever hit a monster
+  under Frailty can't give it a base DEF.
+- **Data checks.** Fits that fail one aren't used, the monster's card says whose and why, and
+  that player's run page tells them what to fix.
+  - *Hit rate follows Accuracy.* Accuracy comes from `/checkparam` or is typed in, so it can be
+    stale. When a player's logged Accuracy changes, their hit rate has to move 0.5% per point.
+    If it doesn't, their Evasion fit is set aside and can't lock. It can only be checked when
+    Accuracy varied and the swings weren't all at the hit cap.
+  - *Known answer.* A monster two other players' locked fits agree on is a reference. A player
+    whose own fit of it is off by more than 10% DEF or 40 Evasion isn't used on any monster.
+  - *Agreement.* See "One player's bad numbers" above.
+- **Upload size:** about 280 bytes a row, around 1 MB an hour of fighting (2–4 kbit/s).
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).
 

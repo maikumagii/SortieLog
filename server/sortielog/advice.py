@@ -97,7 +97,27 @@ def build_profiles(result):
             if fit["target"] == name and fit.get("effects"):
                 eva_effects = {x["tag"]: x["offset"] for x in fit["effects"]}
                 break
+        notes = []
+        for label, part in (("DEF", d), ("Evasion", e)):
+            if part.get("left_out"):
+                notes.append(f"{label}: {', '.join(part['left_out'])}'s numbers disagree with {part['players']} other "
+                             f"player{'s' if part['players'] != 1 else ''} and aren't used.")
+            if part.get("disagree"):
+                notes.append(f"{label}: the {part['players']} players measuring it disagree, so the range is wide "
+                             "until more players log it.")
+        flagged = {}
+        for item in row.get("not_used") or []:
+            label = "DEF" if item["kind"] == "DEF" else "Evasion"
+            notes.append(f"{label}: {item['player']}'s numbers aren't used ({item['reason']}).")
+            flagged.setdefault(item["player"], []).append({"kind": item["kind"], "reason": item["reason"]})
         profiles[name] = {
+            "flagged": flagged,
+            "def_state": d.get("state") or "learning", "eva_state": e.get("state") or "learning",
+            "def_measured_by": d.get("measured_by") or [], "eva_measured_by": e.get("measured_by") or [],
+            # Debuffs with no fixed strength (Frailty): the range seen and each measured application.
+            "def_variable": row.get("def_variable") or {},
+            "notes": notes, "def_players": d.get("players"), "eva_players": e.get("players"),
+            "eva_low": e.get("low"), "eva_high": e.get("high"),
             "target": name, "def": d.get("value"), "def_low": d.get("low"), "def_high": d.get("high"),
             "def_confidence": d.get("confidence"), "def_status": d.get("status"),
             "eva": e.get("value"), "eva_max": e.get("upper_bound"), "eva_status": e.get("status"),

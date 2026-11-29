@@ -208,3 +208,94 @@ def test_anomaly_scan_points_at_untracked_dia_and_stays_quiet_when_tracked():
         else:
             late = [a for a in found if a["factor"] == "since Dia II" and a["size"] > 10]
             assert late and "Dia II likely lowers DEF and isn't tracked" in late[0]["cause"]
+
+
+def _measured(player, value, se):
+    return (value, se, {"player": player})
+
+
+def test_a_player_whose_numbers_disagree_with_the_rest_is_left_out():
+    from sortielog.model import EVA_FLOOR, _agree
+    # Three players agree on about 1200 Evasion. A fourth logged thousands of swings with the wrong
+    # Accuracy: a very tight fit, 90 too high, that would otherwise outweigh everyone.
+    good = [_measured("Kalali", 1198, 9), _measured("Erin", 1206, 12), _measured("Valsur", 1201, 15)]
+    bad = _measured("Stale", 1290, 2)
+    mean, se, info = _agree(good + [bad], EVA_FLOOR)
+    assert info == {"players": 3, "left_out": ["Stale"], "disagree": False} and abs(mean - 1200) < 6
+    assert bad[2]["left_out"] is True and good[0][2]["left_out"] is False
+
+
+def test_two_players_who_disagree_widen_the_range_instead_of_picking_one():
+    from sortielog.model import EVA_FLOOR, Z90, _agree
+    mean, se, info = _agree([_measured("Kalali", 1200, 9), _measured("Stale", 1290, 2)], EVA_FLOOR)
+    assert info["disagree"] and info["left_out"] == [] and mean - Z90 * se <= 1200 and mean + Z90 * se >= 1290
+    # Close enough to be the same monster: left alone.
+    _, tight, same = _agree([_measured("Kalali", 1200, 3), _measured("Erin", 1207, 3)], EVA_FLOOR)
+    assert not same["disagree"] and tight < 3
+
+
+def test_def_is_verified_by_one_locked_fit_and_evasion_by_two_players_who_agree():
+    def_fit = {"player": "Kalali", "target": "Bat", "status": "estimate", "base_def": 1320.0, "se_log": 0.01, "n": 400,
+               "dmg_known": True, "cache": {"locked": True}}
+    eva = lambda player, value, locked: {"player": player, "target": "Bat", "status": "estimate", "base_eva": value,
+                                         "low": value - 10, "high": value + 10, "swings": 900, "cache": {"locked": locked}}
+    (row,) = summarize([dict(def_fit)], [eva("Kalali", 1200.0, True), eva("Erin", 1206.0, False)])
+    assert row["def"]["state"] == "verified" and row["def"]["measured_by"] == ["Kalali"]
+    assert row["eva"]["state"] == "measured" and row["eva"]["measured_by"] == ["Kalali"]
+    (row,) = summarize([dict(def_fit, cache={"locked": False})], [eva("Kalali", 1200.0, True), eva("Erin", 1206.0, True)])
+    assert row["def"]["state"] == "learning" and row["eva"]["state"] == "verified"
+
+
+def test_frailty_is_measured_per_application_and_never_moves_the_base():
+    clean = hits(320, 1320, [1650, 1760], seed=5)
+    weak = hits(80, 1320, [1650, 1760], tags="Geo-Frailty", effect=0.85, seed=6, t0=1000)     # one geomancer
+    strong = hits(80, 1320, [1650, 1760], tags="Geo-Frailty", effect=0.65, seed=7, t0=5000)   # a better-geared one
+    rows = clean + weak + strong
+    for r in rows:
+        r.update(main_dmg=130, target_id=1)
+    (fit,) = fit_defense(rows)
+    (alone,) = fit_defense([r for r in rows if not r["mob_status"]])
+    assert fit["base_def"] == alone["base_def"] and abs(fit["base_def"] - 1320) < 40   # Frailty hits didn't touch it
+    assert not any("Frailty" in e["tag"] for e in fit["effects"])
+    first, second = fit["variable"]
+    assert (first["n"], second["n"]) == (80, 80) and first["start"] == 1000
+    assert abs(first["pct"] + 15) < 4 and abs(second["pct"] + 35) < 4
+    (row,) = summarize([fit], [])
+    seen = row["def_variable"]["Geo-Frailty"]
+    assert seen["strongest"] == second["pct"] and seen["weakest"] == first["pct"] and len(seen["applications"]) == 2
+
+
+def test_hits_that_all_have_frailty_cannot_set_a_base_def():
+    rows = hits(200, 1320, [1650, 1760], tags="Geo-Frailty", effect=0.8, seed=8)
+    (fit,) = fit_defense(rows)
+    assert fit["status"].startswith("need more hits without Frailty") and fit["variable_hits"] == 200
+
+
+def _swings(n, logged, real, evasion=1200, seed=1):
+    """n swings each at the logged Accuracy values, with hits rolled from the real ones."""
+    rng = random.Random(seed)
+    return [(rng.random() < (75 + (actual - evasion) / 2) / 100, float(shown), 95.0, [])
+            for shown, actual in zip(logged, real) for _ in range(n)]
+
+
+def test_hit_rate_has_to_follow_the_logged_accuracy():
+    from sortielog.model import _accuracy_check
+    assert _accuracy_check(_swings(600, [1150, 1190], [1150, 1190]), [1200.0], 0) == "tracks"
+    # The log says Accuracy went up 40 (a song, food) but the hit rate never moved: it's stale.
+    assert _accuracy_check(_swings(600, [1150, 1190], [1170, 1170]), [1200.0], 0) == "doesn't track"
+    assert _accuracy_check(_swings(600, [1170, 1170], [1170, 1170]), [1200.0], 0) == "not checkable"
+    assert _accuracy_check(_swings(600, [1300, 1340], [1300, 1340]), [1200.0], 0) == "not checkable"   # hit-capped
+
+
+def test_a_player_who_misses_a_known_answer_is_not_used_anywhere():
+    eva = lambda player, target, value, locked=True, **extra: dict(
+        {"player": player, "target": target, "status": "estimate", "base_eva": value, "low": value - 6,
+         "high": value + 6, "swings": 900, "cache": {"locked": locked}}, **extra)
+    fits = [eva("Kalali", "Bat", 1200.0), eva("Erin", "Bat", 1208.0), eva("Stale", "Bat", 1290.0),
+            eva("Stale", "Ghost", 1010.0), eva("Kalali", "Ghost", 930.0, locked=False),
+            eva("Erin", "Leech", 880.0, accuracy_check="doesn't track")]
+    rows = {row["target"]: row for row in summarize([], fits)}
+    # Bat is the known answer (Kalali and Erin agree). Stale is 85 off it, so Stale's Ghost isn't used either.
+    assert abs(rows["Bat"]["eva"]["value"] - 1204) < 3 and rows["Bat"]["eva"]["state"] == "verified"
+    assert abs(rows["Ghost"]["eva"]["value"] - 930) < 0.01 and rows["Ghost"]["not_used"][0]["player"] == "Stale"
+    assert rows["Leech"]["eva"]["value"] is None and "doesn't follow" in rows["Leech"]["not_used"][0]["reason"]
