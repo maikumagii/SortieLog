@@ -126,13 +126,47 @@ function busy(form, label) {
 // Go to a page and draw it once (setting the hash alone draws it, unless it's already there).
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
-function showFit(fitting) {
-  $("fitbar").hidden = !fitting;
-  if (!fitting) return;
-  $("fitfill").style.width = `${Math.round((fitting.fraction || 0) * 100)}%`;
-  const more = fitting.pending > 1 ? ` · ${fitting.pending - 1} more queued` : "";
-  $("fittext").textContent = `Updating monster estimates: ${fitting.text || "starting"}${more}. Everything below is the last result until it finishes.`;
+// The engine's bar under the top bar: what it's working on, how far along, and the time left.
+// Asked every 2 s while something's running and every 15 s otherwise; a page that gets news of
+// a job (showFit) asks straight away.
+let jobsTimer = null;
+function etaText(seconds) {
+  if (seconds == null) return "";
+  if (seconds < 10) return "a few seconds left";
+  if (seconds < 90) return `about ${Math.max(Math.round(seconds / 5) * 5, 10)} s left`;
+  if (seconds < 5400) return `about ${Math.round(seconds / 60)} min left`;
+  return `about ${(seconds / 3600).toFixed(1)} h left`;
 }
+// One line for a job's progress: a bar, then what it's doing, how far, and the time left.
+function progressLine(b, what) {
+  const waiting = b.state === "queued";
+  const words = [what || (b.stage ? b.stage[0].toUpperCase() + b.stage.slice(1) : waiting ? "Waiting its turn" : "Starting"),
+    waiting ? (b.ahead ? `${b.ahead} job${b.ahead === 1 ? "" : "s"} ahead` : "next up") : `${Math.round((b.fraction || 0) * 100)}%`,
+    etaText(b.eta)].filter(Boolean).join(" · ");
+  return `<div class="jobline" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round((b.fraction || 0) * 100)}">
+    <div class="track"><div class="fill${waiting ? " waiting" : ""}" style="width:${Math.round((b.fraction || 0) * 100)}%"></div></div>
+    <span class="muted small">${esc(words)}</span></div>`;
+}
+async function pollJobs() {
+  clearTimeout(jobsTimer);
+  jobsAsked = Date.now();
+  let jobs = [];
+  try { jobs = (await api("api/jobs")).jobs; } catch (e) {}
+  const running = jobs.filter((j) => j.state === "running");
+  const shown = running.find((j) => j.mine) || running.find((j) => j.kind === "fit") || running[0];
+  $("fitbar").hidden = !shown;
+  if (shown) {
+    $("fitfill").style.width = `${Math.round((shown.fraction || 0) * 100)}%`;
+    const what = shown.mine && shown.target ? `Building your report: ${shown.target}` : shown.label + (shown.stage ? `: ${shown.stage}` : "");
+    const more = jobs.length - 1;
+    $("fittext").textContent = [what, `${Math.round((shown.fraction || 0) * 100)}%`, etaText(shown.eta),
+      more > 0 ? `${more} more job${more === 1 ? "" : "s"}` : "", shown.kind === "fit" ? "Everything below is the last result until it finishes." : ""]
+      .filter(Boolean).join(" · ");
+  }
+  jobsTimer = setTimeout(pollJobs, shown && !document.hidden ? 2000 : 15000);
+}
+let jobsAsked = 0;
+function showFit() { if (Date.now() - jobsAsked > 1500) pollJobs(); }   // several cards may say so at once
 
 function when(t) {
   const d = new Date(t * 1000);
@@ -810,18 +844,43 @@ async function runPage(token, slug) {
   const loadMonster = async (name) => {
     const item = ensure(name);
     item.requested = true;
+    clearTimeout(item.retry);
     let data;
     try { data = await api(`api/report/monster?${query}&target=${encodeURIComponent(name)}`); }
     catch (e) { if (!item.entries && token === renderToken) item.slot.querySelector(".muted").textContent = "Couldn't load this one."; return; }
     if (token !== renderToken) return;
+    // Still being worked out: show how far along (over the last version, if there is one) and ask again soon.
+    const b = data.building;
+    if (b && b.error) {
+      if (!item.entries) item.slot.querySelector(".muted").textContent = "Couldn't work this one out. It'll be tried again.";
+    } else if (b) {
+      item.retry = setTimeout(() => loadMonster(name), 2000);
+      timers.push(item.retry);
+      if (!data.entries.length) {
+        const card = item.slot.querySelector(".card.pending");
+        if (card) {
+          card.querySelector(".muted").textContent = "";
+          let line = card.querySelector(".jobline");
+          if (line) line.outerHTML = progressLine(b); else card.insertAdjacentHTML("beforeend", progressLine(b));
+        }
+        showFit();
+        return;
+      }
+    }
+    // Over the cards while a newer version is on its way (after any redraw, which would wipe it).
+    const mark = () => {
+      item.slot.querySelectorAll(":scope > .jobline").forEach((line) => line.remove());
+      if (b && !b.error && data.entries.length) item.slot.insertAdjacentHTML("afterbegin", progressLine(b, "Updating with your newest hits"));
+    };
     const text = JSON.stringify(data.entries);
-    if (text === item.text) return;   // nothing new for this monster: leave its card (and whether it's open) alone
+    if (text === item.text) { mark(); return; }   // nothing new for this monster: leave its card (and whether it's open) alone
     const open = new Set([...item.slot.querySelectorAll("details.monster[open]")].map((card) => card.dataset.label));
     const first = !item.entries;
     item.entries = data.entries; item.text = text;
     if (data.entries.length) item.end = Math.max(...data.entries.map((t) => t.end));
     const alone = (expected ? expected.length : monsters.size) === 1;
     item.slot.innerHTML = data.entries.map((t) => monsterCard(t, open.has(t.target) || (first && alone))).join("");
+    mark();
     item.slot.querySelectorAll("details.monster").forEach((card) => card.addEventListener("toggle", () => {
       const body = card.querySelector(".monster-body");
       if (card.open && !body.innerHTML) { body.innerHTML = monsterBody(item.entries.find((t) => t.target === card.dataset.label)); grow(); }
@@ -830,7 +889,7 @@ async function runPage(token, slug) {
     drawTop();
     reorder();
   };
-  let groupText = "";
+  let groupText = "", overviewRetry = null;
   const drawGroupCard = (group, support) => {
     const text = JSON.stringify([group || null, support || null]);
     if (text === groupText) return;
@@ -842,7 +901,16 @@ async function runPage(token, slug) {
     try { overview = await api(`api/report/overview?${query}`); }
     catch (e) { if (token === renderToken && !expected) $("r-sub").innerHTML = `That run couldn't be loaded. <a class="link" href="#/">Back to runs</a>`; return; }
     if (token !== renderToken) return;
-    showFit(overview.fitting);
+    showFit();
+    clearTimeout(overviewRetry);
+    if (overview.building && !overview.building.error) {
+      overviewRetry = setTimeout(loadOverview, 2000);
+      timers.push(overviewRetry);
+      if (overview.rows == null) {   // nothing saved yet: say how far along the run is instead
+        $("r-sub").innerHTML = progressLine(overview.building, overview.building.stage ? null : "Reading the run");
+        return;
+      }
+    }
     expected = [...new Set(overview.monsters.map((m) => m.name))];
     if (!overview.rows) { $("r-sub").textContent = "Nothing of yours was logged in this run."; return; }
     lastEnd = overview.end;
@@ -1119,13 +1187,14 @@ function benchmarkCard(b) {
     ${(b.buffs || []).length ? `<div class="chips" style="margin-top:.5rem">${b.buffs.slice(0, 8).map((name) => `<span class="status k-other"><span>${esc(name)}</span></span>`).join("")}</div>` : ""}
     ${tileRow(tiles)}${note}${multi}${skills}</div>`;
 }
-async function benchmarkPage(token) {
+async function benchmarkPage(token, again = false) {
   if (!me) { view.innerHTML = `<h1>Benchmark</h1><div class="empty"><a class="link" href="#/">Pick your character</a> first.</div>`; return; }
-  view.innerHTML = `<h1>Benchmark</h1><div class="empty">Loading…</div>`;
+  if (!again) view.innerHTML = `<h1>Benchmark</h1><div class="empty">Loading…</div>`;
   let data;
   try { data = await api(`api/benchmark?uploader=${encodeURIComponent(me.uploader)}&player=${encodeURIComponent(me.player)}`); }
   catch (e) { view.innerHTML = `<h1>Benchmark</h1><div class="empty">Couldn't load your benchmarks.</div>`; return; }
   if (token !== renderToken) return;
+  if (data.building && !data.building.error) timers.push(setTimeout(() => token === renderToken && benchmarkPage(token, true), 2000));
   const how = `<div class="card"><h3>How to Run One</h3>
       <ol class="steps-list"><li>Find a monster well below you that still survives a few rounds. Your Attack needs to be about four times its DEF.</li>
         <li>Mark the fight: <span class="cmd"><code>//slog flag bench</code><button class="button small" data-copy="//slog flag bench">Copy</button></span></li>
@@ -1133,9 +1202,10 @@ async function benchmarkPage(token) {
         <li>Unmark it: <span class="cmd"><code>//slog flag bench off</code><button class="button small" data-copy="//slog flag bench off">Copy</button></span></li></ol>
       <p class="muted small" style="margin:.4rem 0 0">A fight where your hits turn out to be capped is picked up without the flag too. The flag also keeps the monster out of the Bestiary.</p></div>`;
   const list = data.benchmarks || [];
+  const working = data.building && !data.building.error ? `<div class="card">${progressLine(data.building, list.length ? "Updating your benchmarks" : "Working out your benchmarks")}</div>` : "";
   view.innerHTML = `<h1>Benchmark</h1><p class="muted">What ${esc(me.player)}'s hits say about ${esc(me.player)}, measured on something too weak to matter.</p>
-    <div class="list rise" style="margin-top:1rem">${list.map(benchmarkCard).join("") || `<div class="card"><div class="tip info"><div class="title">No Benchmark Yet</div>
-      <div class="muted small">Nothing of yours has been logged with capped hits so far.</div></div></div>`}${how}</div>`;
+    <div class="list ${again ? "" : "rise"}" style="margin-top:1rem">${working}${list.map(benchmarkCard).join("") || (working ? "" : `<div class="card"><div class="tip info"><div class="title">No Benchmark Yet</div>
+      <div class="muted small">Nothing of yours has been logged with capped hits so far.</div></div></div>`)}${how}</div>`;
 }
 
 // ---------------------------------------------------------------- gear sets
@@ -1165,13 +1235,14 @@ function gearSetCard(set) {
     ${notes.map((n) => `<p class="muted small" style="margin:.5rem 0 0">${esc(n)}</p>`).join("")}</div>`;
 }
 
-async function gearPage(token) {
+async function gearPage(token, again = false) {
   if (!me) { view.innerHTML = `<h1>Gear Sets</h1><div class="empty"><a class="link" href="#/">Pick your character</a> first.</div>`; return; }
-  view.innerHTML = `<h1>Gear Sets</h1><div class="empty">Loading…</div>`;
+  if (!again) view.innerHTML = `<h1>Gear Sets</h1><div class="empty">Loading…</div>`;
   let data;
   try { data = await api(`api/gearsets?uploader=${encodeURIComponent(me.uploader)}&player=${encodeURIComponent(me.player)}`); }
   catch (e) { view.innerHTML = `<h1>Gear Sets</h1><div class="empty">Couldn't load your gear sets.</div>`; return; }
   if (token !== renderToken) return;
+  if (data.building && !data.building.error) timers.push(setTimeout(() => token === renderToken && gearPage(token, true), 2000));
   const how = `<div class="card"><h3>Reading This Page</h3>
       <ul class="steps-list"><li><b>Usual Attack</b> is your Attack in the set under the buffs it was most often used in.</li>
         <li><b>Attack vs TP Set</b> compares the two sets only under buffs both were seen in, so the difference is the gear.</li>
@@ -1183,8 +1254,9 @@ async function gearPage(token) {
         <li>Unlock it: <span class="cmd"><code>//gs enable all</code><button class="button small" data-copy="//gs enable all">Copy</button></span></li></ol>
       <p class="muted small" style="margin:.4rem 0 0">A weapon skill's own damage depends on too much else to show the cap, so the set is measured by swinging in it.</p></div>`;
   const jobs = data.jobs || [];
+  const working = data.building && !data.building.error ? `<div class="card">${progressLine(data.building, "Measuring damage limit from your benchmarks")}</div>` : "";
   view.innerHTML = `<h1>Gear Sets</h1><p class="muted">The sets ${esc(me.player)}'s hits were made in, and what each one carries.</p>
-    <div class="list rise" style="margin-top:1rem">${jobs.map((job) => `<h2 class="jobhead">${esc(job.job)}</h2>${job.sets.map(gearSetCard).join("")}`).join("")
+    <div class="list ${again ? "" : "rise"}" style="margin-top:1rem">${working}${jobs.map((job) => `<h2 class="jobhead">${esc(job.job)}</h2>${job.sets.map(gearSetCard).join("")}`).join("")
       || `<div class="card"><div class="tip info"><div class="title">No Gear Sets Yet</div>
         <div class="muted small">They show up after your first fight with addon 0.9.0 or newer, which logs the set each hit was made in.</div></div></div>`}${how}</div>`;
 }
@@ -1447,3 +1519,4 @@ function route() {
 }
 window.addEventListener("hashchange", route);
 route();
+pollJobs();

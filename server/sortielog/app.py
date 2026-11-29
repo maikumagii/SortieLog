@@ -553,6 +553,29 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             out.append(entry)
         return {"status": "fitting" if result is None else "ok", "players": out}
 
+    job_labels = {"fit": "Updating monster estimates", "overview": "Building a run's report",
+                  "monster": "Building a run's report", "prebuild": "Preparing recent runs",
+                  "benchmark": "Working out benchmarks", "loadouts": "Reading buff states"}
+
+    @app.get("/api/jobs")
+    def jobs(request: Request):
+        """What the engine is working on and has waiting, with how far along each is and the time
+        left, for the bar under the top bar. Someone else's run or player isn't named."""
+        store = request.app.state.store
+        mine = viewer(request) if accounts else None
+        out = []
+        for job in store.jobs_active():
+            args = job["args"] or []
+            owner = args[0] if job["kind"] in ("overview", "monster", "benchmark", "loadouts") and args else None
+            yours = owner is not None and (not accounts or owner == mine)
+            entry = {"kind": job["kind"], "label": job_labels.get(job["kind"], job["kind"]), "state": job["state"],
+                     "lane": job["lane"], "fraction": job["fraction"] or 0.0, "eta": job["eta"], "mine": yours,
+                     "stage": job["stage"] if owner is None or yours else None}
+            if yours and job["kind"] == "monster":
+                entry["target"] = args[2]
+            out.append(entry)
+        return {"jobs": out}
+
     @app.get("/api/timings")
     def timings(request: Request):
         """Recent slow requests, what the last fits spent their time on, and the engine's jobs."""

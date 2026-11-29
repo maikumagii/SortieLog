@@ -400,3 +400,15 @@ form[aria-busy="true"] { cursor: progress; }
 .live-tile .cmd { display: flex; align-items: center; gap: .4rem; margin-top: .45rem; padding: .15rem .2rem .15rem .5rem; border-radius: 6px;
   background: var(--surface); max-width: 100%; }
 .live-tile .cmd code { font-size: .78rem; overflow-wrap: anywhere; min-width: 0; }
+
+/* A job's progress: a thin bar, then what it's doing, how far along, and the time left. */
+.jobline { display: flex; align-items: center; gap: .7rem; margin-top: .55rem; }
+.jobline .track { flex: none; width: 140px; height: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.jobline .fill { height: 100%; background: var(--accent); transition: width .6s; }
+.jobline .fill.waiting { width: 30% !important; background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: waiting 1.4s ease-in-out infinite; }
+@keyframes waiting { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+.card.pending:has(.jobline) { opacity: 1; }
+.list > .jobline { margin: 0 0 .4rem; }
+@media (prefers-reduced-motion: reduce) { .jobline .fill { transition: none; } .jobline .fill.waiting { animation: none; } }
+@media (max-width: 560px) { .jobline, .fitbar { flex-wrap: wrap; gap: .35rem .75rem; } .jobline .track, .fitbar .track { width: 100%; } }
