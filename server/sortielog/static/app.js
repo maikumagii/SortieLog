@@ -464,6 +464,28 @@ function tierText(t) {
   const more = [t.low !== t.high ? `Song+${t.low}–${t.high} possible` : "", t.note].filter(Boolean);
   return `fits Song+${t.likely}${more.length ? ` (${more.join("; ")})` : ""}`;
 }
+// A Phantom Roll with every number it came up on: how often each was the one up (adding to 100%),
+// lowest first, and what that averages to from bg-wiki's table plus the Corsair's Phantom Roll+.
+const ROLL_SHORT = { "Store TP": "STP", "Double Attack": "DA", Accuracy: "Acc", "Critical Hit Rate": "Crit", Regain: "Regain",
+                     "Skillchain Damage": "SC Dmg", Attack: "Atk", "Magic Attack Bonus": "MAB", "Magic Accuracy": "M.Acc" };
+const rollAmount = (v, unit) => `+${num(v, unit ? 1 : 0)}${unit}`;
+function rollNote(item) {
+  const e = item.effect;
+  const lines = [`When it was up, it was:`].concat(item.rolls.map((r) => `  ${r.name}: ${Math.max(Math.round(r.share * 100), 1)}%`
+    + (r.value != null && e ? ` (${rollAmount(r.value, e.unit)} ${e.stat}${r.crooked ? ", with Crooked Cards" : ""})` : "")
+    + (r.potency ? `, measured ${r.potency.value > 0 ? "+" : ""}${num(r.potency.value, 1)}%` : "")));
+  if (e) {
+    lines.push(`Average ${rollAmount(e.average, e.unit)} ${e.stat} from the numbers alone, plus ${rollAmount(e.per_plus_average, e.unit)} for each point of Phantom Roll+`
+      + (e.job ? ` (and ${rollAmount(e.job[1], e.unit)} with a ${e.job[0]} in the party)` : "") + " (bg-wiki)");
+    if (e.measured) lines.push(`Fits Phantom Roll+${e.measured.plus}${e.measured.job_bonus ? ` with a ${e.job[0]}'s bonus` : ""}: about ${rollAmount(e.measured.average, e.unit)} ${e.stat} on average`);
+  }
+  return lines.join("\n");
+}
+const rollExtra = (item) => {
+  const e = item.effect;
+  if (!e) return `${item.rolls.length} number${item.rolls.length === 1 ? "" : "s"}`;
+  return e.measured ? `avg ${rollAmount(e.measured.average, e.unit)} ${ROLL_SHORT[e.stat] || e.stat}` : `avg ${rollAmount(e.average, e.unit)} ${ROLL_SHORT[e.stat] || e.stat} + Roll+`;
+};
 // A Chaos Roll or Fury: the percent measured on you and the gear that fits it.
 function potencyNote(p) {
   const lines = [`about +${num(p.value, 1)}% Attack on you, fitted from your logged Attack`];
@@ -481,12 +503,13 @@ function statusChip(item, extra) {
   const part = item.share != null && pct < 99 ? `<span class="up">up ${Math.max(pct, 1)}%</span>` : "";
   const what = item.group ? `${item.kind === "eva" ? "Lowers Evasion" : "Lowers DEF"}: ${GROUP_WORDS[item.group]}` : KIND_WORDS[item.kind];
   const title = [what, item.upgraded ? `${item.upgraded[0]} upgraded by ${item.upgraded[1]}` : "", item.song ? songNote(item.song) : "",
-    item.aria ? `raises the damage limit (PDL), likely ${num(item.aria.low, 1)}–${num(item.aria.high, 1)}%: Loughnashade +2 to +4 and the Moonbow Whistle, from bg-wiki's table (${item.aria.why})` : "", item.potency ? potencyNote(item.potency) : "", item.group ? debuffNote(item) : "",
+    item.aria ? `raises the damage limit (PDL), likely ${num(item.aria.low, 1)}–${num(item.aria.high, 1)}%: Loughnashade +2 to +4 and the Moonbow Whistle, from bg-wiki's table (${item.aria.why})` : "", item.potency ? potencyNote(item.potency) : "", item.rolls ? rollNote(item) : "", item.group ? debuffNote(item) : "",
     item.share != null ? `up for ${Math.max(pct, 1)}% of your hits` : ""].filter(Boolean).join("\n");
   const icon = ICONS[item.group] || (item.song || item.aria ? ICONS.song : ICONS[item.kind]) || ICONS.other;
   if (!extra && item.song) extra = songMeasured(item.song);
   if (!extra && item.aria) extra = item.aria.low === item.aria.high ? `+${num(item.aria.low, 1)}% PDL` : `+${num(item.aria.low, 1)}–${num(item.aria.high, 1)}% PDL`;
   if (!extra && item.potency) extra = `+${num(item.potency.value, 1)}% Atk`;
+  if (!extra && item.rolls) extra = rollExtra(item);
   return `<span class="status k-${item.kind}" title="${esc(title)}"><svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg>
     <span>${esc(item.name)}</span>${extra ? `<span class="fx">${esc(extra)}</span>` : ""}${part}</span>`;
 }

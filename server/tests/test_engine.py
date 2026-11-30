@@ -301,3 +301,13 @@ def test_a_level_said_for_a_run_lasts_until_the_session_leaves_the_zone():
             {"kind": "mob_level", "t": 6500, "zone": "Temenos", "session": "s", "target_id": 5, "detail": "145"}, hit(6600)]
     flags = [r.get("flags") for r in with_levels(rows) if r["kind"] == "melee"]
     assert flags == ["lv135", "lv135", None, "lv145", "lv145"]   # the new run's own /check counts, not the old one's
+
+
+def test_a_rolls_numbers_are_one_buff_with_how_often_each_was_up():
+    from sortielog.conditions import conditions
+    rows = ([swing(i, buffs="Haste;Samurai Roll 2") for i in range(30)] + [swing(30 + i, buffs="Haste;Samurai Roll 8") for i in range(10)]
+            + [swing(40 + i, buffs="Haste") for i in range(40)])
+    (roll,) = [b for b in conditions(rows)["buffs"] if b["name"] == "Samurai Roll"]
+    assert roll["share"] == 0.5 and [(r["number"], r["share"]) for r in roll["rolls"]] == [(2, 0.75), (8, 0.25)]   # of the time it was up
+    assert roll["effect"]["average"] == 0.75 * 32 + 0.25 * 20 and roll["effect"]["per_plus_average"] == 4
+    assert not any(b["name"].startswith("Samurai Roll ") for b in conditions(rows)["buffs"])

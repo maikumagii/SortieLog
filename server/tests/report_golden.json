@@ -582,34 +582,56 @@
       ]
      },
      {
-      "kind": "attack",
-      "name": "Chaos Roll 11",
-      "potency": {
-       "fury": null,
-       "roll": {
-        "likely": null,
-        "note": "doesn't match any Phantom Roll+ for that number"
-       },
+      "effect": {
+       "average": 34.1666667,
+       "job": [
+        "Dark Knight",
+        9.765625
+       ],
+       "per_plus": 3.125,
+       "per_plus_average": 3.41666667,
        "stat": "Attack",
-       "unit": "%",
-       "value": 23.7
+       "unit": "%"
       },
-      "share": 0.594623089
-     },
-     {
       "kind": "attack",
-      "name": "Chaos Roll 11+CC",
-      "potency": {
-       "fury": null,
-       "roll": {
-        "likely": null,
-        "note": "doesn't match any Phantom Roll+ for that number"
+      "name": "Chaos Roll",
+      "rolls": [
+       {
+        "crooked": false,
+        "name": "Chaos Roll 11",
+        "number": 11,
+        "potency": {
+         "fury": null,
+         "roll": {
+          "likely": null,
+          "note": "doesn't match any Phantom Roll+ for that number"
+         },
+         "stat": "Attack",
+         "unit": "%",
+         "value": 23.7
+        },
+        "share": 0.533333333,
+        "value": 31.25
        },
-       "stat": "Attack",
-       "unit": "%",
-       "value": -12.8
-      },
-      "share": 0.520295203
+       {
+        "crooked": true,
+        "name": "Chaos Roll 11+CC",
+        "number": 11,
+        "potency": {
+         "fury": null,
+         "roll": {
+          "likely": null,
+          "note": "doesn't match any Phantom Roll+ for that number"
+         },
+         "stat": "Attack",
+         "unit": "%",
+         "value": -12.8
+        },
+        "share": 0.466666667,
+        "value": 37.5
+       }
+      ],
+      "share": 0.743278861
      },
      {
       "kind": "attack",
@@ -683,8 +705,28 @@
       ]
      },
      {
+      "effect": {
+       "average": 28.0,
+       "job": [
+        "Ranger",
+        15
+       ],
+       "per_plus": 5,
+       "per_plus_average": 5.0,
+       "stat": "Accuracy",
+       "unit": ""
+      },
       "kind": "accuracy",
-      "name": "Hunter's Roll 9",
+      "name": "Hunter's Roll",
+      "rolls": [
+       {
+        "crooked": false,
+        "name": "Hunter's Roll 9",
+        "number": 9,
+        "share": 1.0,
+        "value": 28.0
+       }
+      ],
       "share": 0.412229837
      },
      {
@@ -1448,19 +1490,56 @@
       ]
      },
      {
-      "kind": "attack",
-      "name": "Chaos Roll 11",
-      "potency": {
-       "fury": null,
-       "roll": {
-        "likely": null,
-        "note": "doesn't match any Phantom Roll+ for that number"
-       },
+      "effect": {
+       "average": 33.605919,
+       "job": [
+        "Dark Knight",
+        9.765625
+       ],
+       "per_plus": 3.125,
+       "per_plus_average": 3.3605919,
        "stat": "Attack",
-       "unit": "%",
-       "value": 19.8
+       "unit": "%"
       },
-      "share": 0.582524272
+      "kind": "attack",
+      "name": "Chaos Roll",
+      "rolls": [
+       {
+        "crooked": false,
+        "name": "Chaos Roll 11",
+        "number": 11,
+        "potency": {
+         "fury": null,
+         "roll": {
+          "likely": null,
+          "note": "doesn't match any Phantom Roll+ for that number"
+         },
+         "stat": "Attack",
+         "unit": "%",
+         "value": 19.8
+        },
+        "share": 0.62305296,
+        "value": 31.25
+       },
+       {
+        "crooked": true,
+        "name": "Chaos Roll 11+CC",
+        "number": 11,
+        "potency": {
+         "fury": null,
+         "roll": {
+          "likely": null,
+          "note": "doesn't match any Phantom Roll+ for that number"
+         },
+         "stat": "Attack",
+         "unit": "%",
+         "value": -28.5
+        },
+        "share": 0.37694704,
+        "value": 37.5
+       }
+      ],
+      "share": 0.717475728
      },
      {
       "kind": "attack",
@@ -1508,21 +1587,6 @@
      },
      {
       "kind": "attack",
-      "name": "Chaos Roll 11+CC",
-      "potency": {
-       "fury": null,
-       "roll": {
-        "likely": null,
-        "note": "doesn't match any Phantom Roll+ for that number"
-       },
-       "stat": "Attack",
-       "unit": "%",
-       "value": -28.5
-      },
-      "share": 0.352427184
-     },
-     {
-      "kind": "attack",
       "name": "Valor Minuet V",
       "share": 0.321359223,
       "song": [
@@ -1549,8 +1613,28 @@
       "share": 0.281553398
      },
      {
+      "effect": {
+       "average": 28.0,
+       "job": [
+        "Ranger",
+        15
+       ],
+       "per_plus": 5,
+       "per_plus_average": 5.0,
+       "stat": "Accuracy",
+       "unit": ""
+      },
       "kind": "accuracy",
-      "name": "Hunter's Roll 9",
+      "name": "Hunter's Roll",
+      "rolls": [
+       {
+        "crooked": false,
+        "name": "Hunter's Roll 9",
+        "number": 9,
+        "share": 1.0,
+        "value": 28.0
+       }
+      ],
       "share": 0.432038835
      },
      {

@@ -42,6 +42,20 @@ CHAOS_ROLL = {1: 6.25, 2: 7.8125, 3: 9.375, 4: 25.0, 5: 10.9375, 6: 12.5, 7: 15.
               10: 18.75, 11: 31.25}
 ROLL_PLUS, ROLL_JOB_BONUS, ROLL_MAX_PLUS = 3.125, 9.765625, 8
 CROOKED_CARDS = 1.2   # +20% on the roll it's used on (bg-wiki)
+
+# Each roll's effect at 1-11, what one point of Phantom Roll+ adds, and the bonus when the job it
+# names is in the party: bg-wiki's tables (Fighter's page warns its numbers come from an old JP site).
+ROLLS = {
+    "Samurai Roll": {"stat": "Store TP", "unit": "", "values": [8, 32, 10, 12, 14, 4, 16, 20, 22, 24, 40], "plus": 4, "job": ("Samurai", 10)},
+    "Fighter's Roll": {"stat": "Double Attack", "unit": "%", "values": [1, 2, 3, 4, 10, 5, 6, 6, 1, 7, 15], "plus": 1, "job": ("Warrior", 5)},
+    "Hunter's Roll": {"stat": "Accuracy", "unit": "", "values": [10, 13, 15, 40, 18, 20, 25, 5, 28, 30, 50], "plus": 5, "job": ("Ranger", 15)},
+    "Rogue's Roll": {"stat": "Critical Hit Rate", "unit": "%", "values": [1, 2, 3, 4, 10, 5, 6, 7, 1, 8, 14], "plus": 1, "job": ("Thief", 5)},
+    "Tactician's Roll": {"stat": "Regain", "unit": "", "values": [10, 10, 10, 10, 30, 10, 10, 0, 20, 20, 40], "plus": 2, "job": None},
+    "Allies' Roll": {"stat": "Skillchain Damage", "unit": "%", "values": [2, 3, 20, 5, 7, 9, 11, 13, 15, 1, 25], "plus": 1, "job": None},
+    "Chaos Roll": {"stat": "Attack", "unit": "%", "values": [CHAOS_ROLL[n] for n in range(1, 12)], "plus": ROLL_PLUS, "job": ("Dark Knight", ROLL_JOB_BONUS)},
+    "Wizard's Roll": {"stat": "Magic Attack Bonus", "unit": "", "values": [4, 6, 8, 10, 25, 12, 14, 17, 2, 20, 30], "plus": 2, "job": ("Black Mage", 10)},
+    "Warlock's Roll": {"stat": "Magic Accuracy", "unit": "", "values": [10, 13, 15, 40, 18, 20, 25, 5, 28, 30, 50], "plus": 5, "job": ("Red Mage", 15)},
+}
 # Song multipliers, applied after merits and job points: Marcato on the next song, Soul Voice on
 # every song cast while it's up.
 SONG_BOOST = {"SV": 2.0, "Marcato": 1.5}

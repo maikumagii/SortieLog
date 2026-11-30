@@ -19,7 +19,7 @@ from statistics import median
 from .advice import DEF_DOWN, MAGIC_WS, _matches, defense_now
 from .estimate import WEAPON_CLASS
 from .model import DEF_PATTERNS, DOT_SECONDS, EVA_PATTERNS
-from .potency import accuracy_gain, aria_range, fit_attack, fury_tier, roll_tier, song_tier
+from .potency import CROOKED_CARDS, ROLLS, accuracy_gain, aria_range, fit_attack, fury_tier, roll_tier, song_tier
 from .schema import split_list
 
 # Buff names as the game client reports them (songs are "Minuet"/"March", Geomancy and other
@@ -120,6 +120,55 @@ def torpor_range(name):
     return -100.0 * scale, -50.0 * scale
 
 
+ROLL_NAME = re.compile(r"^(.+ Roll) (\d{1,2})(\+CC)?$")
+
+
+def _merge_rolls(buffs, with_buffs):
+    """One entry per Phantom Roll, however many numbers it came up on ("Samurai Roll 8", "Samurai
+    Roll 2+CC"...): its share is of the hits with any of them up, and "rolls" says how often each
+    number was the one up, of that time (so they add up to 100%), lowest number first. With
+    bg-wiki's table for the roll, "average" is its effect over that time from the numbers alone,
+    and per_plus what each point of Phantom Roll+ on the Corsair adds to it; a measured Chaos Roll
+    that fits a Roll+ gives the whole of it, as "measured"."""
+    groups = defaultdict(list)
+    rest = []
+    for entry in buffs:
+        found = ROLL_NAME.match(entry["name"])
+        if found:
+            groups[found.group(1)].append((int(found.group(2)), bool(found.group(3)), entry))
+        else:
+            rest.append(entry)
+    for roll, numbers in groups.items():
+        names = {entry["name"] for _, _, entry in numbers}
+        up = sum(1 for r in with_buffs if names & set(split_list(r["buffs"])))
+        counts = {entry["name"]: entry["share"] * len(with_buffs) for _, _, entry in numbers}
+        total = sum(counts.values()) or 1
+        rolls = [{"number": n, "crooked": crooked, "name": entry["name"], "share": counts[entry["name"]] / total,
+                  **({"potency": entry["potency"]} if entry.get("potency") else {})}
+                 for n, crooked, entry in sorted(numbers, key=lambda x: (x[0], x[1]))]
+        merged = {"name": roll, "kind": buff_kind(roll + " 1"), "share": up / len(with_buffs) if with_buffs else 0,
+                  "rolls": rolls}
+        table = ROLLS.get(roll)
+        if table:
+            boost = lambda r: CROOKED_CARDS if r["crooked"] else 1.0
+            merged["effect"] = {"stat": table["stat"], "unit": table["unit"], "per_plus": table["plus"],
+                                "job": list(table["job"]) if table["job"] else None,
+                                "average": sum(r["share"] * table["values"][r["number"] - 1] * boost(r) for r in rolls if 1 <= r["number"] <= 11),
+                                "per_plus_average": table["plus"] * sum(r["share"] * boost(r) for r in rolls)}
+            for r in rolls:
+                if 1 <= r["number"] <= 11:
+                    r["value"] = round(table["values"][r["number"] - 1] * boost(r), 2)
+            fitted = max((r for r in rolls if ((r.get("potency") or {}).get("roll") or {}).get("likely") is not None),
+                         key=lambda r: r["share"], default=None)
+            if fitted:   # the Corsair's Roll+ (and whether the job bonus was there), from a measured Chaos Roll
+                plus, job = fitted["potency"]["roll"]["likely"], fitted["potency"]["roll"].get("job_bonus")
+                extra = table["plus"] * plus + ((table["job"][1] if table["job"] and job else 0))
+                merged["effect"]["measured"] = {"plus": plus, "job_bonus": bool(job), "average": sum(
+                    r["share"] * (table["values"][r["number"] - 1] + extra) * boost(r) for r in rolls if 1 <= r["number"] <= 11)}
+        rest.append(merged)
+    return rest
+
+
 def conditions(rows, profile=None):
     """rows: a player's own hits on one monster. Shares are of those hits."""
     hits = [r for r in rows if r.get("kind") in ("ws", "melee", "melee_miss")]
@@ -150,6 +199,7 @@ def conditions(rows, profile=None):
             entry["potency"] = {"stat": "Attack", "value": round(value, 1), "unit": "%",
                                 "roll": roll_tier(name, value), "fury": fury_tier(name, value)}
         out_buffs.append(entry)
+    out_buffs = _merge_rolls(out_buffs, with_buffs)
     out_buffs.sort(key=lambda b: (order[b["kind"]], -b["share"], b["name"]))
     aria = _aria(out_buffs)
     out_tags = []
