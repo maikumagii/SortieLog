@@ -1804,6 +1804,7 @@ local function handle_action_message(actor_id, target_id, message_id, param_1)
     if MSG_DEFEAT[message_id] then
         state.mob_tags[target_id] = nil
         state.ws_history[target_id] = nil
+        state.mob_level[target_id], state.level_checked[target_id] = nil, nil   -- its id comes back on a new monster
         for caster, geo in pairs(state.geo) do
             if geo.mob_id == target_id then state.geo[caster] = nil end
         end

@@ -15,6 +15,7 @@ see how many rows would change first.
 import argparse
 import os
 import sys
+from collections import defaultdict
 from datetime import datetime
 
 from .families import base_name
@@ -25,35 +26,42 @@ from .variants import LEVEL_ZONES
 TARGET_KINDS = ["melee", "melee_miss", "ws", "ws_miss", "ws_other", "ranged", "ranged_miss", "party_melee",
                 "party_damage", "party_taken", "party_action", "status_on", "status_off", "state"]
 SET_BY_ADMIN = "(set by admin)"
+RENEW_SECONDS = 1800   # a reading again this long after the last one, well inside the hour one reaches
 
 
 def set_level(store, run, level, target=None):
     """Says every Temenos or Apollyon monster in a run (or only those named `target`) was at
-    `level`, as if each had been /checked: one 'mob_level' reading per monster, just before its
-    first row, so all of its rows take it. Readings set this way before are replaced.
-    run: a run's link or slug. Returns how many monsters it was set for."""
+    `level`, as if each had been /checked: a 'mob_level' reading just before a monster's first
+    row, and again wherever that monster id turns up after a while (ids are reused as monsters
+    respawn, and a reading only reaches an hour), so all of its rows take it. Readings set this
+    way before are replaced. run: a run's link or slug. Returns how many monsters it was set for."""
     found = store.run_for_slug(run.rstrip("/").rsplit("/", 1)[-1])
     if not found:
         raise SystemExit(f"no run has the link {run!r}")
     uploader, run_id = found
     session = run_id.partition("~")[0]
-    first = {}
+    rows = defaultdict(list)
     for row in store.run_rows(TARGET_KINDS, uploader, run_id):
         if (row.get("target_id") and row.get("t") is not None and LEVEL_ZONES.search(row.get("zone") or "")
-                and (target is None or row.get("target", "").lower() == target.lower())):
-            mob = row["target_id"]
-            if mob not in first or row["t"] < first[mob]["t"]:
-                first[mob] = row
+                and (target is None or (row.get("target") or "").lower() == target.lower())):
+            rows[row["target_id"]].append(row)
+    readings = []
+    for mob, seen in rows.items():
+        last = None
+        for row in sorted(seen, key=lambda r: r["t"]):
+            if last is None or row["t"] - last > RENEW_SECONDS:
+                readings.append({"kind": "mob_level", "t": row["t"] - 0.001, "zone": row["zone"], "session": session,
+                                 "target": row["target"], "target_id": mob, "actor": SET_BY_ADMIN, "is_me": 0,
+                                 "detail": str(level)})
+                last = row["t"]
     with store._write:
-        for mob in first:
+        for mob in rows:
             store._conn.execute("DELETE FROM events WHERE uploader = ? AND session = ? AND kind = 'mob_level' "
                                 "AND target_id = ? AND actor = ?", [uploader, session, mob, SET_BY_ADMIN])
         store._conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
         store._conn.commit()
-    store.insert([{"kind": "mob_level", "t": row["t"] - 0.001, "zone": row["zone"], "session": session,
-                   "target": row["target"], "target_id": mob, "actor": SET_BY_ADMIN, "is_me": 0, "detail": str(level)}
-                  for mob, row in first.items()], uploader)
-    return len(first), uploader, run_id
+    store.insert(readings, uploader)
+    return len(rows), uploader, run_id
 
 
 def _time(text):

@@ -265,6 +265,7 @@ def test_an_admin_can_say_what_level_a_temenos_run_was(tmp_path):
     from sortielog.admin import main
     now, path = time.time(), str(tmp_path / "a.db")
     rows = [dict(swing(i, t=now + i), zone="Temenos", target="Temenos Euvhi", target_id=77) for i in range(4)]
+    rows += [dict(swing(20 + i, t=now + 4000 + i), zone="Temenos", target="Temenos Euvhi", target_id=77) for i in range(3)]   # respawned, same id
     rows.append(dict(swing(9, t=now + 9), zone="Temenos", kind="party_melee", is_me=0, actor="Valsur", target="Temenos Aern",
                      target_id=78, damage=900, crit=0, detail="swings=3;hits=3;best=400;seconds=5"))
     with TestClient(app_module.create_app(db_path=path, udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
