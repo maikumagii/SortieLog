@@ -14,7 +14,7 @@
   --bad: #ee7b7b;
   --info: #6d9bf5;
   --chart-2: #b8862f;
-  --chart-3: #2f9e8f;
+  --chart-3: #5aa9e6;   /* blue: green and red are kept for Healing and Damage Taken */
   --radius: 10px;
   color-scheme: dark;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -35,7 +35,7 @@
   --bad: #c94a4a;
   --info: #3b6fd9;
   --chart-2: #b7791f;
-  --chart-3: #0f9486;
+  --chart-3: #2b6cb0;
   color-scheme: light;
 }
 
@@ -378,6 +378,13 @@ details.trash .trash-list .card { background: var(--surface-2); }
 .damage .dview { padding: .1rem 0 .25rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; font: inherit; color: var(--muted); cursor: pointer; white-space: nowrap; }
 .damage .dview:hover:not(:disabled) { color: var(--text); }
 .damage .dview.on { color: var(--text); border-bottom-color: var(--accent); }
+/* Healing is always green and Damage Taken always red; neither colour is used for damage dealt. */
+.damage .dview.on[data-focus="heal"] { border-bottom-color: var(--good); }
+.damage .dview.on[data-focus="taken"] { border-bottom-color: var(--bad); }
+.damage .fill.heal { background: var(--good); }
+.damage .fill.taken { background: var(--bad); }
+.fight table.mini td:nth-child(3), .fight table.mini th:nth-child(3), .theirs .total-taken { color: var(--bad); }
+.fight table.mini td:nth-child(4), .fight table.mini th:nth-child(4), .theirs .total-healed { color: var(--good); }
 .damage .dview:disabled { opacity: .45; cursor: default; }
 .resist { display: grid; grid-template-columns: 1fr 1fr; gap: 1.4rem; align-items: start; }
 @media (max-width: 560px) { .resist { grid-template-columns: 1fr; gap: .8rem; } }

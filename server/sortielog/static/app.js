@@ -533,8 +533,8 @@ const FOCUS = {
   melee: { label: "Melee", cls: "melee", value: (p) => p.melee_damage },
   other: { label: "Magic, Pets, Skillchains", cls: "other", value: (p) => p.other_damage },
   // Not damage dealt: what each character healed, and what each one took. These read the whole run.
-  heal: { label: "Healing", support: "healing", value: (p) => p.healed },
-  taken: { label: "Damage Taken", support: "taken", value: (p) => p.damage },
+  heal: { label: "Healing", support: "healing", cls: "heal", value: (p) => p.healed },
+  taken: { label: "Damage Taken", support: "taken", cls: "taken", value: (p) => p.damage },
 };
 const TYPE_NAMES = { physical: "Physical", magic: "Magic", breath: "Breath", uncategorized: "Uncategorized" };
 const OUTCOME_NAMES = { evaded: "Evaded", parried: "Parried", blocked: "Blocked (Lands for Less)", shadows: "Absorbed by Shadows", anticipated: "Anticipated", countered: "Countered", intimidated: "Intimidated" };
@@ -891,10 +891,10 @@ async function runPage(token, slug) {
   const drawParty = (item) => {
     // The fight as the party had it, shown in full: what everyone dealt, took and healed.
     const rows = fightRows(item.label, fightData), total = (key) => rows.reduce((n, r) => n + r[key], 0);
-    const line = [["Dealt", total("dealt")], ["Taken", total("taken")], ["Healed", total("healed")]]
-      .filter(([, v]) => v).map(([label, v]) => `${num(v)} ${label}`).join(" · ");
+    const line = [["Dealt", total("dealt"), ""], ["Taken", total("taken"), "total-taken"], ["Healed", total("healed"), "total-healed"]]
+      .filter(([, v]) => v).map(([label, v, cls]) => `<span class="${cls}">${num(v)} ${label}</span>`).join(" · ");
     const html = `<div class="card monster theirs"><div class="monster-head"><h3><a class="link" href="${monsterHref(item.name)}">${esc(item.name)}</a></h3>
-        <span class="spacer"></span><span class="muted small">${esc(line)}</span></div>
+        <span class="spacer"></span><span class="muted small">${line}</span></div>
       <div class="monster-body">${fightTable(item.label, fightData)}</div></div>`;
     if (item.text !== html) { item.slot.innerHTML = html; item.text = html; item.entries = []; }
   };
