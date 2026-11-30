@@ -225,3 +225,14 @@ def test_the_group_card_can_be_narrowed_to_the_bosses_or_the_bosses_and_nms(tmp_
         assert sets["bosses"]["monsters"] == ["Ghatjot"] and sets["bosses"]["group"]["total"] == 300000
         assert sets["bosses_nms"]["group"]["total"] == 320000
         assert sets["bosses"]["support"]["healing"]["total"] == 900   # healed during the Ghatjot fight
+
+
+def test_box_step_lowers_def_by_its_published_amount_not_a_measured_one():
+    from sortielog.advice import build_profiles, defense_now
+    result = {"targets": [{"target": "Aita", "def": {"value": 1000}, "eva": {}}],
+              "def_fits": [{"target": "Aita", "status": "estimate", "folded": [],
+                            "effects": [{"tag": "Box Step lv6", "pct": -5.5}, {"tag": "Angon", "pct": -18.0}]}]}
+    profile = build_profiles(result)["Aita"]
+    assert profile["def_effects"] == {"Angon": -18.0}   # the measured -5.5% for Box Step lv6 is set aside
+    assert defense_now(profile, ["Box Step lv6"])[0] == 850.0     # 5% at level 1, 2% more each level: 15%
+    assert defense_now(profile, ["Box Step lv10"])[0] == 770.0

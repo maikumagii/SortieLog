@@ -32,7 +32,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.9.0'
+_addon.version = '0.9.1'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -172,8 +172,8 @@ local WALL_WINDOW = 6
 -------------------------------------------------------------------------------
 
 local DEFAULT_RULES = [==[
-rules	3
-addon	0.9.0	0.7.0
+rules	4
+addon	0.9.1	0.7.0
 num	tally_seconds	30
 set	damage	1,2,67,77,110,157,185,187,197,227,252,264,265,274,281,317,352,353,379,413,522,576,577,648,650,736,747,748,749,802,803
 set	added_damage	161,163,229
@@ -186,7 +186,7 @@ map	skillchain_name	288=Light;289=Darkness;290=Gravitation;291=Fragmentation;292
 names	magic_ws	Sanguine Blade;Seraph Blade;Red Lotus Blade;Burning Blade;Shining Blade;Uriel Blade;Aeolian Edge;Cyclone;Gust Slash;Energy Drain;Energy Steal;Cataclysm;Earth Crusher;Rock Crusher;Starburst;Sunburst;Shining Strike;Seraph Strike;Flash Nova;Vidohunir;Garland of Bliss;Omniscience;Myrkr;Starlight;Moonlight;Herculean Slash;Freezebite;Frostbite;Shadow of Death;Dark Harvest;Infernal Scythe;Primal Rend;Cloudsplitter;Thunder Thrust;Raiden Thrust;Blade: Ei;Blade: Yu;Blade: Teki;Blade: To;Blade: Chi;Tachi: Jinpu;Tachi: Goten;Tachi: Kagero;Tachi: Koki;Leaden Salute;Wildfire;Hot Shot;Trueflight;Flaming Arrow;Atonement;Tartarus Torpor;Dagan
 map	ja_seconds	Saboteur=60;Bolster=180;Blaze of Glory=60;Entrust=60;Ecliptic Attrition=60;Marcato=60;Soul Voice=180;Crooked Cards=60
 map	dot_seconds	Dia=60;Dia II=120;Dia III=180;Diaga=60
-map	def_down	Dia=-10.15625;Dia II=-15.234375;Dia III=-20.3125;Diaga=-10.15625;Light Shot=-2.734375
+map	def_down	Dia=-10.15625;Dia II=-15.234375;Dia III=-20.3125;Diaga=-10.15625;Light Shot=-2.734375;Box Step lv1=-5;Box Step lv2=-7;Box Step lv3=-9;Box Step lv4=-11;Box Step lv5=-13;Box Step lv6=-15;Box Step lv7=-17;Box Step lv8=-19;Box Step lv9=-21;Box Step lv10=-23
 map	gear_text	pdl=Physical damage limit ?%+(%d+)%%
 names	gear_conditions	Aftermath;Domain Invasion;Besieged;Pet;Automaton;Avatar;Wyvern;Luopan;Latent effect;Campaign;Dynamis;Reives
 context	zone	flags	job	buffs	attack	accuracy	acc_sub	weapon	main_weapon	main_dmg	sub_weapon	sub_dmg	gear
@@ -1708,6 +1708,21 @@ local function handle_action(act)
                 end
             end
             named.add(named.id('Attack Boost'), label)
+        elseif spell and me then
+            -- Haste II, Flurry II, Refresh III...: the game shows the buff by its plain name (Haste),
+            -- so it's named after the spell that put it on you (a plain Haste after a Haste II names it
+            -- back). Only a spell named after the buff itself, so an unrelated spell (Erratic
+            -- Flutter) doesn't rename it.
+            for _, target in ipairs(act.targets) do
+                if target.id == me.id then
+                    for _, action in ipairs(target.actions or {}) do
+                        local status, applied = status_change(action.message, action.param)
+                        if status and applied and (name == status or name:sub(1, #status + 1) == status .. ' ') then
+                            named.add(action.param, name)
+                        end
+                    end
+                end
+            end
         end
         for _, target in ipairs(act.targets) do
             local mob = monster_target(target.id)

@@ -95,7 +95,9 @@ def build_profiles(result):
         for fit in fits_def:
             if fit["target"] == name and fit.get("effects") is not None and fit.get("status", "").startswith(
                     ("estimate", "near cap")):
-                def_effects = {x["tag"]: x["pct"] for x in fit["effects"]}
+                # A debuff with a published strength (Dia's tiers, Light Shot, each Box Step level) uses
+                # that, not what the fit measured: the fit only guesses at what the game fixes.
+                def_effects = {x["tag"]: x["pct"] for x in fit["effects"] if _matches(x["tag"], DEF_DOWN) is None}
                 folded = fit.get("folded", [])
                 break
         eva_effects = {}
@@ -173,8 +175,8 @@ def defense_now(profile, tags, variable=None):
     """DEF with the debuffs in tags up: (DEF, tags not counted).
 
     A debuff measured on this monster uses that measurement. Otherwise one with a fixed strength
-    (Dia's tiers, and Light Shot, which only adds to a Dia that's up) uses DEF_DOWN, its known
-    flat value. variable(tag): the strength of a variable debuff at that
+    (Dia's tiers, Light Shot, which only adds to a Dia that's up, and each Box Step level) uses
+    DEF_DOWN, its known flat value. Profiles leave those out of their measurements. variable(tag): the strength of a variable debuff at that
     moment, or None. Tags already folded into the base DEF are skipped."""
     effects = profile.get("def_effects") or {}
     folded = set(profile.get("base_includes") or [])
