@@ -150,3 +150,30 @@ def test_a_run_where_only_the_party_fought_is_listed(tmp_path):
         assert run["swings"] == 0 and run["party"] == 1 and run["targets"] == ["Locus Dire Bat"]
         overview = client.get("/api/report/overview", params={"run": run["slug"]}).json()
         assert [p["player"] for p in overview["group"]["players"]] == ["Valsur"]   # and its page shows what they did
+
+
+def test_a_monster_only_the_party_fought_is_in_the_run(tmp_path):
+    now = time.time()
+    rows = [swing(i, t=now + i) for i in range(3)]
+    rows.append(dict(swing(10, t=now + 10), kind="party_melee", is_me=0, actor="Valsur", target="Aita", damage=9000, crit=3,
+                     detail="swings=20;hits=16;best=900;seconds=30"))
+    rows.append(dict(swing(11, t=now + 11), kind="party_taken", target="Aita", damage=400, crit=0,
+                     detail="source=ability;swings=1;hits=1;best=400;seconds=0;name=Flashflood"))
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "a.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        overview = client.get("/api/report/overview", params={"uploader": "kalali", "session": "s~1"}).json()
+        assert {m["name"]: m.get("yours", True) for m in overview["monsters"]} == {"Locus Dire Bat": True, "Aita": False}
+        assert overview["group"]["targets"]["Aita"]["total"] == 9000
+
+
+def test_a_run_where_you_only_healed_says_who_and_when(tmp_path):
+    now = time.time()
+    rows = [dict(swing(0, t=now), kind="party_heal", damage=900, crit=0, target=None, target_id=None,
+                 detail="source=magic;swings=1;hits=1;best=900;seconds=0;name=Cure IV;to=Xismal"),
+            dict(swing(1, t=now + 1), kind="party_melee", is_me=0, actor="Valsur", target="Aita", damage=9000, crit=3,
+                 detail="swings=20;hits=16;best=900;seconds=30")]
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "q.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        overview = client.get("/api/report/overview", params={"uploader": "kalali", "session": "s~1"}).json()
+        assert overview["player"] == "Kalali" and overview["support"]["healing"]["total"] == 900
+        assert [m["name"] for m in overview["monsters"]] == ["Aita"]

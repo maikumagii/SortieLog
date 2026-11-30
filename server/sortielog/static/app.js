@@ -567,7 +567,7 @@ function supportView(focus, data) {
       (p.monsters.length > 1 ? subhead("By Monster") + miniTable(["Monster", "Damage", "Share"], p.monsters.map((m) => [m.name, num(m.damage), pctOf(m.damage, p.damage)])) : ""),
   };
 }
-// Per Second is remembered in this browser; the tab isn't, so every run opens on Total (or Healing, if that was mostly what you did).
+// Per Second is remembered in this browser; the tab isn't, so every run opens on Total.
 const damageView = { focus: "all", perSecond: !!(store.get("slog-damage") || {}).perSecond };
 
 // The extra columns for the source in focus: [width, heading, cell(player)].
@@ -683,12 +683,7 @@ function groupNote(group) {
 // Draws the card into `el` and keeps it there: clicks change what's shown without losing the
 // monster picked or the player opened, and new data (a live run) redraws in place.
 function mountDamage(el, group, grow, support) {
-  // A run just opened (a live redraw keeps the tab): on Healing when you healed more than you dealt.
-  if (!el.damageState) {
-    const yours = (list, value) => (list || []).filter(isMine).reduce((n, p) => n + value(p), 0);
-    const healed = yours(support && support.healing && support.healing.players, (p) => p.healed);
-    damageView.focus = healed > yours(group && group.players, (p) => p.damage) ? "heal" : "all";
-  }
+  if (!el.damageState) damageView.focus = "all";   // a run just opened (a live redraw keeps the tab)
   const state = el.damageState || (el.damageState = { monster: "", open: undefined });
   state.group = group; state.support = support;
   const has = (group && group.players.length) || (support && (support.healing.players.length || support.taken.players.length));
@@ -800,7 +795,7 @@ async function runPage(token, slug) {
       const el = document.createElement("details");
       el.className = "card trash";
       el.innerHTML = `<summary><div class="monster-head"><h3>Trash</h3><span class="muted small nowrap" data-count></span><span class="spacer"></span><span class="muted small more"></span></div></summary><div class="list trash-list"></div>`;
-      el.addEventListener("toggle", () => { if (el.open) el.members.filter((m) => !m.requested).forEach((m) => loadMonster(m.name)); });
+      el.addEventListener("toggle", () => { if (el.open) el.members.filter((m) => !m.requested && !m.party).forEach((m) => loadMonster(m.name)); });
       blocks.set(key, el);
     }
     const el = blocks.get(key), list = el.querySelector(".trash-list");
@@ -808,7 +803,7 @@ async function runPage(token, slug) {
     const damage = trash.reduce((total, m) => total + (m.damage || 0), 0);
     el.querySelector("[data-count]").textContent = `${num(trash.length)} Monster${trash.length === 1 ? "" : "s"}${damage ? ` · ${compact(damage)} Damage` : ""}`;
     trash.forEach((m, i) => { if (list.children[i] !== m.slot) list.insertBefore(m.slot, list.children[i] || null); });
-    if (el.open) trash.filter((m) => !m.requested).forEach((m) => loadMonster(m.name));
+    if (el.open) trash.filter((m) => !m.requested && !m.party).forEach((m) => loadMonster(m.name));
     return el;
   };
   const reorder = () => {
@@ -868,6 +863,14 @@ async function runPage(token, slug) {
     }
     return monsters.get(name);
   };
+  // A monster only the rest of the party fought: what they dealt it and what it did to you, no card of yours.
+  const drawParty = (item) => {
+    const html = `<div class="card monster theirs"><div class="monster-head"><h3><a class="link" href="${monsterHref(item.name)}">${esc(item.name)}</a></h3>
+        <span class="spacer"></span><span class="muted small">${item.dealt ? `The Party Dealt ${num(item.dealt)}` : ""}</span></div>
+      <div class="row" style="margin-top:.35rem"><span class="verdict muted">You Didn't Hit It</span><span class="spacer"></span>
+        <span class="muted small">${item.taken ? `You Took ${num(item.taken)}` : ""}</span></div></div>`;
+    if (item.text !== html) { item.slot.innerHTML = html; item.text = html; item.entries = []; }
+  };
   const loadMonster = async (name) => {
     const item = ensure(name);
     item.requested = true;
@@ -899,6 +902,7 @@ async function runPage(token, slug) {
       item.slot.querySelectorAll(":scope > .jobline").forEach((line) => line.remove());
       if (b && !b.error && data.entries.length) item.slot.insertAdjacentHTML("afterbegin", progressLine(b, "Updating with your newest hits"));
     };
+    if (!data.entries.length && item.party) { drawParty(item); return; }   // asked for before the overview said whose it was
     const text = JSON.stringify(data.entries);
     if (text === item.text) { mark(); return; }   // nothing new for this monster: leave its card (and whether it's open) alone
     const open = new Set([...item.slot.querySelectorAll("details.monster[open]")].map((card) => card.dataset.label));
@@ -939,7 +943,7 @@ async function runPage(token, slug) {
       }
     }
     expected = [...new Set(overview.monsters.map((m) => m.name))];
-    if (!overview.rows) { $("r-sub").textContent = "Nothing of yours was logged in this run."; return; }
+    if (!overview.player) { $("r-sub").textContent = "Nothing of yours was logged in this run."; return; }
     lastEnd = overview.end;
     head(overview.zones, overview.player, overview.job, overview.start, overview.end);
     const food = foodLine(overview.food);
@@ -951,9 +955,15 @@ async function runPage(token, slug) {
       item.end = Math.max(item.end ?? 0, m.end);
       item.role = m.role || null; item.section = m.section || null;
       item.damage += ((overview.group && overview.group.targets[m.target]) || {}).total || 0;
+      if (m.yours === false) {
+        const me = ((overview.support && overview.support.taken.players) || []).find((p) => p.me);
+        item.party = true; item.dealt = item.damage;
+        item.taken = ((me && me.monsters.find((x) => x.name === m.name)) || {}).damage || 0;
+        drawParty(item);
+      }
     });
     // Bosses, and everything in a run that isn't grouped, load now; trash waits until its block is opened.
-    monsters.forEach((item) => { if (!item.requested && item.role !== "trash") loadMonster(item.name); });
+    monsters.forEach((item) => { if (!item.requested && !item.party && item.role !== "trash") loadMonster(item.name); });
     reorder();
     drawTop();
   };
@@ -971,7 +981,7 @@ async function runPage(token, slug) {
   every(20000, () => {
     if (token !== renderToken || Date.now() / 1000 - lastEnd > 900) return;
     loadOverview();
-    monsters.forEach((item) => { if (item.requested) loadMonster(item.name); });
+    monsters.forEach((item) => { if (item.requested && !item.party) loadMonster(item.name); });
   });
 }
 

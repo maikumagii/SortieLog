@@ -355,6 +355,11 @@ def extend_run(prep, new_rows, profiles, foods=None, gear_pdl=None):
     return _finish(raw, rows, multi, foods, gear_pdl)
 
 
+# What the party's own rows say was fought: weapon skills (anyone's), the others' melee and other
+# damage, and damage taken from a monster.
+PARTY_KINDS = ("ws", "ws_miss", "party_melee", "party_damage", "party_taken")
+
+
 def _finish(raw, rows, multi, foods, gear_pdl):
     eaten = foods_eaten(rows, foods or {})
     for row in rows:
@@ -363,13 +368,22 @@ def _finish(raw, rows, multi, foods, gear_pdl):
     by_target = defaultdict(list)
     for row in mine:
         by_target[target_label(row, multi)].append(row)
+    # Monsters only the rest of the party fought (a healer may never hit one): listed, with no card of yours.
+    theirs = defaultdict(list)
+    for row in rows:
+        if row.get("target") and row.get("t") and row.get("kind") in PARTY_KINDS:
+            label = target_label(row, multi)
+            if label not in by_target:
+                theirs[label].append(row)
+    # Who and when: from your hits, or from anything of yours when you never hit a monster.
+    own = mine or [r for r in rows if r.get("is_me") and r.get("t")]
     head = {}
-    if mine:
-        head = dict(player=Counter(r.get("actor") for r in mine).most_common(1)[0][0],
-                    job=Counter(r.get("job") for r in mine if r.get("job")).most_common(1)[0][0] if any(r.get("job") for r in mine) else None,
-                    start=min(r["t"] for r in mine if r.get("t")), end=max(r["t"] for r in mine if r.get("t")),
-                    zones=[z for z, _ in Counter(r.get("zone") for r in mine if r.get("zone")).most_common()])
-    return {"raw": raw, "rows": rows, "mine": mine, "multi": multi, "food": eaten, "by_target": by_target, "head": head}
+    if own:
+        head = dict(player=Counter(r.get("actor") for r in own).most_common(1)[0][0],
+                    job=Counter(r.get("job") for r in own if r.get("job")).most_common(1)[0][0] if any(r.get("job") for r in own) else None,
+                    start=min(r["t"] for r in own if r.get("t")), end=max(r["t"] for r in own if r.get("t")),
+                    zones=[z for z, _ in Counter(r.get("zone") for r in own if r.get("zone")).most_common()])
+    return {"raw": raw, "rows": rows, "mine": mine, "multi": multi, "food": eaten, "by_target": by_target, "theirs": theirs, "head": head}
 
 
 def run_overview(prep):
@@ -381,7 +395,10 @@ def run_overview(prep):
                          "weapon_skills": sum(1 for r in group if r["kind"] == "ws"),
                          "swings": sum(1 for r in group if r["kind"] in ("melee", "melee_miss"))}
                         for label, group in prep["by_target"].items()]}
-    if prep["mine"]:
+    out["monsters"] += [{"target": label, "name": group[0].get("target"), "start": min(r["t"] for r in group),
+                         "end": max(r["t"] for r in group), "weapon_skills": 0, "swings": 0, "yours": False}
+                        for label, group in prep.get("theirs", {}).items()]
+    if prep["head"]:
         out["food"] = prep["food"]
         out.update(prep["head"])
         # In a Dynamis or Sortie run, which monsters are bosses, which are trash, and which wave each was in.
