@@ -716,22 +716,28 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         return dict(built, status="fitting" if result is None else "ok", fitting=fit_status(store))
 
     def with_damage_types(store, overview):
-        """Sorts each character's damage taken into physical, magic, breath and uncategorized.
-        Done as the overview is served, not saved with it, so a type learned later shows at once."""
+        """Sorts each character's damage taken into physical, magic, breath and uncategorized, for
+        the run and for each fight. Done as the overview is served, not saved with it, so a type
+        learned later shows at once."""
         support = overview.get("support")
         if not support:
             return overview
         known = {name: found for name, (_, found) in store.saved_all("ability").items()}
-        players = []
-        for p in support["taken"]["players"]:
-            by_type = dict.fromkeys(DAMAGE_TYPES, 0)
-            attacks = []
-            for attack in p["attacks"]:
-                kind = damage_type(attack["source"], attack["name"], known)
-                by_type[kind] += attack["damage"]
-                attacks.append(dict(attack, type=kind))
-            players.append(dict(p, attacks=attacks, by_type=by_type))
-        return dict(overview, support=dict(support, taken=dict(support["taken"], players=players)))
+
+        def typed(taken):
+            players = []
+            for p in taken["players"]:
+                by_type = dict.fromkeys(DAMAGE_TYPES, 0)
+                attacks = []
+                for attack in p["attacks"]:
+                    kind = damage_type(attack["source"], attack["name"], known)
+                    by_type[kind] += attack["damage"]
+                    attacks.append(dict(attack, type=kind))
+                players.append(dict(p, attacks=attacks, by_type=by_type))
+            return dict(taken, players=players)
+
+        fights = {label: dict(fight, taken=typed(fight["taken"])) for label, fight in (overview.get("fights") or {}).items()}
+        return dict(overview, support=dict(support, taken=typed(support["taken"])), fights=fights)
 
     @app.get("/api/report/overview")
     def report_overview(request: Request, run: str | None = None, uploader: str | None = None, session: str | None = None):

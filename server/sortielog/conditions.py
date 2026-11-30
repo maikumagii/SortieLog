@@ -436,6 +436,37 @@ def group_support(rows):
             "healing": {"players": sorted(healed, key=lambda p: -p["healed"]), "total": sum(p["healed"] for p in healed)}}
 
 
+def fight_support(rows, label=lambda row: row.get("target")):
+    """Healing and damage taken for each monster's fight, as group_support has them for the run.
+    Damage taken names its monster. Healing doesn't, so it goes to every fight it happened during:
+    from the first row about the monster to the last (a party total covers a stretch of time, so it
+    counts when that stretch overlaps the fight). Returns {label: {"start", "end", "taken", "healing"}}."""
+    def stretch(r):
+        try:
+            return float(_detail(r).get("seconds", 0)) if r.get("kind") in ("party_melee", "party_damage", "party_taken", "party_heal") else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+    spans, taken = {}, defaultdict(list)
+    for r in rows:
+        if not r.get("target") or r.get("t") is None or r.get("kind") not in FIGHT_KINDS:
+            continue
+        key = label(r)
+        span = spans.setdefault(key, [r["t"] - stretch(r), r["t"]])
+        span[0], span[1] = min(span[0], r["t"] - stretch(r)), max(span[1], r["t"])
+        if r["kind"] == "party_taken":
+            taken[key].append(r)
+    heals = [r for r in rows if r.get("kind") == "party_heal" and r.get("t") is not None]
+    empty = {"taken": {"players": [], "total": 0}, "healing": {"players": [], "total": 0}}
+    out = {}
+    for key, (start, end) in spans.items():
+        during = [r for r in heals if r["t"] >= start and r["t"] - stretch(r) <= end]
+        out[key] = dict(group_support(taken[key] + during) or empty, start=start, end=end)
+    return out
+
+
+FIGHT_KINDS = ("ws", "ws_miss", "melee", "melee_miss", "party_melee", "party_damage", "party_taken")
+
+
 def loadouts(rows, player=None):
     """rows: a player's own weapon skills and swings across their runs (Accuracy already filled in)."""
     groups = defaultdict(list)

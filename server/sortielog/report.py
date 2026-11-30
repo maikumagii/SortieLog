@@ -19,7 +19,7 @@ from statistics import median
 from .advice import CAP_MARGIN, DEFAULT_MODES, MAGIC_WS, _matches, defense_now
 from .events import classify
 from .foods import foods_eaten
-from .conditions import conditions, group_damage, group_support
+from .conditions import conditions, fight_support, group_damage, group_support
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS
 from .model import (DEF_PATTERNS, DOT_SECONDS, FILL_WINDOW, PDIF_CAP, eva_offset, fill_accuracy, infer_cast_debuffs,
                     relevant_tags)
@@ -403,6 +403,7 @@ def run_overview(prep):
         out.update(prep["head"])
         # In a Dynamis or Sortie run, which monsters are bosses, which are trash, and which wave each was in.
         out["support"] = group_support(prep["rows"])
+        out["fights"] = fight_support(prep["rows"], lambda r: target_label(r, prep["multi"]))
         out["event"] = classify((prep["head"].get("zones") or [None])[0], out["monsters"])
     return out
 

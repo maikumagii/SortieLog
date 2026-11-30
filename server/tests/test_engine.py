@@ -177,3 +177,17 @@ def test_a_run_where_you_only_healed_says_who_and_when(tmp_path):
         overview = client.get("/api/report/overview", params={"uploader": "kalali", "session": "s~1"}).json()
         assert overview["player"] == "Kalali" and overview["support"]["healing"]["total"] == 900
         assert [m["name"] for m in overview["monsters"]] == ["Aita"]
+
+
+def test_each_fight_has_the_healing_done_during_it_and_the_damage_taken_from_it():
+    from sortielog.conditions import fight_support
+    heal = lambda t, amount: {"kind": "party_heal", "t": t, "actor": "Kalali", "is_me": 1, "damage": amount,
+                              "detail": "source=magic;hits=1;best=900;seconds=0;name=Cure IV;to=Xismal"}
+    rows = [{"kind": "party_melee", "t": 130, "target": "Aita", "actor": "Valsur", "damage": 9000, "detail": "seconds=30"},
+            {"kind": "party_taken", "t": 120, "target": "Aita", "actor": "Kalali", "is_me": 1, "damage": 400,
+             "detail": "source=ability;swings=1;hits=1;best=400;seconds=0;name=Flashflood"},
+            {"kind": "melee", "t": 500, "target": "Ghatjot", "actor": "Kalali", "is_me": 1, "damage": 300},
+            heal(110, 900), heal(300, 700)]   # one during Aita; one between the fights, in neither
+    fights = fight_support(rows)
+    assert fights["Aita"]["healing"]["total"] == 900 and fights["Aita"]["taken"]["total"] == 400
+    assert fights["Ghatjot"]["healing"]["total"] == 0 and fights["Ghatjot"]["taken"]["players"] == []

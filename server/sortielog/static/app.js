@@ -621,6 +621,25 @@ function damageDetail(p, focus, view, group, whole) {
     (dealt.length > 1 ? subhead("Most Damage Dealt To") + miniTable(["Monster", "Damage", "Share"], dealt.map(([name, damage]) => [name, num(damage), pctOf(damage, p.damage)])) : "");
 }
 
+// Each player's part in one monster's fight: what they dealt it, took from it and healed during it.
+function fightRows(label, data) {
+  const fight = (data.fights || {})[label], rows = new Map();
+  const add = (p, key, value) => {
+    const row = rows.get(p.player) || { player: p.player, mine: false, dealt: 0, taken: 0, healed: 0 };
+    row[key] += value || 0; row.mine = row.mine || p.me || isMine(p); rows.set(p.player, row);
+  };
+  (((data.group || {}).targets || {})[label] || { players: [] }).players.forEach((p) => add(p, "dealt", p.damage));
+  if (fight) { fight.taken.players.forEach((p) => add(p, "taken", p.damage)); fight.healing.players.forEach((p) => add(p, "healed", p.healed)); }
+  return [...rows.values()].sort((x, y) => y.dealt - x.dealt || y.healed - x.healed || y.taken - x.taken);
+}
+function fightTable(label, data) {
+  const rows = fightRows(label, data), fight = (data.fights || {})[label];
+  if (!rows.length) return "";
+  const cell = (v) => (v ? num(v) : "–");
+  return `<div class="fight">${subhead(`The Party${fight ? ` · ${duration(Math.max(fight.end - fight.start, 1)).replace("min", "Min")}` : ""}`)}` +
+    miniTable(["Player", "Dealt", "Taken", "Healed"], rows.map((r) => [r.mine ? `${r.player} (You)` : r.player, cell(r.dealt), cell(r.taken), cell(r.healed)])) + "</div>";
+}
+
 // Yours, whoever logged the run.
 const isMine = (p) => (account.accounts ? account.characters.includes(p.player) : p.me);
 
@@ -631,9 +650,13 @@ function damageCard(group, state) {
   const usable = { all: group !== none, ws: group !== none, melee: !!group.melee_logged, other: group.players.some((p) => p.other_damage > 0),
                    heal: !!(support.healing && support.healing.players.length), taken: !!(support.taken && support.taken.players.length) };
   const focus = usable[damageView.focus] ? damageView.focus : usable.all ? "all" : usable.taken ? "taken" : "heal";
-  const side = FOCUS[focus].support ? supportView(focus, support[FOCUS[focus].support]) : null;
-  const whole = !!side || !state.monster || !group.targets[state.monster];
-  const view = side ? Object.assign({ fight_seconds: group.fight_seconds, minutes: group.minutes }, support[FOCUS[focus].support]) : whole ? group : group.targets[state.monster];
+  // Healing and Damage Taken follow the monster picked too: what happened during that fight.
+  const fight = state.monster ? (state.fights || {})[state.monster] : null;
+  const from = fight || support;
+  const side = FOCUS[focus].support ? supportView(focus, from[FOCUS[focus].support]) : null;
+  const whole = side ? !fight : !state.monster || !group.targets[state.monster];
+  const view = side ? Object.assign({ fight_seconds: fight ? Math.max(fight.end - fight.start, 1) : group.fight_seconds, minutes: group.minutes }, from[FOCUS[focus].support])
+    : whole ? group : group.targets[state.monster];
   const value = FOCUS[focus].value, seconds = view.fight_seconds || view.minutes * 60;
   const players = view.players.slice().sort((x, y) => value(y) - value(x));
   if (state.open === undefined) state.open = (players.find(isMine) || {}).player || null;   // yours starts open, until you close it
@@ -650,14 +673,15 @@ function damageCard(group, state) {
   // Bars are part of their row: clicking anywhere on it opens the player (the tabs switch what's shown).
   const bar = (p) => focus !== "all" ? `<div class="track"><div class="fill ${FOCUS[focus].cls || "plain"}" style="width:${(value(p) / max) * 100}%"></div></div>`
     : `<div class="track">${["ws", "melee", "other"].map((id) => (FOCUS[id].value(p) > 0 ? `<div class="fill ${id}" title="${FOCUS[id].label}: ${num(FOCUS[id].value(p))}" style="width:${(FOCUS[id].value(p) / max) * 100}%"></div>` : "")).join("")}</div>`;
-  const monsters = Object.entries(group.targets || {}).sort((x, y) => y[1].total - x[1].total);
+  const dealtTo = (name) => ((group.targets || {})[name] || {}).total || 0;
+  const monsters = [...new Set(Object.keys(group.targets || {}).concat(Object.keys(state.fights || {})))].sort((x, y) => dealtTo(y) - dealtTo(x)).map((name) => [name]);
   const tabs = Object.entries(FOCUS).filter(([, f]) => !f.support).map(([id, f]) => `<button class="toggle ${focus === id ? "on" : ""}" data-focus="${id}" ${usable[id] ? "" : `disabled title="Not logged for the whole party in this run"`}>
     ${f.cls ? `<i class="sw ${f.cls}"></i>` : ""}${f.label}</button>`).join("");
   // The card's title is the switch between what the group dealt, healed and took.
   const views = [["all", "Damage Dealt", !side], ["heal", "Healing", focus === "heal"], ["taken", "Damage Taken", focus === "taken"]]
     .map(([id, label, on]) => `<button class="dview ${on ? "on" : ""}" data-focus="${id}" aria-pressed="${on}" ${usable[id] ? "" : `disabled title="${id === "all" ? "Nothing logged in this run" : "Logged from addon 0.8.0 on"}"`}>${label}</button>`).join("");
   return `<div class="card damage"><div class="dhead"><h3 class="dviews">${views}</h3><span class="spacer"></span>
-      ${monsters.length > 1 && !side ? `<select data-monster aria-label="Monster"><option value="">Whole Run</option>${monsters.map(([name]) => `<option value="${esc(name)}" ${state.monster === name ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>` : ""}
+      ${monsters.length > 1 ? `<select data-monster aria-label="Monster"><option value="">Whole Run</option>${monsters.map(([name]) => `<option value="${esc(name)}" ${state.monster === name ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>` : ""}
       <button class="toggle ${damageView.perSecond ? "on" : ""}" data-per-second title="Damage divided by the time spent fighting. Time between pulls isn't counted, and monsters fought together count once.">Per Second</button></div>
     ${side ? "" : `<div class="dtabs">${tabs}</div>`}<div class="dline muted small">${esc(line)}</div>
     <div class="dscroll"><div class="dgrid">
@@ -682,10 +706,10 @@ function groupNote(group) {
 }
 // Draws the card into `el` and keeps it there: clicks change what's shown without losing the
 // monster picked or the player opened, and new data (a live run) redraws in place.
-function mountDamage(el, group, grow, support) {
+function mountDamage(el, group, grow, support, fights) {
   if (!el.damageState) damageView.focus = "all";   // a run just opened (a live redraw keeps the tab)
   const state = el.damageState || (el.damageState = { monster: "", open: undefined });
-  state.group = group; state.support = support;
+  state.group = group; state.support = support; state.fights = fights || {};
   const has = (group && group.players.length) || (support && (support.healing.players.length || support.taken.players.length));
   const draw = () => { el.innerHTML = has ? damageCard(state.group, state) : ""; grow(); };
   if (!el.damageBound) {
@@ -865,10 +889,13 @@ async function runPage(token, slug) {
   };
   // A monster only the rest of the party fought: what they dealt it and what it did to you, no card of yours.
   const drawParty = (item) => {
+    // The fight as the party had it, shown in full: what everyone dealt, took and healed.
+    const rows = fightRows(item.label, fightData), total = (key) => rows.reduce((n, r) => n + r[key], 0);
+    const line = [["Dealt", total("dealt")], ["Taken", total("taken")], ["Healed", total("healed")]]
+      .filter(([, v]) => v).map(([label, v]) => `${num(v)} ${label}`).join(" · ");
     const html = `<div class="card monster theirs"><div class="monster-head"><h3><a class="link" href="${monsterHref(item.name)}">${esc(item.name)}</a></h3>
-        <span class="spacer"></span><span class="muted small">${item.dealt ? `The Party Dealt ${num(item.dealt)}` : ""}</span></div>
-      <div class="row" style="margin-top:.35rem"><span class="verdict muted">You Didn't Hit It</span><span class="spacer"></span>
-        <span class="muted small">${item.taken ? `You Took ${num(item.taken)}` : ""}</span></div></div>`;
+        <span class="spacer"></span><span class="muted small">${esc(line)}</span></div>
+      <div class="monster-body">${fightTable(item.label, fightData)}</div></div>`;
     if (item.text !== html) { item.slot.innerHTML = html; item.text = html; item.entries = []; }
   };
   const loadMonster = async (name) => {
@@ -914,18 +941,23 @@ async function runPage(token, slug) {
     mark();
     item.slot.querySelectorAll("details.monster").forEach((card) => card.addEventListener("toggle", () => {
       const body = card.querySelector(".monster-body");
-      if (card.open && !body.innerHTML) { body.innerHTML = monsterBody(item.entries.find((t) => t.target === card.dataset.label)); grow(); }
+      if (card.open && !body.innerHTML) { body.innerHTML = monsterBody(item.entries.find((t) => t.target === card.dataset.label)); addFight(card); grow(); }
     }));
     grow();
     drawTop();
     reorder();
   };
-  let groupText = "", overviewRetry = null;
+  let groupText = "", overviewRetry = null, fightData = { group: null, fights: {} };
+  // The party's side of a fight, under your own card for that monster.
+  const addFight = (card) => {
+    const body = card.querySelector(".monster-body");
+    if (body && body.innerHTML && !body.querySelector(".fight")) body.insertAdjacentHTML("beforeend", fightTable(card.dataset.label, fightData));
+  };
   const drawGroupCard = (group, support) => {
-    const text = JSON.stringify([group || null, support || null]);
+    const text = JSON.stringify([group || null, support || null, fightData.fights]);
     if (text === groupText) return;
     groupText = text;
-    mountDamage($("r-group"), group, grow, support);
+    mountDamage($("r-group"), group, grow, support, fightData.fights);
   };
   const loadOverview = async () => {
     let overview;
@@ -948,7 +980,9 @@ async function runPage(token, slug) {
     head(overview.zones, overview.player, overview.job, overview.start, overview.end);
     const food = foodLine(overview.food);
     if ($("r-food").innerHTML !== food) $("r-food").innerHTML = food;
+    fightData = { group: overview.group, fights: overview.fights || {} };
     drawGroupCard(overview.group, overview.support);
+    view.querySelectorAll("details.monster[open]:not(.theirs)").forEach(addFight);   // opened before the overview came
     monsters.forEach((item) => (item.damage = 0));
     overview.monsters.forEach((m) => {
       const item = ensure(m.name);
@@ -956,9 +990,7 @@ async function runPage(token, slug) {
       item.role = m.role || null; item.section = m.section || null;
       item.damage += ((overview.group && overview.group.targets[m.target]) || {}).total || 0;
       if (m.yours === false) {
-        const me = ((overview.support && overview.support.taken.players) || []).find((p) => p.me);
-        item.party = true; item.dealt = item.damage;
-        item.taken = ((me && me.monsters.find((x) => x.name === m.name)) || {}).damage || 0;
+        item.party = true; item.dealt = item.damage; item.label = m.target;
         drawParty(item);
       }
     });

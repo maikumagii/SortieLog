@@ -1,6 +1,32 @@
 {
  "end": 3099.3,
  "event": null,
+ "fights": {
+  "Locus Dire Bat": {
+   "end": 2994.3,
+   "healing": {
+    "players": [],
+    "total": 0
+   },
+   "start": 1000.0,
+   "taken": {
+    "players": [],
+    "total": 0
+   }
+  },
+  "Locus Wivre": {
+   "end": 3099.3,
+   "healing": {
+    "players": [],
+    "total": 0
+   },
+   "start": 1105.0,
+   "taken": {
+    "players": [],
+    "total": 0
+   }
+  }
+ },
  "food": [
   {
    "accuracy": null,
