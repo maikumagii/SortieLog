@@ -67,7 +67,7 @@ def set_level(store, run, level, target=None, actor=SET_BY_ADMIN):
                                      "target": row["target"], "target_id": mob, "actor": actor, "is_me": 0,
                                      "detail": str(level)})
                     last = row["t"]
-    with store._write:
+    with store._writing():
         if target is None:   # anything said for this run before, for all of it or for some of its monsters
             store._conn.execute("DELETE FROM events WHERE uploader = ? AND session = ? AND kind = 'mob_level' AND actor = ? "
                                 "AND t BETWEEN ? AND ?", [uploader, session, actor, start - 1, end + 1])

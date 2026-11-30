@@ -2,6 +2,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 
 from .foods import parse_food, split_food
 from .gearsets import split_gearset, split_item
@@ -27,7 +28,7 @@ class Store:
         self._write = threading.Lock()
         self._local = threading.local()
         self._closed = False
-        with self._write:
+        with self._writing():
             self._conn.execute("PRAGMA journal_mode=WAL")
             columns = ", ".join(f'"{c}" {_sql_type(c)}' for c in COLUMNS)
             self._conn.execute(
@@ -102,6 +103,24 @@ class Store:
             self._local.conn = conn
         return conn
 
+    @contextmanager
+    def _writing(self):
+        """Every write goes through here: one at a time in this process, committed at the end, and
+        rolled back if it fails. Without the rollback, a write that fails (say "database is locked"
+        while the other process writes) leaves this thread's connection inside its transaction:
+        every later write on the thread then fails ("cannot start a transaction within a
+        transaction"), and the open transaction holds up the other process's writes too."""
+        with self._write:
+            conn = self._conn
+            if conn.in_transaction:   # left open by a write from before this guard: start clean
+                conn.rollback()
+            try:
+                yield conn
+                conn.commit()   # a no-op when the block already committed
+            except BaseException:
+                conn.rollback()
+                raise
+
     def insert(self, rows, uploader):
         rows = [r for r in rows if r.get("kind")]
         if not rows:
@@ -110,7 +129,7 @@ class Store:
         placeholders = ", ".join("?" for _ in range(len(COLUMNS) + 2))
         now = time.time()
         values = [[now, uploader] + [r.get(c) for c in COLUMNS] for r in rows]
-        with self._write:
+        with self._writing():
             before = self._conn.total_changes
             self._conn.executemany(f"INSERT OR IGNORE INTO events ({names}) VALUES ({placeholders})", values)
             self._conn.commit()
@@ -127,7 +146,7 @@ class Store:
         known = self.foods().get(name)
         if known is not None and (known["text"] or not text):
             return
-        with self._write:
+        with self._writing():
             self._conn.execute("INSERT OR REPLACE INTO foods VALUES (?, ?, ?, ?)",
                                [name, text, json.dumps(parse_food(text)), time.time()])
             self._conn.commit()
@@ -137,7 +156,7 @@ class Store:
         """Keeps an item's text the first time it's seen (or once its text first arrives)."""
         if not name or (name in self.items() and (self.items()[name] or not text)):
             return
-        with self._write:
+        with self._writing():
             self._conn.execute("INSERT OR REPLACE INTO items VALUES (?, ?, ?)", [name, text, time.time()])
             self._conn.commit()
         self._items = None
@@ -291,7 +310,7 @@ class Store:
 
     def account_create(self, name, password_hash, key_hash):
         """False if the name is taken."""
-        with self._write:
+        with self._writing():
             before = self._conn.total_changes
             self._conn.execute("INSERT OR IGNORE INTO accounts (name, password, key_hash, created, excluded) VALUES (?, ?, ?, ?, 0)",
                                [name, password_hash, key_hash, time.time()])
@@ -300,7 +319,7 @@ class Store:
 
     def account_update(self, name, **fields):
         allowed = {k: v for k, v in fields.items() if k in ("password", "key_hash", "excluded")}
-        with self._write:
+        with self._writing():
             self._conn.execute("UPDATE accounts SET " + ", ".join(f"{k} = ?" for k in allowed) + " WHERE name = ?",
                                list(allowed.values()) + [name])
             if "excluded" in allowed:   # the fits have to be worked out again without (or with) this account
@@ -318,7 +337,7 @@ class Store:
         return self._conn.execute("SELECT 1 FROM events WHERE uploader = ? LIMIT 1", [name]).fetchone() is not None
 
     def web_session_put(self, token_hash, account, expires):
-        with self._write:
+        with self._writing():
             self._conn.execute("DELETE FROM web_sessions WHERE expires < ?", [time.time()])
             self._conn.execute("INSERT OR REPLACE INTO web_sessions VALUES (?, ?, ?)", [token_hash, account, expires])
             self._conn.commit()
@@ -328,7 +347,7 @@ class Store:
         return row[0] if row else None
 
     def web_session_drop(self, token_hash=None, account=None):
-        with self._write:
+        with self._writing():
             if account:
                 self._conn.execute("DELETE FROM web_sessions WHERE account = ?", [account])
             else:
@@ -337,7 +356,7 @@ class Store:
 
     def run_slugs(self, uploader, runs, make):
         """{run id: slug} for these runs of one uploader, making a slug (with make()) for any that lack one."""
-        with self._write:
+        with self._writing():
             known = dict(self._conn.execute("SELECT run, slug FROM run_slugs WHERE uploader = ?", [uploader]).fetchall())
             missing = [run for run in runs if run not in known]
             for run in missing:
@@ -379,7 +398,7 @@ class Store:
 
     def answer_put(self, uploader, run, question, subject, player, value):
         """Keeps (or, with value None, takes back) an answer about a run."""
-        with self._write:
+        with self._writing():
             if value is None:
                 self._conn.execute("DELETE FROM answers WHERE uploader = ? AND run = ? AND question = ? AND subject = ?",
                                    [uploader, run, question, subject])
@@ -396,7 +415,7 @@ class Store:
         return [dict(r) for r in self._conn.execute(sql + " ORDER BY answered DESC", params).fetchall()]
 
     def saved_put(self, kind, key, sig, value):
-        with self._write:
+        with self._writing():
             self._conn.execute("INSERT OR REPLACE INTO saved VALUES (?, ?, ?, ?, ?)",
                                [kind, key, sig, time.time(), json.dumps(value, default=list)])
             self._conn.commit()
@@ -446,7 +465,7 @@ class Store:
             params.append(until)
         where = " AND ".join(clauses)
         changed = {}
-        with self._write:
+        with self._writing():
             for hand, dmg, name in (("main", main_dmg, main_weapon), ("sub", sub_dmg, sub_weapon)):
                 if dmg is None:
                     continue
@@ -484,7 +503,7 @@ class Store:
         return [dict(r) for r in self._conn.execute(sql, [target_id, since]).fetchall()]
 
     def save_result(self, key, signature, result):
-        with self._write:
+        with self._writing():
             self._conn.execute("INSERT OR REPLACE INTO analysis_cache VALUES (?, ?, ?, ?, ?)",
                                [key, signature[0], signature[1], time.time(), json.dumps(result, default=list)])
             self._conn.commit()
@@ -500,19 +519,19 @@ class Store:
         return {"hash": row[0], "n": row[1], "locked": bool(row[2]), "locked_n": row[3], "fit": json.loads(row[4])}
 
     def fit_put(self, key, data_hash, n, locked, locked_n, fit):
-        with self._write:
+        with self._writing():
             self._conn.execute("INSERT OR REPLACE INTO fit_cache VALUES (?, ?, ?, ?, ?, ?, ?)",
                                [key, data_hash, n, int(locked), locked_n, time.time(), json.dumps(fit, default=list)])
             self._conn.commit()
 
     def fit_delete(self, key):
-        with self._write:
+        with self._writing():
             self._conn.execute("DELETE FROM fit_cache WHERE key = ?", [key])
             self._conn.commit()
 
     def forget_fits(self, target=None):
         """Drops cached fits (all, or one target's) and bumps the revision so analyses refit."""
-        with self._write:
+        with self._writing():
             if target:
                 cursor = self._conn.execute("DELETE FROM fit_cache WHERE key LIKE ?", [f"%|{target}|%"])
             else:
@@ -553,7 +572,7 @@ class Store:
     def job_request(self, kind, key, args=None, lane="background", units=None, sig=None):
         """Asks for a job; returns it as it now stands."""
         now = time.time()
-        with self._write:
+        with self._writing():
             conn = self._conn
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -589,7 +608,7 @@ class Store:
     def job_claim(self, lane):
         """Takes the oldest waiting job in this lane and marks it running, or returns None."""
         now = time.time()
-        with self._write:
+        with self._writing():
             conn = self._conn
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -608,7 +627,7 @@ class Store:
         return job
 
     def job_progress(self, job_id, stage, fraction, eta, units=None):
-        with self._write:
+        with self._writing():
             self._conn.execute("UPDATE jobs SET stage = ?, fraction = ?, eta = ?, units = COALESCE(?, units), updated = ? "
                                "WHERE id = ?", [stage, fraction, eta, units, time.time(), job_id])
             self._conn.commit()
@@ -616,7 +635,7 @@ class Store:
     def job_finish(self, job_id, error=None):
         """Done (or failed). One asked for again while it ran goes back in the queue, keeping its lane."""
         now = time.time()
-        with self._write:
+        with self._writing():
             self._conn.execute(
                 "UPDATE jobs SET state = CASE WHEN again = 1 THEN 'queued' WHEN ? IS NULL THEN 'done' ELSE 'error' END, "
                 "requested = CASE WHEN again = 1 THEN ? ELSE requested END, again = 0, finished = ?, "
@@ -639,7 +658,7 @@ class Store:
 
     def jobs_reset(self):
         """At the engine's start: whatever was running when it stopped runs again."""
-        with self._write:
+        with self._writing():
             self._conn.execute("UPDATE jobs SET state = 'queued', again = 0 WHERE state = 'running'")
             self._conn.commit()
 

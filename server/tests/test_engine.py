@@ -373,3 +373,25 @@ def test_saying_a_temenos_runs_level_on_its_page_sets_it(tmp_path):
     (level,) = [q for q in client.get("/api/report/answers", params={"run": slug}).json()["questions"] if q["question"] == "run_level"]
     assert level["answer"]["state"] == "unverified"   # said, not /checked
     client.__exit__(None, None, None)
+
+
+def test_a_failed_write_doesnt_leave_the_connection_stuck(tmp_path):
+    """A write that fails ("database is locked" in production) is rolled back, so the thread's next
+    write works instead of failing with "cannot start a transaction within a transaction"."""
+    import pytest
+    store = Store(str(tmp_path / "stuck.db"))
+    with pytest.raises(RuntimeError):
+        with store._writing() as conn:
+            conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
+            raise RuntimeError("the insert failed")
+    assert not store._conn.in_transaction
+    assert store.revision() == 0   # the failed write's change was taken back
+    assert store.job_request("fit", "k")["state"] == "queued"
+
+
+def test_a_connection_left_in_a_transaction_recovers_on_its_next_write(tmp_path):
+    store = Store(str(tmp_path / "left.db"))
+    store._conn.execute("UPDATE meta SET value = value WHERE key = 'revision'")   # opens one, never closed
+    assert store._conn.in_transaction
+    assert store.job_request("fit", "k")["state"] == "queued"
+    assert store.job_claim("background")["key"] == "k"
