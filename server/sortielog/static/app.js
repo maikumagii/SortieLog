@@ -478,14 +478,24 @@ function rollNote(item) {
     lines.push(`Average ${rollAmount(e.average, e.unit)} ${e.stat} from the numbers alone, plus ${rollAmount(e.per_plus_average, e.unit)} for each point of Phantom Roll+`
       + (e.job ? ` (and ${rollAmount(e.job[1], e.unit)} with a ${e.job[0]} in the party)` : "") + " (bg-wiki)");
     if (e.measured) lines.push(`Fits Phantom Roll+${e.measured.plus}${e.measured.job_bonus ? ` with a ${e.job[0]}'s bonus` : ""}: about ${rollAmount(e.measured.average, e.unit)} ${e.stat} on average`);
+    else if (e.stated) lines.push(`With the Phantom Roll+${e.stated.plus}${e.stated.job_bonus ? ` and ${e.job[0]} bonus` : ""} you said (${(ANSWER_STATES[e.stated.state] || ANSWER_STATES.unverified)[1].toLowerCase()}): about ${rollAmount(e.stated.average, e.unit)} ${e.stat} on average`);
   }
   return lines.join("\n");
 }
 const rollExtra = (item) => {
   const e = item.effect;
   if (!e) return `${item.rolls.length} number${item.rolls.length === 1 ? "" : "s"}`;
-  return e.measured ? `avg ${rollAmount(e.measured.average, e.unit)} ${ROLL_SHORT[e.stat] || e.stat}` : `avg ${rollAmount(e.average, e.unit)} ${ROLL_SHORT[e.stat] || e.stat} + Roll+`;
+  if (e.measured) return `avg ${rollAmount(e.measured.average, e.unit)} ${ROLL_SHORT[e.stat] || e.stat}`;
+  if (e.stated) return `avg ${rollAmount(e.stated.average, e.unit)} ${ROLL_SHORT[e.stat] || e.stat}${e.stated.state.startsWith("verified") ? "" : " (said)"}`;
+  return `avg ${rollAmount(e.average, e.unit)} ${ROLL_SHORT[e.stat] || e.stat} + Roll+`;
 };
+// A step's levels, or a Dia with and without Light Shot: how often each was the one up, of the
+// time it was up (adding to 100%), with what each does to DEF or Evasion.
+function partsNote(item) {
+  const effect = (p) => [p.def != null ? `${p.def > 0 ? "+" : ""}${num(p.def, 1)}% DEF` : "", p.eva != null ? `${p.eva > 0 ? "+" : ""}${num(p.eva)} Eva` : ""].filter(Boolean).join(", ");
+  return ["When it was up, it was:"].concat(item.parts.map((p) => `  ${p.label}: ${Math.max(Math.round(p.share * 100), 1)}%${effect(p) ? ` (${effect(p)})` : ""}`)).join("\n")
+    + (item.def != null || item.eva != null ? `\nAverage over that time: ${effect(item)}` : "");
+}
 // A Chaos Roll or Fury: the percent measured on you and the gear that fits it.
 function potencyNote(p) {
   const lines = [`about +${num(p.value, 1)}% Attack on you, fitted from your logged Attack`];
@@ -503,7 +513,7 @@ function statusChip(item, extra) {
   const part = item.share != null && pct < 99 ? `<span class="up">up ${Math.max(pct, 1)}%</span>` : "";
   const what = item.group ? `${item.kind === "eva" ? "Lowers Evasion" : "Lowers DEF"}: ${GROUP_WORDS[item.group]}` : KIND_WORDS[item.kind];
   const title = [what, item.upgraded ? `${item.upgraded[0]} upgraded by ${item.upgraded[1]}` : "", item.song ? songNote(item.song) : "",
-    item.aria ? `raises the damage limit (PDL), likely ${num(item.aria.low, 1)}–${num(item.aria.high, 1)}%: Loughnashade +2 to +4 and the Moonbow Whistle, from bg-wiki's table (${item.aria.why})` : "", item.potency ? potencyNote(item.potency) : "", item.rolls ? rollNote(item) : "", item.group ? debuffNote(item) : "",
+    item.aria ? `raises the damage limit (PDL), likely ${num(item.aria.low, 1)}–${num(item.aria.high, 1)}%: Loughnashade +2 to +4 and the Moonbow Whistle, from bg-wiki's table (${item.aria.why})` : "", item.potency ? potencyNote(item.potency) : "", item.rolls ? rollNote(item) : "", item.parts ? partsNote(item) : "", item.group ? debuffNote(item) : "",
     item.share != null ? `up for ${Math.max(pct, 1)}% of your hits` : ""].filter(Boolean).join("\n");
   const icon = ICONS[item.group] || (item.song || item.aria ? ICONS.song : ICONS[item.kind]) || ICONS.other;
   if (!extra && item.song) extra = songMeasured(item.song);
@@ -671,10 +681,11 @@ function uptimeList(debuffs) {
   if (!debuffs.length) return "";
   return subhead("Debuff Uptime") + `<div class="chips uptime">${debuffs.map((d) => {
     const title = [d.group ? `${d.kind === "eva" ? "Lowers Evasion" : "Lowers DEF"}: ${GROUP_WORDS[d.group]}` : "",
-      `up ${duration(d.seconds)} of the fight`, d.by.length ? `put on by ${d.by.join(", ")}` : ""].filter(Boolean).join("\n");
+      `up ${duration(d.seconds)} of the fight`, d.upgraded ? `with Light Shot on it for ${Math.max(Math.round(d.upgraded * 100), 1)}% of the fight` : "",
+      d.by.length ? `put on by ${d.by.join(", ")}` : ""].filter(Boolean).join("\n");
     const icon = ICONS[d.group] || ICONS[d.kind] || ICONS.other;
     return `<span class="status k-${d.kind}" title="${esc(title)}"><svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg>
-      <span>${esc(d.name)}</span><span class="fx">up ${Math.max(Math.round(d.uptime * 100), 1)}%</span>${d.by.length ? `<span class="up">${esc(d.by[0])}</span>` : ""}</span>`;
+      <span>${esc(d.name)}${d.upgraded ? "+" : ""}</span><span class="fx">up ${Math.max(Math.round(d.uptime * 100), 1)}%</span>${d.by.length ? `<span class="up">${esc(d.by[0])}</span>` : ""}</span>`;
   }).join("")}</div>`;
 }
 // Yours, whoever logged the run.
@@ -828,6 +839,32 @@ function foodLine(foods) {
   }).join("")}</div>`;
 }
 
+// The questions a run couldn't answer from its logs. Answers are the uploader's word: each says
+// whether the logs have borne it out since (by results, or by that player's own logged gear).
+const ANSWER_STATES = { verified_gear: ["good", "Verified by Gear"], verified_results: ["good", "Verified by Results"],
+                        unverified: ["info", "Unverified"], contradicted: ["warn", "Contradicted"] };
+function askCard(found) {
+  const qs = (found && found.questions) || [];
+  if (!qs.length) return "";
+  const rows = qs.map((q) => {
+    const a = q.answer, pick = a || q.suggested || {};
+    const state = a ? ANSWER_STATES[a.state] || ANSWER_STATES.unverified : null;
+    const options = q.kind === "yes_no" ? ["yes", "no"] : q.options;
+    const input = options ? `<select name="value" aria-label="${esc(q.title)}"><option value="">Choose…</option>${options.map((o) => `<option value="${esc(o)}" ${String(pick.value) === String(o) ? "selected" : ""}>${esc(o === "yes" ? "Yes" : o === "no" ? "No" : q.question.endsWith("_plus") ? `+${o}` : o)}</option>`).join("")}</select>`
+      : `<input type="number" name="value" min="1" max="999" inputmode="numeric" value="${esc(pick.value || "")}" aria-label="${esc(q.title)}">`;
+    const who = q.role ? `<select name="player" aria-label="Who was the ${esc(q.role)}"><option value="">${esc(q.role)}: Not Sure Who</option>${(found.players || []).map((p) => `<option ${pick.player === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>` : "";
+    const head = `<div class="ask-head"><b>${esc(q.title)}</b>${state ? ` <span class="badge ${state[0]}">${state[1]}</span>` : ""}</div>
+      <div class="muted small">${esc(q.why)}${q.measured != null && a ? ` The logs measured: ${esc(String(q.measured))}.` : ""}</div>
+      ${a && a.note ? `<div class="small ${a.state === "contradicted" ? "warn-text" : "muted"}">${esc(a.note)}</div>` : ""}
+      ${!a && q.suggested ? `<div class="muted small">Last time you said ${esc(q.suggested.value)}${q.suggested.player ? ` for ${esc(q.suggested.player)}` : ""}.</div>` : ""}`;
+    if (!found.can_answer) return `<div class="ask">${head}${a ? `<div class="small">Said: <b>${esc(a.value)}</b>${a.player ? ` for ${esc(a.player)}` : ""}</div>` : ""}</div>`;
+    return `<form class="ask" data-q="${esc(q.question)}" data-s="${esc(q.subject)}">${head}
+      <div class="ask-row">${who}${input}<button class="button small" type="submit">${a ? "Update" : "Save"}</button>${a ? `<button class="button small ghost" type="submit" data-clear>Clear</button>` : ""}</div></form>`;
+  }).join("");
+  return `<div class="card"><h3>Help Fill This In</h3><p class="muted small" style="margin:.2rem 0 .6rem">What this run couldn't tell from its logs. Answers count as unverified until a later measurement or that player's own logged gear bears them out.</p>
+    <div class="list">${rows}</div></div>`;
+}
+
 // A run is asked for in pieces, each filling its own part of the page as it arrives: the overview
 // (who, when, food, group damage) and one request per monster. Nothing waits for anything else,
 // and while the run is still going the pieces are asked for again and only what changed is redrawn.
@@ -838,7 +875,7 @@ async function runPage(token, slug) {
   view.innerHTML = `<p class="row"><a class="link" href="#/">‹ Runs</a><span class="spacer"></span>
       <button class="button small" data-copy="${esc(location.href)}" title="Anyone with this link can open the run">Copy Link</button></p>
     <h1 id="r-title">Run</h1><div class="muted" id="r-sub">${progressLine({ state: "loading" }, "Loading the run")}</div><div id="r-food"></div>
-    <div class="list" style="margin-top:1rem"><div id="r-group"></div><div id="r-top"></div>
+    <div class="list" style="margin-top:1rem"><div id="r-group"></div><div id="r-ask"></div><div id="r-top"></div>
       <div class="row" id="r-order-row" hidden><span class="muted small" id="r-order-text"></span><span class="spacer"></span>
         <button class="button small icon" id="r-order" aria-label="Reverse the order of the monsters" title="Reverse the order">⇅</button></div>
       <div class="list" id="r-monsters"></div></div>
@@ -1001,6 +1038,32 @@ async function runPage(token, slug) {
     groupText = text;
     mountDamage($("r-group"), group, grow, support, fightData.fights, sets);
   };
+  // What the run couldn't tell from its logs, for its uploader to fill in after the fact.
+  let askText = "";
+  const loadAnswers = async () => {
+    let found;
+    try { found = await api(`api/report/answers?${query}`); } catch (e) { return; }
+    if (token !== renderToken) return;
+    const text = JSON.stringify(found);
+    if (text === askText) return;
+    askText = text;
+    $("r-ask").innerHTML = askCard(found);
+    $("r-ask").querySelectorAll("form[data-q]").forEach((form) => (form.onsubmit = async (e) => {
+      e.preventDefault();
+      const clear = e.submitter && e.submitter.dataset.clear != null;
+      const value = clear ? null : form.elements.value.value;
+      if (!clear && value === "") return;
+      busy(form, clear ? "Clearing…" : "Saving…");
+      try {
+        await post("api/report/answer", { run: slug, question: form.dataset.q, subject: form.dataset.s,
+                                          player: form.elements.player ? form.elements.player.value : null, value });
+      } catch (err) { form.insertAdjacentHTML("beforeend", `<p class="note warn small">${esc(err.message || "Couldn't save that.")}</p>`); }
+      askText = "";
+      loadAnswers();
+      monsters.forEach((item) => { if (item.requested && !item.party) loadMonster(item.name); });
+      if (form.dataset.q === "run_level") loadOverview();
+    }));
+  };
   const loadOverview = async () => {
     let overview;
     try { overview = await api(`api/report/overview?${query}`); }
@@ -1023,6 +1086,7 @@ async function runPage(token, slug) {
     const food = foodLine(overview.food);
     if ($("r-food").innerHTML !== food) $("r-food").innerHTML = food;
     fightData = { group: overview.group, fights: overview.fights || {} };
+    loadAnswers();
     drawGroupCard(overview.group, overview.support, overview.sets);
     view.querySelectorAll("details.monster[open]:not(.theirs)").forEach(addFight);   // opened before the overview came
     monsters.forEach((item) => (item.damage = 0));

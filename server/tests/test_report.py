@@ -570,11 +570,15 @@ def test_light_shot_shows_as_an_upgraded_dia_and_def_debuffs_are_grouped():
     rows = [swing(i, mob_status="Dia III;Light Shot;Box Step lv6" if i < 30 else "Dia III;Indi-Frailty+Entrust;Distract II")
             for i in range(40)]
     found = {d["name"]: d for d in conditions(rows, dict(PROFILE, def_effects={}))["debuffs"]}
-    assert set(found) == {"Dia III+", "Dia III", "Box Step lv6", "Indi-Frailty+Entrust", "Distract II"}
-    upgraded = found["Dia III+"]
-    assert upgraded["group"] == "dia" and upgraded["share"] == 0.75
-    assert upgraded["def"] == round((1 - 236 / 1024) * 100 - 100, 2)   # 208/1024 + 28/1024
-    assert found["Box Step lv6"]["group"] == "step" and found["Box Step lv6"]["kind"] == "def"
+    assert set(found) == {"Dia III+", "Box Step", "Indi-Frailty+Entrust", "Distract II"}   # one Dia, upgraded or not
+    dia = found["Dia III+"]
+    assert dia["group"] == "dia" and dia["share"] == 1.0
+    plain, shot = dia["parts"]
+    assert (plain["label"], plain["share"], shot["label"], shot["share"]) == ("Without Light Shot", 0.25, "With Light Shot", 0.75)
+    assert shot["def"] == round((1 - 236 / 1024) * 100 - 100, 2)   # 208/1024 + 28/1024
+    assert dia["def"] == round(0.25 * plain["def"] + 0.75 * shot["def"], 2)
+    step = found["Box Step"]
+    assert step["group"] == "step" and step["kind"] == "def" and step["share"] == 0.75 and [p["label"] for p in step["parts"]] == ["Level 6"]
     assert found["Indi-Frailty+Entrust"]["group"] == "frailty" and found["Distract II"]["kind"] == "eva"
 
 
@@ -594,7 +598,7 @@ def test_evasion_debuffs_are_grouped_and_torpor_shows_what_it_could_be():
     from sortielog.conditions import conditions, torpor_range
     rows = [swing(i, mob_status="Distract III;Quick Step lv5;Geo-Torpor+Bolster;Feint") for i in range(10)]
     found = {d["name"]: d for d in conditions(rows, PROFILE)["debuffs"]}
-    assert [found[n]["group"] for n in ("Distract III", "Quick Step lv5", "Geo-Torpor+Bolster", "Feint")] == \
+    assert [found[n]["group"] for n in ("Distract III", "Quick Step", "Geo-Torpor+Bolster", "Feint")] == \
         ["distract", "qstep", "torpor", "evaother"]
     assert found["Geo-Torpor+Bolster"]["eva_possible"] == [-200.0, -100.0]
     assert torpor_range("Indi-Torpor+Entrust") == (-50.0, -50.0)

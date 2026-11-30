@@ -311,3 +311,65 @@ def test_a_rolls_numbers_are_one_buff_with_how_often_each_was_up():
     assert roll["share"] == 0.5 and [(r["number"], r["share"]) for r in roll["rolls"]] == [(2, 0.75), (8, 0.25)]   # of the time it was up
     assert roll["effect"]["average"] == 0.75 * 32 + 0.25 * 20 and roll["effect"]["per_plus_average"] == 4
     assert not any(b["name"].startswith("Samurai Roll ") for b in conditions(rows)["buffs"])
+
+
+def _answers_app(tmp_path, rows):
+    client = TestClient(app_module.create_app(db_path=str(tmp_path / "q.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={}))
+    client.__enter__()
+    client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+    (run,) = client.get("/api/runs").json()
+    return client, run["slug"]
+
+
+def test_a_run_asks_only_what_its_logs_couldnt_settle_and_keeps_answers_unverified(tmp_path):
+    rows = [swing(i, buffs="Haste;Samurai Roll 2") for i in range(30)] + [swing(30 + i, buffs="Haste") for i in range(10)]
+    client, slug = _answers_app(tmp_path, rows)
+    found = client.get("/api/report/answers", params={"run": slug}).json()
+    asked = {(q["question"], q["subject"]) for q in found["questions"]}
+    assert asked == {("roll_plus", ""), ("roll_job", "Samurai Roll")} and found["can_answer"]   # nothing about songs or Geomancy
+    assert client.post("/api/report/answer", json={"run": slug, "question": "roll_plus", "value": 5, "player": "Valsur"}).json()["ok"]
+    assert client.post("/api/report/answer", json={"run": slug, "question": "roll_job", "subject": "Samurai Roll", "value": "yes"}).json()["ok"]
+    (plus,) = [q for q in client.get("/api/report/answers", params={"run": slug}).json()["questions"] if q["question"] == "roll_plus"]
+    assert plus["answer"]["value"] == "5" and plus["answer"]["state"] == "unverified"
+    (bat,) = client.get("/api/report/monster", params={"run": slug, "target": "Locus Dire Bat"}).json()["entries"]
+    (roll,) = [b for b in bat["conditions"]["buffs"] if b["name"] == "Samurai Roll"]
+    assert roll["effect"]["stated"] == {"plus": 5, "job_bonus": True, "state": "unverified", "average": 32 + 4 * 5 + 10}
+    client.__exit__(None, None, None)
+
+
+def test_an_answer_is_checked_against_the_gear_and_results():
+    from sortielog.answers import check
+    class Store:
+        def items(self):
+            return {"Regal Necklace": 'Phantom Roll"+7', "Chasseur's Gants": "", "Idris": "Geomancy+10"}
+        def gear_pieces(self, uploader):
+            return {"a": {"neck": "Regal Necklace", "hands": "Chasseur's Gants"}, "b": {"main": "Idris"}}
+    import sortielog.answers as answers
+    answers._uploaders_of = lambda store, player: {"valsur"} if player == "Valsur" else set()
+    roll = {"question": "roll_plus", "measured": None}
+    assert check(Store(), roll, {"value": "7", "player": "Valsur"})[0] == "verified_gear"
+    assert check(Store(), roll, {"value": "7", "player": None})[0] == "unverified"
+    assert check(Store(), dict(roll, measured=6), {"value": "7", "player": None})[0] == "contradicted"
+    song = {"question": "song_plus", "measured": None, "span": (3, 5)}
+    assert check(Store(), song, {"value": "4", "player": None})[0] == "verified_results"
+    state, note = check(Store(), song, {"value": "8", "player": None})
+    assert state == "unverified" and "skill" in note                    # lower than it'd be: maybe skill, not wrong
+    assert check(Store(), song, {"value": "1", "player": None})[0] == "contradicted"   # stronger than it can be
+    geo = {"question": "geo_piece", "measured": None, "fury": ("Dunna or Nepote Bell", "")}
+    assert check(Store(), geo, {"value": "Idris", "player": "Valsur"})[0] == "verified_gear"
+    assert check(Store(), geo, {"value": "Idris", "player": None})[0] == "contradicted"
+    assert check(Store(), dict(geo, fury=(None, "low")), {"value": "Idris", "player": None})[0] == "unverified"
+
+
+def test_saying_a_temenos_runs_level_on_its_page_sets_it(tmp_path):
+    now = time.time()
+    rows = [dict(swing(i, t=now + i), zone="Temenos", target="Temenos Euvhi", target_id=77) for i in range(4)]
+    client, slug = _answers_app(tmp_path, rows)
+    asked = [q["question"] for q in client.get("/api/report/answers", params={"run": slug}).json()["questions"]]
+    assert "run_level" in asked
+    client.post("/api/report/answer", json={"run": slug, "question": "run_level", "value": "135"})
+    overview = client.get("/api/report/overview", params={"run": slug}).json()
+    assert [m["target"] for m in overview["monsters"]] == ["Temenos Euvhi [lv135]"]
+    (level,) = [q for q in client.get("/api/report/answers", params={"run": slug}).json()["questions"] if q["question"] == "run_level"]
+    assert level["answer"]["state"] == "unverified"   # said, not /checked
+    client.__exit__(None, None, None)

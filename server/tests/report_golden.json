@@ -14,14 +14,6 @@
     },
     {
      "by": [],
-     "group": "dia",
-     "kind": "def",
-     "name": "Light Shot",
-     "seconds": 369.6,
-     "uptime": 0.272868217
-    },
-    {
-     "by": [],
      "group": "evaother",
      "kind": "eva",
      "name": "Feint",
@@ -114,6 +106,7 @@
      "kind": "def",
      "name": "Dia",
      "seconds": 160.3,
+     "upgraded": 0.118346253,
      "uptime": 0.118346253
     }
    ],
@@ -156,14 +149,6 @@
     },
     {
      "by": [],
-     "group": "dia",
-     "kind": "def",
-     "name": "Light Shot",
-     "seconds": 189.7,
-     "uptime": 0.259827421
-    },
-    {
-     "by": [],
      "group": null,
      "kind": "other",
      "name": "Slow",
@@ -184,6 +169,7 @@
      "kind": "def",
      "name": "Dia",
      "seconds": 129.5,
+     "upgraded": 0.177372963,
      "uptime": 0.177372963
     },
     {
@@ -766,28 +752,28 @@
     "buffs_known": 1897,
     "debuffs": [
      {
-      "def": null,
-      "eva": null,
-      "group": "dia",
-      "kind": "def",
-      "name": "Light Shot",
-      "share": 0.236162362
-     },
-     {
-      "def": -15.8,
-      "eva": null,
-      "group": "dia",
-      "kind": "def",
-      "name": "Dia II",
-      "share": 0.0806536637
-     },
-     {
-      "def": -18.53,
+      "def": -16.64,
       "eva": null,
       "group": "dia",
       "kind": "def",
       "name": "Dia II+",
-      "share": 0.0358460727,
+      "parts": [
+       {
+        "def": -15.8,
+        "eva": null,
+        "label": "Without Light Shot",
+        "name": "Dia II",
+        "share": 0.692307692
+       },
+       {
+        "def": -18.53,
+        "eva": null,
+        "label": "With Light Shot",
+        "name": "Dia II+",
+        "share": 0.307692308
+       }
+      ],
+      "share": 0.116499736,
       "upgraded": [
        "Dia II",
        "Light Shot"
@@ -1674,28 +1660,28 @@
     "buffs_known": 1030,
     "debuffs": [
      {
-      "def": null,
-      "eva": null,
-      "group": "dia",
-      "kind": "def",
-      "name": "Light Shot",
-      "share": 0.224271845
-     },
-     {
-      "def": -15.23,
-      "eva": null,
-      "group": "dia",
-      "kind": "def",
-      "name": "Dia II",
-      "share": 0.141747573
-     },
-     {
-      "def": -17.97,
+      "def": -15.78,
       "eva": null,
       "group": "dia",
       "kind": "def",
       "name": "Dia II+",
-      "share": 0.0359223301,
+      "parts": [
+       {
+        "def": -15.23,
+        "eva": null,
+        "label": "Without Light Shot",
+        "name": "Dia II",
+        "share": 0.797814208
+       },
+       {
+        "def": -17.97,
+        "eva": null,
+        "label": "With Light Shot",
+        "name": "Dia II+",
+        "share": 0.202185792
+       }
+      ],
+      "share": 0.177669903,
       "upgraded": [
        "Dia II",
        "Light Shot"

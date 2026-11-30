@@ -121,6 +121,56 @@ def torpor_range(name):
 
 
 ROLL_NAME = re.compile(r"^(.+ Roll) (\d{1,2})(\+CC)?$")
+STEP_LEVEL = re.compile(r"^(.+ Step) lv(\d+)$")
+DIA_TIERS = ("Dia", "Dia II", "Dia III", "Diaga")
+
+
+def _debuff_family(label):
+    """(family, part) for a debuff that comes in levels: a step at each level ("Box Step", "lv3"),
+    and a Dia with or without Light Shot on it ("Dia III", "upgraded"). None for the rest."""
+    found = STEP_LEVEL.match(label)
+    if found:
+        return found.group(1), int(found.group(2))
+    if label.rstrip("+") in DIA_TIERS:
+        return label.rstrip("+"), label.endswith("+")
+    return None
+
+
+def _merge_debuffs(debuffs, hit_labels):
+    """Like the rolls: a step's levels are one debuff ("Box Step"), and a Dia with and without
+    Light Shot on it is one ("Dia III+" once it was upgraded at all). Its share is of the hits
+    with any of it up; "parts" says how often each level (or upgraded and not) was the one up, of
+    that time, adding up to 100%; DEF and Evasion are the average over that time. A Light Shot
+    with no Dia under it changes nothing, so it isn't listed."""
+    families, rest = defaultdict(list), []
+    for entry in debuffs:
+        found = _debuff_family(entry["name"])
+        if found:
+            families[found[0]].append((found[1], entry))
+        elif not entry["name"].startswith("Light Shot"):
+            rest.append(entry)
+    total = len(hit_labels) or 1
+    for family, parts in families.items():
+        names = {entry["name"] for _, entry in parts}
+        up = sum(1 for labels in hit_labels if labels & names)
+        weight = sum(entry["share"] for _, entry in parts) or 1
+        first = max(parts, key=lambda p: p[1]["share"])[1]
+        upgraded = next((entry for part, entry in parts if part is True), None)
+        merged = dict(first, name=family + ("+" if upgraded else ""), share=up / total)
+        merged.pop("upgraded", None)
+        if upgraded and upgraded.get("upgraded"):
+            merged["upgraded"] = upgraded["upgraded"]
+        for field in ("def", "eva"):
+            known = [(entry["share"], entry[field]) for _, entry in parts if entry.get(field) is not None]
+            merged[field] = round(sum(w * v for w, v in known) / sum(w for w, _ in known), 2) if known else None
+        merged["parts"] = [{"name": entry["name"], "share": entry["share"] / weight, "def": entry.get("def"), "eva": entry.get("eva"),
+                            "label": (f"Level {part}" if isinstance(part, int) and not isinstance(part, bool)
+                                      else "With Light Shot" if part else "Without Light Shot")}
+                           for part, entry in sorted(parts, key=lambda p: (p[0] is True, p[0]))]
+        if len(parts) == 1 and not upgraded and not STEP_LEVEL.match(first["name"]):
+            merged.pop("parts")   # a Dia that was never upgraded has nothing to break down
+        rest.append(merged)
+    return rest
 
 
 def _merge_rolls(buffs, with_buffs):
@@ -176,8 +226,11 @@ def conditions(rows, profile=None):
     buffs = Counter(b for r in with_buffs for b in set(split_list(r["buffs"])))
     merged = {}
     tags = Counter()
+    hit_labels = []
     for r in hits:
-        for label, parts in _merge_light_shot(set(split_list(r.get("mob_status")))).items():
+        labels = _merge_light_shot(set(split_list(r.get("mob_status"))))
+        hit_labels.append(set(labels))
+        for label, parts in labels.items():
             tags[label] += 1
             merged[label] = parts
     order = {"multi": 0, "attack": 1, "accuracy": 2, "speed": 3, "other": 4}
@@ -226,6 +279,7 @@ def conditions(rows, profile=None):
                 entry["eva_range"] = [seen["strongest"], seen["weakest"]]
         out_tags.append(entry)
     groups = {"dia": 0, "frailty": 1, "step": 2, "defdown": 3, "distract": 0, "qstep": 1, "torpor": 2, "evaother": 3, None: 4}
+    out_tags = _merge_debuffs(out_tags, hit_labels)
     out_tags.sort(key=lambda d: ({"def": 0, "eva": 1, "other": 2}[d["kind"]], groups[d["group"]], -d["share"], d["name"]))
     return {"buffs": out_buffs, "debuffs": out_tags, "hits": len(hits), "buffs_known": len(with_buffs), "aria": aria}
 
@@ -600,6 +654,12 @@ def debuff_uptime(rows, mob_spans, label=lambda row: row.get("target")):
                 kind, group = _debuff_group(name)   # for its icon and colour, as on a card's debuffs
                 found.append({"name": name, "uptime": min(seconds / total, 1.0), "seconds": round(seconds, 1), "kind": kind, "group": group,
                               "by": [actor for actor, _ in appliers[key][name].most_common(3)]})
+        shot = next((d for d in found if d["name"] == "Light Shot"), None)
+        dia = next((d for d in found if d["name"] == "Dia"), None)
+        if shot:   # it only adds to a Dia: shown as part of it, not on its own
+            found.remove(shot)
+            if dia:
+                dia["upgraded"] = min(shot["uptime"], dia["uptime"])
         out[key] = sorted(found, key=lambda d: (-d["uptime"], d["name"]))
     return out
 

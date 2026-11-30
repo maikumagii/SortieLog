@@ -58,6 +58,11 @@ class Store:
             self._conn.execute("CREATE TABLE IF NOT EXISTS foods (name TEXT PRIMARY KEY, text TEXT, stats TEXT, seen REAL)")
             # Gear: the game's text for each item seen in a set, and an index over the rows that say which set they were made in.
             self._conn.execute("CREATE TABLE IF NOT EXISTS items (name TEXT PRIMARY KEY, text TEXT, seen REAL)")
+            # What a run's uploader told us that the logs can't show (a Corsair's Phantom Roll+, a
+            # Geomancer's handbell): one answer per run, question and subject. Never trusted as
+            # fact on its own: answers.py decides each time whether results or gear bear it out.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS answers (uploader TEXT, run TEXT, question TEXT, subject TEXT, "
+                               "player TEXT, value TEXT, answered REAL, PRIMARY KEY (uploader, run, question, subject))")
             self._conn.execute("CREATE INDEX IF NOT EXISTS events_gear ON events(uploader, gear) WHERE gear IS NOT NULL")
             # Accounts, the browsers signed in to them, and the unguessable link each run is shared by.
             self._conn.execute("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, password TEXT, key_hash TEXT, "
@@ -371,6 +376,24 @@ class Store:
     def saved_get(self, kind, key):
         row = self._conn.execute("SELECT sig, value FROM saved WHERE kind = ? AND key = ?", [kind, key]).fetchone()
         return (row[0], json.loads(row[1])) if row else None
+
+    def answer_put(self, uploader, run, question, subject, player, value):
+        """Keeps (or, with value None, takes back) an answer about a run."""
+        with self._write:
+            if value is None:
+                self._conn.execute("DELETE FROM answers WHERE uploader = ? AND run = ? AND question = ? AND subject = ?",
+                                   [uploader, run, question, subject])
+            else:
+                self._conn.execute("INSERT OR REPLACE INTO answers VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                   [uploader, run, question, subject, player or None, str(value), time.time()])
+            self._conn.commit()   # (answers are read as pages are served, so nothing saved needs redoing)
+
+    def answers(self, uploader, run=None):
+        """This uploader's answers, for one run or (run None) every run, newest first."""
+        sql, params = "SELECT * FROM answers WHERE uploader = ?", [uploader]
+        if run is not None:
+            sql, params = sql + " AND run = ?", params + [run]
+        return [dict(r) for r in self._conn.execute(sql + " ORDER BY answered DESC", params).fetchall()]
 
     def saved_put(self, kind, key, sig, value):
         with self._write:

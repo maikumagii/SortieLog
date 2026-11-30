@@ -33,6 +33,8 @@ from .engine import (FULL, REPORT_TTL, Inline, Results, Settings, bench_sig, mon
 from .families import DAMAGE_TYPES, damage_type
 from .gearsets import gear_sets
 from .model import infer_cast_debuffs
+from .admin import set_level
+from .answers import SAID_BY_UPLOADER, level_readings, run_answers, stated_roll
 from .variants import target_label
 from .rules import RULES_TEXT, decode
 from .schema import normalize
@@ -751,6 +753,72 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         overview = with_damage_types(store, overview) if overview else {"monsters": [], "rows": None}
         return dict(overview, building=wait, status="fitting" if result is None else "ok", fitting=fit_status(store))
 
+    def run_entries(store, uploader, session):
+        """(overview, every monster card, still building) for a run, from its saved pieces."""
+        overview, wait = overview_answer(store, uploader, session)
+        if overview is None:
+            return None, [], wait
+        known, counts = known_profiles(store), store.target_counts(uploader, session.partition("~")[0])
+        entries = []
+        for name in dict.fromkeys(m["name"] for m in overview["monsters"]):
+            found, waiting = monster_answer(store, known, uploader, session, name, counts)
+            entries += found
+            wait = wait or waiting
+        return overview, entries, wait
+
+    def answers_by_key(store, uploader, session, entries, overview):
+        found = run_answers(store, uploader, session, overview or {"monsters": []}, entries,
+                            level_readings(store.run_rows(["mob_level"], uploader, session)))
+        return found, {(q["question"], q["subject"]): q["answer"] for q in found if q.get("answer")}
+
+    def with_answers(entries, answers):
+        """Each roll's average with what the uploader told us, where nothing measured it. Done as
+        pages are served, so an answer shows at once and nothing saved is redone."""
+        out = []
+        for entry in entries:
+            conditions = entry.get("conditions") or {}
+            buffs = []
+            for b in conditions.get("buffs") or []:
+                stated = stated_roll(b, answers) if b.get("rolls") else None
+                buffs.append(dict(b, effect=dict(b["effect"], stated=stated)) if stated else b)
+            out.append(dict(entry, conditions=dict(conditions, buffs=buffs)) if conditions else entry)
+        return out
+
+    @app.get("/api/report/answers")
+    def report_answers(request: Request, run: str | None = None, uploader: str | None = None, session: str | None = None):
+        """What this run can't tell from its logs, for its uploader to fill in, with each answer
+        and how far the logs bear it out. Anyone with the link sees them; only the uploader answers."""
+        uploader, session = which_run(request, run, uploader, session)
+        store = request.app.state.store
+        overview, entries, wait = run_entries(store, uploader, session)
+        found, _ = answers_by_key(store, uploader, session, entries, overview)
+        players = sorted({p["player"] for p in ((overview or {}).get("group") or {}).get("players", [])}
+                         | {p["player"] for kind in ("healing", "taken") for p in (((overview or {}).get("support") or {}).get(kind) or {}).get("players", [])})
+        return {"questions": found, "players": players, "can_answer": may_see(request, uploader), "building": wait}
+
+    @app.post("/api/report/answer")
+    async def report_answer(request: Request):
+        """Keeps (or, with "value" null, takes back) the uploader's answer to one of a run's questions."""
+        data = await body_json(request)
+        uploader, session = which_run(request, data.get("run"), data.get("uploader"), data.get("session"))
+        own(request, uploader)
+        question, subject, value = data.get("question"), str(data.get("subject") or ""), data.get("value")
+        if question not in ("roll_plus", "roll_job", "song_plus", "geo_piece", "run_level"):
+            raise HTTPException(status_code=400, detail="No such question.")
+        value = None if value in (None, "") else str(value).strip()
+        if value is not None and question in ("roll_plus", "song_plus", "run_level") and not (value.isdigit() and 0 < len(value) <= 3):
+            raise HTTPException(status_code=400, detail="That needs a number.")
+        player = str(data.get("player") or "").strip()[:40] or None
+        store = request.app.state.store
+
+        def save():
+            store.answer_put(uploader, session, question, subject, player, value)
+            if question == "run_level":   # the run's monsters take it, as if /checked (a real /check still wins)
+                slug = data.get("run") or store.run_slugs(uploader, [session], new_slug)[session]
+                set_level(store, slug, None if value is None else int(value), actor=SAID_BY_UPLOADER)
+        await asyncio.to_thread(save)
+        return {"ok": True}
+
     @app.get("/api/report/monster")
     def report_monster(request: Request, target: str, run: str | None = None, uploader: str | None = None,
                        session: str | None = None):
@@ -758,6 +826,10 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         uploader, session = which_run(request, run, uploader, session)
         store = request.app.state.store
         entries, wait = monster_answer(store, known_profiles(store), uploader, session, target)
+        if store.answers(uploader, session):   # rolls averaged with what the uploader told us
+            overview, all_entries, _ = run_entries(store, uploader, session)
+            _, answers = answers_by_key(store, uploader, session, all_entries, overview)
+            entries = with_answers(entries, answers)
         return {"target": target, "entries": entries, "building": wait}
 
     def benchmarks_answer(store, uploader, player):

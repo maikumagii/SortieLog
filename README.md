@@ -540,6 +540,14 @@ to fill up.
   the level from `/check` and, with autocheck on, checks each monster once you've engaged it:
   before that every monster there checks as 150. A `/check` of your own counts too. Hits on a
   monster before its check take the level it checked as afterwards.
+- **Help Fill This In:** a run asks its uploader, on its page, for what its logs couldn't settle
+  and that changes a number on it: the Corsair's Phantom Roll+ (and whether the roll's job was in
+  the party), the bard's Song+, the Geomancer's Geomancy+ piece, and a Temenos or Apollyon run's
+  level. Only what the logs didn't measure is asked. Answers are the uploader's word: each shows as
+  unverified until a measurement bears it out (a Chaos Roll fitting that Roll+, a song's strength,
+  a Fury, a /check) or that player's own logged gear does (their addon with an account). One the
+  logs rule out is marked contradicted. A song or Fury measuring weaker than an answer allows isn't
+  called wrong: lower Singing, instrument or Geomancy skill would explain it.
 - **Damage Taken in Temenos and Apollyon:** every monster there takes 50% less damage, so hits
   there are doubled before DEF is measured.
 - **Debuff land rates:** for each target and party action, how often it landed, was resisted,
