@@ -191,3 +191,20 @@ def test_each_fight_has_the_healing_done_during_it_and_the_damage_taken_from_it(
     fights = fight_support(rows)
     assert fights["Aita"]["healing"]["total"] == 900 and fights["Aita"]["taken"]["total"] == 400
     assert fights["Ghatjot"]["healing"]["total"] == 0 and fights["Ghatjot"]["taken"]["players"] == []
+
+
+def test_debuff_uptime_counts_from_landing_to_wearing_off():
+    from sortielog.conditions import fight_support
+    hit = lambda t, status: {"kind": "melee", "t": t, "target": "Aita", "target_id": 7, "actor": "Kalali", "is_me": 1,
+                             "damage": 300, "mob_status": status}
+    rows = [hit(0, ""), hit(100, "Distract III+Saboteur"),
+            {"kind": "status_on", "t": 10, "target": "Aita", "target_id": 7, "actor": "Xismal", "detail": "Distract II"},
+            {"kind": "status_on", "t": 20, "target": "Aita", "target_id": 7, "actor": "Xismal", "detail": "Distract III+Saboteur"},
+            {"kind": "status_off", "t": 60, "target": "Aita", "target_id": 7, "detail": "Distract III+Saboteur"},
+            {"kind": "status_on", "t": 30, "target": "Aita", "target_id": 7, "actor": "Valsur", "detail": "Box Step lv1 <- Box Step"},
+            hit(50, "Box Step lv1;Distract III+Saboteur"), hit(70, ""),   # Box Step gone by 70 without a wear-off
+            {"kind": "party_action", "t": 0, "target": "Aita", "target_id": 7, "actor": "Kalali", "detail": "Dia II"}]
+    debuffs = {d["name"]: d for d in fight_support(rows)["Aita"]["debuffs"]}
+    assert debuffs["Distract"]["seconds"] == 50 + 0 and debuffs["Distract"]["by"] == ["Xismal"]   # 10 to 60; seen again only at the last hit
+    assert debuffs["Box Step"]["seconds"] == 40   # 30 to 70
+    assert debuffs["Dia"]["uptime"] == 1.0        # a 120 s Dia over a 100 s fight

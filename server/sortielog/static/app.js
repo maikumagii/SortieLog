@@ -634,10 +634,18 @@ function fightRows(label, data) {
 }
 function fightTable(label, data) {
   const rows = fightRows(label, data), fight = (data.fights || {})[label];
-  if (!rows.length) return "";
+  const debuffs = (fight && fight.debuffs) || [];
+  if (!rows.length && !debuffs.length) return "";
   const cell = (v) => (v ? num(v) : "–");
-  return `<div class="fight">${subhead(`The Party${fight ? ` · ${duration(Math.max(fight.end - fight.start, 1)).replace("min", "Min")}` : ""}`)}` +
-    miniTable(["Player", "Dealt", "Taken", "Healed"], rows.map((r) => [r.mine ? `${r.player} (You)` : r.player, cell(r.dealt), cell(r.taken), cell(r.healed)])) + "</div>";
+  return `<div class="fight">${rows.length ? subhead(`The Party${fight ? ` · ${duration(Math.max(fight.end - fight.start, 1)).replace("min", "Min")}` : ""}`) +
+    miniTable(["Player", "Dealt", "Taken", "Healed"], rows.map((r) => [r.mine ? `${r.player} (You)` : r.player, cell(r.dealt), cell(r.taken), cell(r.healed)])) : ""}${uptimeList(debuffs)}</div>`;
+}
+// How much of the fight each debuff was on the monster, and who put it there.
+function uptimeList(debuffs) {
+  if (!debuffs.length) return "";
+  return subhead("Debuff Uptime") + `<div class="uptime">${debuffs.map((d) => `<div class="urow" title="Up ${esc(duration(d.seconds))} of the fight">
+      <span class="uname">${esc(d.name)}</span><div class="track"><div class="fill" style="width:${Math.round(d.uptime * 100)}%"></div></div>
+      <span class="num">${Math.round(d.uptime * 100)}%</span><span class="muted small uby">${d.by.length ? `by ${esc(d.by.join(", "))}` : ""}</span></div>`).join("")}</div>`;
 }
 
 // Yours, whoever logged the run.

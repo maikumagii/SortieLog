@@ -18,7 +18,7 @@ from statistics import median
 
 from .advice import DEF_DOWN, MAGIC_WS, _matches, defense_now
 from .estimate import WEAPON_CLASS
-from .model import DEF_PATTERNS, EVA_PATTERNS
+from .model import DEF_PATTERNS, DOT_SECONDS, EVA_PATTERNS
 from .potency import accuracy_gain, aria_range, fit_attack, fury_tier, roll_tier, song_tier
 from .schema import split_list
 
@@ -446,25 +446,105 @@ def fight_support(rows, label=lambda row: row.get("target")):
             return float(_detail(r).get("seconds", 0)) if r.get("kind") in ("party_melee", "party_damage", "party_taken", "party_heal") else 0.0
         except (TypeError, ValueError):
             return 0.0
-    spans, taken = {}, defaultdict(list)
+    spans, mob_spans, taken = {}, {}, defaultdict(list)
     for r in rows:
         if not r.get("target") or r.get("t") is None or r.get("kind") not in FIGHT_KINDS:
             continue
         key = label(r)
-        span = spans.setdefault(key, [r["t"] - stretch(r), r["t"]])
-        span[0], span[1] = min(span[0], r["t"] - stretch(r)), max(span[1], r["t"])
+        for span in (spans.setdefault(key, [r["t"] - stretch(r), r["t"]]),
+                     mob_spans.setdefault((key, r.get("target_id") or r["target"]), [r["t"] - stretch(r), r["t"]])):
+            span[0], span[1] = min(span[0], r["t"] - stretch(r)), max(span[1], r["t"])
         if r["kind"] == "party_taken":
             taken[key].append(r)
     heals = [r for r in rows if r.get("kind") == "party_heal" and r.get("t") is not None]
     empty = {"taken": {"players": [], "total": 0}, "healing": {"players": [], "total": 0}}
+    debuffs = debuff_uptime(rows, mob_spans, label)
     out = {}
     for key, (start, end) in spans.items():
         during = [r for r in heals if r["t"] >= start and r["t"] - stretch(r) <= end]
-        out[key] = dict(group_support(taken[key] + during) or empty, start=start, end=end)
+        out[key] = dict(group_support(taken[key] + during) or empty, start=start, end=end, debuffs=debuffs.get(key, []))
     return out
 
 
 FIGHT_KINDS = ("ws", "ws_miss", "melee", "melee_miss", "party_melee", "party_damage", "party_taken")
+# Rows that carry the monster's debuffs as the addon saw them at that moment.
+SNAPSHOT_KINDS = ("melee", "melee_miss", "ws", "ws_miss", "ws_other", "party_action", "state")
+
+
+def debuff_name(label):
+    """A debuff as the uptime counts it: 'Distract III+Saboteur', 'Box Step lv3 <- Box Step' and
+    'Dia II' are Distract, Box Step and Dia, so a stronger cast replacing a weaker one stays up."""
+    label = label.split(" <- ")[0].split("+")[0].strip()
+    label = re.sub(r" lv\d+$", "", label)
+    return re.sub(r" (?:I|II|III|IV|V)$", "", label).strip()
+
+
+def debuff_uptime(rows, mob_spans, label=lambda row: row.get("target")):
+    """How long each debuff was up during each monster's fight. A debuff is up from when it lands
+    to when it wears off, and counts as gone at a hit that no longer shows it (a wear-off the addon
+    didn't see); one a hit shows that wasn't seen landing counts from there. A Dia cast counts for
+    its full length. mob_spans: {(label, monster id): (start, end)}, each monster's own fight.
+    Returns {label: [{"name", "uptime", "seconds", "by"}]}, most up first."""
+    by_mob = defaultdict(list)
+    for r in rows:
+        if r.get("t") is not None and r.get("target") and (r.get("kind") in ("status_on", "status_off") or r.get("kind") in SNAPSHOT_KINDS):
+            by_mob[(label(r), r.get("target_id") or r.get("target"))].append(r)
+    up, appliers, fought = defaultdict(lambda: defaultdict(list)), defaultdict(lambda: defaultdict(Counter)), defaultdict(dict)
+    for (key, mob), events in by_mob.items():
+        if (key, mob) not in mob_spans:
+            continue
+        start, end = mob_spans[(key, mob)]
+        fought[key][mob] = (start, end)
+        events.sort(key=lambda r: r["t"])
+        opened, intervals = {}, up[key]
+        for r in events:
+            kind, t = r["kind"], r["t"]
+            if kind == "status_on" and r.get("detail"):
+                name = debuff_name(r["detail"])
+                opened.setdefault(name, t)
+                if r.get("actor"):
+                    appliers[key][name][r["actor"]] += 1
+            elif kind == "status_off" and r.get("detail"):
+                name = debuff_name(r["detail"])
+                if name in opened:
+                    intervals[name].append((opened.pop(name), t))
+            elif r.get("mob_status") is not None:
+                shown = {debuff_name(tag) for tag in split_list(r["mob_status"])}
+                for name in [n for n in opened if n not in shown]:
+                    intervals[name].append((opened.pop(name), t))
+                for name in shown - set(opened):
+                    opened[name] = t
+            if kind == "party_action" and r.get("detail") in DOT_SECONDS:
+                intervals["Dia"].append((t, t + DOT_SECONDS[r["detail"]]))
+                if r.get("actor"):
+                    appliers[key]["Dia"][r["actor"]] += 1
+        for name, since in opened.items():
+            intervals[name].append((since, end))
+    out = {}
+    for key, intervals in up.items():
+        total = sum(max(b - a, 0) for a, b in fought[key].values()) or 1
+        found = []
+        for name, pieces in intervals.items():
+            seconds = 0.0
+            for mob_start, mob_end in fought[key].values():
+                clipped = sorted((max(a, mob_start), min(b, mob_end)) for a, b in pieces if min(b, mob_end) > max(a, mob_start))
+                reach = None
+                for a, b in clipped:   # the union, so overlapping casts count once
+                    if reach is None or a > reach[1]:
+                        if reach:
+                            seconds += reach[1] - reach[0]
+                        reach = [a, b]
+                    else:
+                        reach[1] = max(reach[1], b)
+                if reach:
+                    seconds += reach[1] - reach[0]
+            if seconds > 0:
+                found.append({"name": name, "uptime": min(seconds / total, 1.0), "seconds": round(seconds, 1),
+                              "by": [actor for actor, _ in appliers[key][name].most_common(3)]})
+        out[key] = sorted(found, key=lambda d: (-d["uptime"], d["name"]))
+    return out
+
+
 
 
 def loadouts(rows, player=None):

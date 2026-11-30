@@ -3,6 +3,92 @@
  "event": null,
  "fights": {
   "Locus Dire Bat": {
+   "debuffs": [
+    {
+     "by": [],
+     "name": "Distract",
+     "seconds": 525.0,
+     "uptime": 0.387596899
+    },
+    {
+     "by": [],
+     "name": "Light Shot",
+     "seconds": 369.6,
+     "uptime": 0.272868217
+    },
+    {
+     "by": [],
+     "name": "Feint",
+     "seconds": 355.6,
+     "uptime": 0.2625323
+    },
+    {
+     "by": [],
+     "name": "Box Step",
+     "seconds": 336.7,
+     "uptime": 0.248578811
+    },
+    {
+     "by": [],
+     "name": "Frailty",
+     "seconds": 266.7,
+     "uptime": 0.196899225
+    },
+    {
+     "by": [],
+     "name": "Slow",
+     "seconds": 259.7,
+     "uptime": 0.191731266
+    },
+    {
+     "by": [],
+     "name": "Angon",
+     "seconds": 231.7,
+     "uptime": 0.171059432
+    },
+    {
+     "by": [],
+     "name": "Evasion Down",
+     "seconds": 220.5,
+     "uptime": 0.162790698
+    },
+    {
+     "by": [],
+     "name": "Indi-Frailty",
+     "seconds": 217.0,
+     "uptime": 0.160206718
+    },
+    {
+     "by": [],
+     "name": "Geo-Torpor",
+     "seconds": 217.0,
+     "uptime": 0.160206718
+    },
+    {
+     "by": [],
+     "name": "Torpor",
+     "seconds": 214.9,
+     "uptime": 0.158656331
+    },
+    {
+     "by": [],
+     "name": "Defense Down",
+     "seconds": 213.5,
+     "uptime": 0.157622739
+    },
+    {
+     "by": [],
+     "name": "Quick Step",
+     "seconds": 170.1,
+     "uptime": 0.125581395
+    },
+    {
+     "by": [],
+     "name": "Dia",
+     "seconds": 160.3,
+     "uptime": 0.118346253
+    }
+   ],
    "end": 2994.3,
    "healing": {
     "players": [],
@@ -15,6 +101,92 @@
    }
   },
   "Locus Wivre": {
+   "debuffs": [
+    {
+     "by": [],
+     "name": "Distract",
+     "seconds": 275.1,
+     "uptime": 0.376797699
+    },
+    {
+     "by": [],
+     "name": "Defense Down",
+     "seconds": 224.7,
+     "uptime": 0.307766059
+    },
+    {
+     "by": [],
+     "name": "Geo-Torpor",
+     "seconds": 203.0,
+     "uptime": 0.278044104
+    },
+    {
+     "by": [],
+     "name": "Light Shot",
+     "seconds": 189.7,
+     "uptime": 0.259827421
+    },
+    {
+     "by": [],
+     "name": "Slow",
+     "seconds": 165.9,
+     "uptime": 0.227229147
+    },
+    {
+     "by": [],
+     "name": "Feint",
+     "seconds": 131.6,
+     "uptime": 0.180249281
+    },
+    {
+     "by": [],
+     "name": "Dia",
+     "seconds": 129.5,
+     "uptime": 0.177372963
+    },
+    {
+     "by": [],
+     "name": "Quick Step",
+     "seconds": 126.7,
+     "uptime": 0.173537872
+    },
+    {
+     "by": [],
+     "name": "Angon",
+     "seconds": 123.9,
+     "uptime": 0.16970278
+    },
+    {
+     "by": [],
+     "name": "Indi-Frailty",
+     "seconds": 122.5,
+     "uptime": 0.167785235
+    },
+    {
+     "by": [],
+     "name": "Box Step",
+     "seconds": 120.4,
+     "uptime": 0.164908917
+    },
+    {
+     "by": [],
+     "name": "Frailty",
+     "seconds": 100.1,
+     "uptime": 0.137104506
+    },
+    {
+     "by": [],
+     "name": "Torpor",
+     "seconds": 89.6,
+     "uptime": 0.122722915
+    },
+    {
+     "by": [],
+     "name": "Evasion Down",
+     "seconds": 32.2,
+     "uptime": 0.0441035475
+    }
+   ],
    "end": 3099.3,
    "healing": {
     "players": [],

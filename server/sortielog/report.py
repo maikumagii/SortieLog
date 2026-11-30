@@ -32,7 +32,7 @@ MOSTLY = 0.8           # share of hits at (or below) the cap for a flat verdict
 Z99 = 2.576
 CHECK_SWINGS = 100     # observed hit rate is compared with the expected one from this many swings
 REPORT_KINDS = ["ws", "ws_miss", "party_melee", "party_damage", "melee", "melee_miss", "state", "party_action", "food",
-                "party_taken", "party_heal"]
+                "party_taken", "party_heal", "status_on", "status_off"]
 
 
 def _quantile(values, q):

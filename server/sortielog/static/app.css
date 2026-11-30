@@ -427,3 +427,12 @@ form[aria-busy="true"] { cursor: progress; }
 .list > .jobline { margin: 0 0 .4rem; }
 @media (prefers-reduced-motion: reduce) { .jobline .fill { transition: none; } .jobline .fill.waiting { animation: none; } }
 @media (max-width: 560px) { .jobline, .fitbar { flex-wrap: wrap; gap: .35rem .75rem; } .jobline .track, .fitbar .track { width: 100%; } }
+
+/* Debuff uptime on a fight: a bar per debuff, in the accent (green and red are kept for healing and damage taken). */
+.uptime { display: grid; gap: .3rem; margin: .2rem 0 .4rem; }
+.uptime .urow { display: grid; grid-template-columns: minmax(6rem, 9rem) minmax(4rem, 1fr) 3rem minmax(0, 10rem); gap: .6rem; align-items: center; font-size: .86rem; }
+.uptime .track { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.uptime .fill { height: 100%; border-radius: 4px; background: var(--accent); }
+.uptime .num { text-align: right; }
+.uptime .uname, .uptime .uby { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 560px) { .uptime .urow { grid-template-columns: 6.5rem 1fr 2.6rem; } .uptime .uby { display: none; } }
