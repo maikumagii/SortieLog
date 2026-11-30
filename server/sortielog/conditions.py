@@ -547,7 +547,8 @@ def debuff_uptime(rows, mob_spans, label=lambda row: row.get("target")):
                 if reach:
                     seconds += reach[1] - reach[0]
             if seconds > 0:
-                found.append({"name": name, "uptime": min(seconds / total, 1.0), "seconds": round(seconds, 1),
+                kind, group = _debuff_group(name)   # for its icon and colour, as on a card's debuffs
+                found.append({"name": name, "uptime": min(seconds / total, 1.0), "seconds": round(seconds, 1), "kind": kind, "group": group,
                               "by": [actor for actor, _ in appliers[key][name].most_common(3)]})
         out[key] = sorted(found, key=lambda d: (-d["uptime"], d["name"]))
     return out

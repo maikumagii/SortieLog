@@ -642,14 +642,18 @@ function fightTable(label, data) {
     miniTable(["Player", "Dealt", "Taken", "Healed", "Melee Hit Rate", "WS Hit Rate"], rows.map((r) => [r.mine ? `${r.player} (You)` : r.player, cell(r.dealt), cell(r.taken), cell(r.healed),
       pctOf(r.hits, r.swings), r.ws ? `${pctOf(r.ws - r.wsMissed, r.ws)} of ${num(r.ws)}` : "–"])) : ""}${uptimeList(debuffs)}</div>`;
 }
-// How much of the fight each debuff was on the monster, and who put it there.
+// How much of the fight each debuff was on the monster, and who put it there: the same chips as a
+// card's debuffs, with how long each was up.
 function uptimeList(debuffs) {
   if (!debuffs.length) return "";
-  return subhead("Debuff Uptime") + `<div class="uptime">${debuffs.map((d) => `<div class="urow" title="Up ${esc(duration(d.seconds))} of the fight">
-      <span class="uname">${esc(d.name)}</span><div class="track"><div class="fill" style="width:${Math.round(d.uptime * 100)}%"></div></div>
-      <span class="num">${Math.round(d.uptime * 100)}%</span><span class="muted small uby">${d.by.length ? `by ${esc(d.by.join(", "))}` : ""}</span></div>`).join("")}</div>`;
+  return subhead("Debuff Uptime") + `<div class="chips uptime">${debuffs.map((d) => {
+    const title = [d.group ? `${d.kind === "eva" ? "Lowers Evasion" : "Lowers DEF"}: ${GROUP_WORDS[d.group]}` : "",
+      `up ${duration(d.seconds)} of the fight`, d.by.length ? `put on by ${d.by.join(", ")}` : ""].filter(Boolean).join("\n");
+    const icon = ICONS[d.group] || ICONS[d.kind] || ICONS.other;
+    return `<span class="status k-${d.kind}" title="${esc(title)}"><svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg>
+      <span>${esc(d.name)}</span><span class="fx">up ${Math.max(Math.round(d.uptime * 100), 1)}%</span>${d.by.length ? `<span class="up">${esc(d.by[0])}</span>` : ""}</span>`;
+  }).join("")}</div>`;
 }
-
 // Yours, whoever logged the run.
 const isMine = (p) => (account.accounts ? account.characters.includes(p.player) : p.me);
 

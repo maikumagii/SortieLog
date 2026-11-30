@@ -6,84 +6,112 @@
    "debuffs": [
     {
      "by": [],
+     "group": "distract",
+     "kind": "eva",
      "name": "Distract",
      "seconds": 525.0,
      "uptime": 0.387596899
     },
     {
      "by": [],
+     "group": "dia",
+     "kind": "def",
      "name": "Light Shot",
      "seconds": 369.6,
      "uptime": 0.272868217
     },
     {
      "by": [],
+     "group": "evaother",
+     "kind": "eva",
      "name": "Feint",
      "seconds": 355.6,
      "uptime": 0.2625323
     },
     {
      "by": [],
+     "group": "step",
+     "kind": "def",
      "name": "Box Step",
      "seconds": 336.7,
      "uptime": 0.248578811
     },
     {
      "by": [],
+     "group": "frailty",
+     "kind": "def",
      "name": "Frailty",
      "seconds": 266.7,
      "uptime": 0.196899225
     },
     {
      "by": [],
+     "group": null,
+     "kind": "other",
      "name": "Slow",
      "seconds": 259.7,
      "uptime": 0.191731266
     },
     {
      "by": [],
+     "group": "defdown",
+     "kind": "def",
      "name": "Angon",
      "seconds": 231.7,
      "uptime": 0.171059432
     },
     {
      "by": [],
+     "group": "evaother",
+     "kind": "eva",
      "name": "Evasion Down",
      "seconds": 220.5,
      "uptime": 0.162790698
     },
     {
      "by": [],
+     "group": "frailty",
+     "kind": "def",
      "name": "Indi-Frailty",
      "seconds": 217.0,
      "uptime": 0.160206718
     },
     {
      "by": [],
+     "group": "torpor",
+     "kind": "eva",
      "name": "Geo-Torpor",
      "seconds": 217.0,
      "uptime": 0.160206718
     },
     {
      "by": [],
+     "group": "torpor",
+     "kind": "eva",
      "name": "Torpor",
      "seconds": 214.9,
      "uptime": 0.158656331
     },
     {
      "by": [],
+     "group": "defdown",
+     "kind": "def",
      "name": "Defense Down",
      "seconds": 213.5,
      "uptime": 0.157622739
     },
     {
      "by": [],
+     "group": "qstep",
+     "kind": "eva",
      "name": "Quick Step",
      "seconds": 170.1,
      "uptime": 0.125581395
     },
     {
      "by": [],
+     "group": "dia",
+     "kind": "def",
      "name": "Dia",
      "seconds": 160.3,
      "uptime": 0.118346253
@@ -104,84 +132,112 @@
    "debuffs": [
     {
      "by": [],
+     "group": "distract",
+     "kind": "eva",
      "name": "Distract",
      "seconds": 275.1,
      "uptime": 0.376797699
     },
     {
      "by": [],
+     "group": "defdown",
+     "kind": "def",
      "name": "Defense Down",
      "seconds": 224.7,
      "uptime": 0.307766059
     },
     {
      "by": [],
+     "group": "torpor",
+     "kind": "eva",
      "name": "Geo-Torpor",
      "seconds": 203.0,
      "uptime": 0.278044104
     },
     {
      "by": [],
+     "group": "dia",
+     "kind": "def",
      "name": "Light Shot",
      "seconds": 189.7,
      "uptime": 0.259827421
     },
     {
      "by": [],
+     "group": null,
+     "kind": "other",
      "name": "Slow",
      "seconds": 165.9,
      "uptime": 0.227229147
     },
     {
      "by": [],
+     "group": "evaother",
+     "kind": "eva",
      "name": "Feint",
      "seconds": 131.6,
      "uptime": 0.180249281
     },
     {
      "by": [],
+     "group": "dia",
+     "kind": "def",
      "name": "Dia",
      "seconds": 129.5,
      "uptime": 0.177372963
     },
     {
      "by": [],
+     "group": "qstep",
+     "kind": "eva",
      "name": "Quick Step",
      "seconds": 126.7,
      "uptime": 0.173537872
     },
     {
      "by": [],
+     "group": "defdown",
+     "kind": "def",
      "name": "Angon",
      "seconds": 123.9,
      "uptime": 0.16970278
     },
     {
      "by": [],
+     "group": "frailty",
+     "kind": "def",
      "name": "Indi-Frailty",
      "seconds": 122.5,
      "uptime": 0.167785235
     },
     {
      "by": [],
+     "group": "step",
+     "kind": "def",
      "name": "Box Step",
      "seconds": 120.4,
      "uptime": 0.164908917
     },
     {
      "by": [],
+     "group": "frailty",
+     "kind": "def",
      "name": "Frailty",
      "seconds": 100.1,
      "uptime": 0.137104506
     },
     {
      "by": [],
+     "group": "torpor",
+     "kind": "eva",
      "name": "Torpor",
      "seconds": 89.6,
      "uptime": 0.122722915
     },
     {
      "by": [],
+     "group": "evaother",
+     "kind": "eva",
      "name": "Evasion Down",
      "seconds": 32.2,
      "uptime": 0.0441035475
