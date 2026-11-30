@@ -298,7 +298,7 @@ def test_a_family_can_be_set_by_hand_and_nothing_is_guessed_from_the_name(tmp_pa
     import sortielog.app as app_module
     from sortielog.admin import main
     from sortielog.families import family_of
-    assert family_of("Demisang Monk") == "Not Listed" and family_of("Locus Dire Bat") == "Not Listed"
+    assert family_of("Demisang Monk") == "Fomor" and family_of("Locus Dire Bat") == "Not Listed"   # Sortie's D sector is all Fomor
     assert family_of("Volte Monk @ Dynamis - Jeuno [D]") == "Volte"            # the two groups agreed by hand
     assert family_of("Air Circle") == family_of("Light Halo") == "Circles and Halos"
     assert family_of("Volte Monk", None, {"Volte Monk": {"family": "Fomor"}}) == "Fomor"   # the wiki would still win
@@ -335,7 +335,8 @@ def test_families_are_looked_up_once_and_kept(tmp_path):
     wiki = {name: found for name, (_, found) in store.saved_all("wiki").items()}
     assert family_of("Triboulex [hard]", None, wiki) == "Defiant"
     assert family_of("Volte Monk", None, wiki) == "Volte"                        # no page: one of the agreed groups
-    assert family_of("Demisang Monk", None, wiki) == "Not Listed"                # no page, and no guessing from the name
+    assert family_of("Demisang Monk", None, wiki) == "Fomor"                     # no page: placed by its Sortie sector
+    assert family_of("Locus Dire Bat", None, wiki) == "Not Listed"               # no page, and no guessing from the name
     assert family_of("Triboulex", {"Triboulex": "Sortie bosses"}, wiki) == "Sortie bosses"
     def offline(name):
         raise OSError("no network")

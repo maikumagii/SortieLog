@@ -4,8 +4,9 @@ The game doesn't send a monster's family, so it's looked up on BG-Wiki. A monste
 either carries a Family field, or is itself the family's page (looking up "Gabbrath" lands on
 "Category:Gabbrath"). Each monster is looked up once and the answer is kept in the database (a
 missing page is kept too, and tried again after a week), so the wiki sees one request per
-monster. Two groups the wiki has no pages for are fixed here (GROUPS); otherwise nothing is
-read from the name, and a monster the wiki doesn't list is "Not Listed" until someone sets it
+monster. Two groups the wiki has no pages for are fixed here (GROUPS), and Sortie's ordinary
+monsters are placed by their sector and name (SORTIE_SECTORS); otherwise nothing is read from
+the name, and a monster the wiki doesn't list is "Not Listed" until someone sets it
 by hand, which also wins over the wiki:
 
     docker compose exec sortielog python -m sortielog.admin set-family --target "Volte Monk" --family "Volte"
@@ -26,6 +27,28 @@ UNSORTED = "Not Listed"
 GROUPS = [(re.compile(r" (Circle|Halo)$", re.I), "Circles and Halos"), (re.compile(r"^Volte ", re.I), "Volte")]
 
 
+# Sortie: every ordinary monster's name starts with its sector's word (Abject is A, Biune B...), and
+# each sector holds only a few families (BG-Wiki's Sortie aggro table). So the family is whichever
+# of its sector's families the name carries ("Abject Acuex"), or, in D and H where every monster is a
+# Fomor, Fomor ("Demisang White Mage"). The sectors' NMs are left to the wiki.
+SORTIE_SECTORS = {"Abject": ("Acuex", "Leech", "Hecteyes"), "Biune": ("Elemental", "Umbril"),
+                  "Cachaemic": ("Ghost", "Skeleton", "Corse"), "Demisang": ("Fomor",), "Esurient": ("Slime", "Slug", "Flan"),
+                  "Fetid": ("Elemental", "Pixie"), "Gyvewrapped": ("Hound", "Dullahan", "Vampyr"), "Haughty": ("Fomor",)}
+SORTIE_NMS = re.compile(r"^(Abject Obdella|Biune Porxie|Cachaemic Bhoot|Demisang Deleterious|Esurient Botulus|Fetid Ixion|"
+                        r"Gyvewrapped Naraka|Haughty Tulittia)$")
+
+
+def sortie_family(name):
+    """A Sortie monster's family from its sector and name, or None (an NM, or not a Sortie name)."""
+    sector, _, rest = name.partition(" ")
+    families = SORTIE_SECTORS.get(sector)
+    if not families or not rest or SORTIE_NMS.match(name):
+        return None
+    if len(families) == 1:
+        return families[0]
+    return next((f for f in families if re.search(rf"\b{f}s?\b", rest, re.I)), None)
+
+
 def base_name(label):
     """'Aminon [hard] @ Outer Ra'Kaznar' -> 'Aminon'."""
     return label.split(" @ ")[0].split(" [")[0]
@@ -39,7 +62,7 @@ def family_of(label, overrides=None, wiki=None):
     listed = ((wiki or {}).get(name) or {}).get("family")
     if listed:
         return listed
-    return next((family for pattern, family in GROUPS if pattern.search(name)), UNSORTED)
+    return sortie_family(name) or next((family for pattern, family in GROUPS if pattern.search(name)), UNSORTED)
 
 
 # ---------------------------------------------------------------- the wiki

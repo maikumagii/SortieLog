@@ -275,3 +275,14 @@ def test_an_admin_can_say_what_level_a_temenos_run_was(tmp_path):
         assert main(["--db", path, "set-level", "--run", run["slug"], "--level", "135"]) == 0   # said again: replaces it
         overview = client.get("/api/report/overview", params={"run": run["slug"]}).json()
         assert sorted(m["target"] for m in overview["monsters"]) == ["Temenos Aern [lv135]", "Temenos Euvhi [lv135]"]
+
+
+def test_sortie_monsters_are_placed_by_sector_and_name():
+    from sortielog.families import family_of
+    found = {name: family_of(name) for name in ("Demisang White Mage", "Haughty Warrior", "Abject Acuex", "Abject Leech",
+                                                "Biune Fire Elemental", "Gyvewrapped Vampyr", "Esurient Flan [lv135]",
+                                                "Abject Obdella", "Abject Bat", "Locus Dire Bat")}
+    assert found == {"Demisang White Mage": "Fomor", "Haughty Warrior": "Fomor", "Abject Acuex": "Acuex", "Abject Leech": "Leech",
+                     "Biune Fire Elemental": "Elemental", "Gyvewrapped Vampyr": "Vampyr", "Esurient Flan [lv135]": "Flan",
+                     "Abject Obdella": "Not Listed", "Abject Bat": "Not Listed", "Locus Dire Bat": "Not Listed"}
+    assert family_of("Abject Obdella", wiki={"Abject Obdella": {"family": "Leech"}}) == "Leech"   # an NM is the wiki's
