@@ -572,7 +572,7 @@ const damageView = { focus: "all", perSecond: !!(store.get("slog-damage") || {})
 
 // The extra columns for the source in focus: [width, heading, cell(player)].
 function damageColumns(focus, view, sources) {
-  if (focus === "ws") return [["3.2rem", "Uses", (p) => num(p.weapon_skills)], ["4.8rem", "Average", (p) => (p.average ? num(p.average) : "–")], ["4.8rem", "Best", (p) => (p.best ? num(p.best) : "–")]];
+  if (focus === "ws") return [["3.2rem", "Uses", (p) => num(p.weapon_skills)], ["4.2rem", "Landed", (p) => pctOf(p.weapon_skills - (p.missed || 0), p.weapon_skills)], ["4.8rem", "Average", (p) => (p.average ? num(p.average) : "–")], ["4.8rem", "Best", (p) => (p.best ? num(p.best) : "–")]];
   if (focus === "melee") return [["4.5rem", "Hit Rate", (p) => pctOf(p.hits, p.swings)], ["6.5rem", "Hits", (p) => (p.swings ? `${num(p.hits)} / ${num(p.swings)}` : "–")]];
   if (focus === "other") return sources.map((id) => ["5.2rem", sourceName(id), (p) => (p.sources[id] ? num(p.sources[id]) : "–")]);
   return [["3.6rem", "Share", (p) => pctOf(p.damage, view.total)]];
@@ -589,8 +589,8 @@ function damageDetail(p, focus, view, group, whole) {
   if (focus === "ws") {
     if (!p.skills || !p.skills.length) return `<p class="muted small">No weapon skills logged.</p>`;
     const tp = p.skills.some((k) => k.tp != null);
-    return subhead(`${p.player}'s Weapon Skills`) + miniTable(["Weapon Skill", "Damage", "Share", "Uses", "Average", "Best", "Missed", "At 99,999"].concat(tp ? ["Average TP"] : []),
-      p.skills.map((k) => [k.name, num(k.damage), pctOf(k.damage, p.ws_damage), num(k.uses), k.average ? num(k.average) : "–", k.best ? num(k.best) : "–", k.missed || "–", k.capped || "–"]
+    return subhead(`${p.player}'s Weapon Skills`) + miniTable(["Weapon Skill", "Damage", "Share", "Uses", "Landed", "Average", "Best", "Missed", "At 99,999"].concat(tp ? ["Average TP"] : []),
+      p.skills.map((k) => [k.name, num(k.damage), pctOf(k.damage, p.ws_damage), num(k.uses), pctOf(k.uses - k.missed, k.uses), k.average ? num(k.average) : "–", k.best ? num(k.best) : "–", k.missed || "–", k.capped || "–"]
         .concat(tp ? [k.tp != null ? num(k.tp) : "–"] : []))) +
       tileRow([[`Every ${num(seconds / Math.max(p.weapon_skills, 1))} s`, "Between Weapon Skills"], p.average_tp ? [num(p.average_tp), "Average TP Used"] : null,
         p.tp_per_second ? [num(p.tp_per_second, 1), "TP Per Second"] : null, [pctOf(p.ws_damage, p.damage), "Of Their Damage"]]);
@@ -598,7 +598,7 @@ function damageDetail(p, focus, view, group, whole) {
   if (focus === "melee") {
     if (!p.swings) return `<p class="muted small">No melee logged.</p>`;
     const hands = Object.entries(p.hands || {});
-    return subhead(`${p.player}'s Melee`) + tileRow([[p.hits ? num(p.melee_damage / p.hits) : "–", "Average Hit"], p.best_hit ? [num(p.best_hit), "Best Hit"] : null,
+    return subhead(`${p.player}'s Melee`) + tileRow([[pctOf(p.hits, p.swings), `Hit Rate · ${num(p.hits)} / ${num(p.swings)}`], [p.hits ? num(p.melee_damage / p.hits) : "–", "Average Hit"], p.best_hit ? [num(p.best_hit), "Best Hit"] : null,
         p.hits ? [pctOf(p.crits || 0, p.hits), "Critical Hits"] : null, [num(p.swings / (seconds / 60)), "Swings Per Minute"], p.rounds ? [num((p.round_swings || p.swings) / p.rounds, 2), "Swings Per Round"] : null,
         p.rounds && p.multi_rounds != null ? [pctOf(p.multi_rounds, p.rounds), "Rounds With Multi-Attack"] : null, [pctOf(p.melee_damage, p.damage), "Of Their Damage"]]) +
       (hands.length ? miniTable(["Hand", "Damage", "Hit Rate", "Hits"], hands.map(([hand, h]) => [hand === "off" ? "Off Hand" : "Main Hand", num(h.damage), pctOf(h.hits, h.swings), `${num(h.hits)} / ${num(h.swings)}`])) : "");
@@ -625,10 +625,12 @@ function damageDetail(p, focus, view, group, whole) {
 function fightRows(label, data) {
   const fight = (data.fights || {})[label], rows = new Map();
   const add = (p, key, value) => {
-    const row = rows.get(p.player) || { player: p.player, mine: false, dealt: 0, taken: 0, healed: 0 };
+    const row = rows.get(p.player) || { player: p.player, mine: false, dealt: 0, taken: 0, healed: 0, swings: 0, hits: 0, ws: 0, wsMissed: 0 };
     row[key] += value || 0; row.mine = row.mine || p.me || isMine(p); rows.set(p.player, row);
   };
-  (((data.group || {}).targets || {})[label] || { players: [] }).players.forEach((p) => add(p, "dealt", p.damage));
+  (((data.group || {}).targets || {})[label] || { players: [] }).players.forEach((p) => {
+    add(p, "dealt", p.damage); add(p, "swings", p.swings); add(p, "hits", p.hits); add(p, "ws", p.weapon_skills); add(p, "wsMissed", p.missed);
+  });
   if (fight) { fight.taken.players.forEach((p) => add(p, "taken", p.damage)); fight.healing.players.forEach((p) => add(p, "healed", p.healed)); }
   return [...rows.values()].sort((x, y) => y.dealt - x.dealt || y.healed - x.healed || y.taken - x.taken);
 }
@@ -638,7 +640,8 @@ function fightTable(label, data) {
   if (!rows.length && !debuffs.length) return "";
   const cell = (v) => (v ? num(v) : "–");
   return `<div class="fight">${rows.length ? subhead(`The Party${fight ? ` · ${duration(Math.max(fight.end - fight.start, 1)).replace("min", "Min")}` : ""}`) +
-    miniTable(["Player", "Dealt", "Taken", "Healed"], rows.map((r) => [r.mine ? `${r.player} (You)` : r.player, cell(r.dealt), cell(r.taken), cell(r.healed)])) : ""}${uptimeList(debuffs)}</div>`;
+    miniTable(["Player", "Dealt", "Taken", "Healed", "Hit Rate", "WS Landed"], rows.map((r) => [r.mine ? `${r.player} (You)` : r.player, cell(r.dealt), cell(r.taken), cell(r.healed),
+      pctOf(r.hits, r.swings), r.ws ? `${pctOf(r.ws - r.wsMissed, r.ws)} of ${num(r.ws)}` : "–"])) : ""}${uptimeList(debuffs)}</div>`;
 }
 // How much of the fight each debuff was on the monster, and who put it there.
 function uptimeList(debuffs) {
