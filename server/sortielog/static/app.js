@@ -1220,7 +1220,10 @@ async function monsterPage(token, name) {
                  `${num(p.hits)} hits and ${num(p.swings)} swings logged`].filter(Boolean).join(" · ");
 
   // What BG-Wiki lists it as weak and strong against: its own page, else its family's.
-  const side = (title, items) => miniTable([title, "Damage It Takes"], items.length ? items.map((i) => [i.name, i.amount || "–"]) : [["Nothing Listed", "–"]]);
+  // Each element in its own colour (weapon types like Slashing stay plain).
+  const named = (name) => ELEMENT_NAMES.has(name) ? `<span class="el el-${name.toLowerCase()}"><i aria-hidden="true"></i>${esc(name)}</span>` : esc(name);
+  const side = (title, items) => `<div class="tablewrap"><table class="mini"><tr><th>${esc(title)}</th><th class="r">Damage It Takes</th></tr>
+    ${(items.length ? items : [{ name: "Nothing Listed" }]).map((i) => `<tr><td>${named(i.name)}</td><td class="r num">${esc(i.amount || "–")}</td></tr>`).join("")}</table></div>`;
   const r = p.resist;
   const resist = !r ? `<div class="muted small">BG-Wiki doesn't list what this one is weak or strong against.</div>`
     : `<div class="resist">${side("Weak Against", r.weak)}${side("Strong Against", r.strong)}</div>
@@ -1237,6 +1240,8 @@ async function monsterPage(token, name) {
       <div class="card"><h3>Debuffs Measured on It</h3>${debuffs}</div>
       ${landing}${mine}</div>`;
 }
+
+const ELEMENT_NAMES = new Set(["Fire", "Ice", "Wind", "Earth", "Thunder", "Water", "Light", "Dark"]);
 
 // ---------------------------------------------------------------- benchmark
 // A fight on something weak enough that every hit is capped says nothing about the monster and

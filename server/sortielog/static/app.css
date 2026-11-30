@@ -427,3 +427,13 @@ form[aria-busy="true"] { cursor: progress; }
 .list > .jobline { margin: 0 0 .4rem; }
 @media (prefers-reduced-motion: reduce) { .jobline .fill { transition: none; } .jobline .fill.waiting { animation: none; } }
 @media (max-width: 560px) { .jobline, .fitbar { flex-wrap: wrap; gap: .35rem .75rem; } .jobline .track, .fitbar .track { width: 100%; } }
+
+/* The eight elements, each in its own colour: a swatch and the name, darker in light mode to stay readable. */
+.el { display: inline-flex; align-items: center; gap: .45rem; font-weight: 600; color: var(--el); }
+.el i { width: .7rem; height: .7rem; border-radius: 50%; background: var(--el); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 18%, transparent); flex: none; }
+.el-fire { --el: #ff8a4c; } .el-ice { --el: #7fd6f2; } .el-wind { --el: #6fd38f; } .el-earth { --el: #d8b25a; }
+.el-thunder { --el: #b892ff; } .el-water { --el: #5c9dff; } .el-light { --el: #f5eecb; } .el-dark { --el: #a39bbf; }
+:root[data-theme="light"] .el-fire { --el: #c2410c; } :root[data-theme="light"] .el-ice { --el: #0e7490; }
+:root[data-theme="light"] .el-wind { --el: #1f7a45; } :root[data-theme="light"] .el-earth { --el: #8a5a12; }
+:root[data-theme="light"] .el-thunder { --el: #7c3aed; } :root[data-theme="light"] .el-water { --el: #1d4ed8; }
+:root[data-theme="light"] .el-light { --el: #9a7b1c; } :root[data-theme="light"] .el-dark { --el: #3b3552; }
