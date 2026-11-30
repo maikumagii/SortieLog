@@ -78,22 +78,52 @@ def _levels(rows):
     return found
 
 
+def _run_levels(rows):
+    """{session: [(start, end, zone, level), ...]}: levels said for a whole run ('mob_level' rows
+    naming no monster, from `admin set-level`). Each holds from its time until the session next
+    leaves that zone, so rows uploaded after it was said take it too."""
+    found = defaultdict(list)
+    said = [r for r in rows if r.get("kind") == "mob_level" and not r.get("target_id")
+            and LEVEL_ZONES.search(r.get("zone") or "") and r.get("t") is not None]
+    if not said:
+        return found
+    for r in said:
+        try:
+            level = int(str(r.get("detail")).strip())
+        except ValueError:
+            continue
+        away = [x["t"] for x in rows if x.get("session") == r.get("session") and x.get("t") is not None
+                and x["t"] > r["t"] and x.get("zone") and x["zone"] != r["zone"]]
+        found[r.get("session")].append((r["t"], min(away, default=float("inf")), r["zone"], level))
+    for readings in found.values():
+        readings.sort()
+    return found
+
+
 def with_levels(rows):
-    """rows, each row on a monster whose level was checked carrying it as a flag ('lv135'): the
-    reading at or before the row, else the first one after (a monster is usually checked once
-    it's engaged, after the first hits). Readings more than an hour away don't count."""
-    levels = _levels(rows)
-    if not levels:
+    """rows, each row on a Temenos or Apollyon monster whose level is known carrying it as a flag
+    ('lv135'): the monster's /check at or before the row, else the level said for its run (admin
+    set-level), else its first /check after the row (a monster is usually checked once it's
+    engaged, after the first hits). A /check more than an hour away doesn't count."""
+    levels, run_levels = _levels(rows), _run_levels(rows)
+    if not levels and not run_levels:
         return list(rows)
     out = []
     for r in rows:
-        readings = levels.get((r.get("session"), r.get("target_id"))) if r.get("target_id") else None
+        if not r.get("target_id") or not LEVEL_ZONES.search(r.get("zone") or ""):
+            out.append(r)   # only monsters where the run picks the level
+            continue
+        readings = levels.get((r.get("session"), r.get("target_id")))
         flags = [f for f in split_list(r.get("flags")) if not LEVEL_FLAG.match(f)]
-        level = None
         if readings and r.get("t") is not None:
             before = [lv for t, lv in readings if t <= r["t"] and r["t"] - t <= LEVEL_REACH]
             after = [lv for t, lv in readings if t > r["t"] and t - r["t"] <= LEVEL_REACH]
-            level = before[-1] if before else after[0] if after else None
+        else:
+            before = after = []
+        # A /check at or before the row, else what was said for its run, else the monster's next /check.
+        run = next((lv for start, end, zone, lv in reversed(run_levels.get(r.get("session"), []))
+                    if r.get("t") is not None and start <= r["t"] < end and zone == r.get("zone")), None)
+        level = before[-1] if before else run if run is not None else after[0] if after else None
         if level is not None:
             r = dict(r, flags=";".join(sorted(flags + [f"lv{level}"])))
         out.append(r)

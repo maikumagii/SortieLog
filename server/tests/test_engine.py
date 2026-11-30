@@ -275,6 +275,11 @@ def test_an_admin_can_say_what_level_a_temenos_run_was(tmp_path):
         assert main(["--db", path, "set-level", "--run", run["slug"], "--level", "135"]) == 0   # said again: replaces it
         overview = client.get("/api/report/overview", params={"run": run["slug"]}).json()
         assert sorted(m["target"] for m in overview["monsters"]) == ["Temenos Aern [lv135]", "Temenos Euvhi [lv135]"]
+        # The run goes on after it was said: a monster logged later takes it too.
+        client.post("/ingest", json=[dict(swing(40 + i, t=now + 4100 + i), zone="Temenos", target="Temenos Ghrah", target_id=79)
+                                     for i in range(3)], headers={"X-Token": "k1"})
+        overview = client.get("/api/report/overview", params={"run": run["slug"]}).json()
+        assert "Temenos Ghrah [lv135]" in [m["target"] for m in overview["monsters"]]
 
 
 def test_sortie_monsters_are_placed_by_sector_and_name():
@@ -286,3 +291,13 @@ def test_sortie_monsters_are_placed_by_sector_and_name():
                      "Biune Fire Elemental": "Elemental", "Gyvewrapped Vampyr": "Vampyr", "Esurient Flan [lv135]": "Flan",
                      "Abject Obdella": "Not Listed", "Abject Bat": "Not Listed", "Locus Dire Bat": "Not Listed"}
     assert family_of("Abject Obdella", wiki={"Abject Obdella": {"family": "Leech"}}) == "Leech"   # an NM is the wiki's
+
+
+def test_a_level_said_for_a_run_lasts_until_the_session_leaves_the_zone():
+    from sortielog.variants import with_levels
+    hit = lambda t, zone="Temenos": {"kind": "melee", "t": t, "target": "Temenos Euvhi", "target_id": 5, "zone": zone, "session": "s"}
+    rows = [{"kind": "mob_level", "t": 0, "zone": "Temenos", "session": "s", "detail": "135"},
+            hit(10), hit(5000), hit(6000, zone="Port Jeuno"), hit(7000),            # back in after leaving: a new run
+            {"kind": "mob_level", "t": 6500, "zone": "Temenos", "session": "s", "target_id": 5, "detail": "145"}, hit(6600)]
+    flags = [r.get("flags") for r in with_levels(rows) if r["kind"] == "melee"]
+    assert flags == ["lv135", "lv135", None, "lv145", "lv145"]   # the new run's own /check counts, not the old one's

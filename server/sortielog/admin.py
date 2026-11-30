@@ -30,11 +30,14 @@ RENEW_SECONDS = 1800   # a reading again this long after the last one, well insi
 
 
 def set_level(store, run, level, target=None):
-    """Says every Temenos or Apollyon monster in a run (or only those named `target`) was at
-    `level`, as if each had been /checked: a 'mob_level' reading just before a monster's first
-    row, and again wherever that monster id turns up after a while (ids are reused as monsters
-    respawn, and a reading only reaches an hour), so all of its rows take it. Readings set this
-    way before are replaced. run: a run's link or slug. Returns how many monsters it was set for."""
+    """Says a Temenos or Apollyon run's monsters were at `level`, as if each had been /checked.
+    For the whole run it's one 'mob_level' reading naming no monster, at the run's start: it holds
+    until the session leaves the zone, so monsters logged after it was said take it too. With
+    `target`, only monsters of that name: a reading just before each one's first row, and again
+    wherever its id turns up after a while (ids are reused as monsters respawn, and a reading only
+    reaches an hour). A /check logged by the addon wins over either. Readings set this way before,
+    for the same monsters, are replaced. run: a run's link or slug.
+    Returns (how many monsters it now covers, uploader, run id)."""
     found = store.run_for_slug(run.rstrip("/").rsplit("/", 1)[-1])
     if not found:
         raise SystemExit(f"no run has the link {run!r}")
@@ -45,19 +48,32 @@ def set_level(store, run, level, target=None):
         if (row.get("target_id") and row.get("t") is not None and LEVEL_ZONES.search(row.get("zone") or "")
                 and (target is None or (row.get("target") or "").lower() == target.lower())):
             rows[row["target_id"]].append(row)
+    if not rows:
+        return 0, uploader, run_id
+    every = [r for seen in rows.values() for r in seen]
+    start, end = min(r["t"] for r in every), max(r["t"] for r in every)
     readings = []
-    for mob, seen in rows.items():
-        last = None
-        for row in sorted(seen, key=lambda r: r["t"]):
-            if last is None or row["t"] - last > RENEW_SECONDS:
-                readings.append({"kind": "mob_level", "t": row["t"] - 0.001, "zone": row["zone"], "session": session,
-                                 "target": row["target"], "target_id": mob, "actor": SET_BY_ADMIN, "is_me": 0,
-                                 "detail": str(level)})
-                last = row["t"]
+    if target is None:
+        first = min(every, key=lambda r: r["t"])
+        readings.append({"kind": "mob_level", "t": start - 0.001, "zone": first["zone"], "session": session,
+                         "actor": SET_BY_ADMIN, "is_me": 0, "detail": str(level)})
+    else:
+        for mob, seen in rows.items():
+            last = None
+            for row in sorted(seen, key=lambda r: r["t"]):
+                if last is None or row["t"] - last > RENEW_SECONDS:
+                    readings.append({"kind": "mob_level", "t": row["t"] - 0.001, "zone": row["zone"], "session": session,
+                                     "target": row["target"], "target_id": mob, "actor": SET_BY_ADMIN, "is_me": 0,
+                                     "detail": str(level)})
+                    last = row["t"]
     with store._write:
-        for mob in rows:
-            store._conn.execute("DELETE FROM events WHERE uploader = ? AND session = ? AND kind = 'mob_level' "
-                                "AND target_id = ? AND actor = ?", [uploader, session, mob, SET_BY_ADMIN])
+        if target is None:   # anything said for this run before, for all of it or for some of its monsters
+            store._conn.execute("DELETE FROM events WHERE uploader = ? AND session = ? AND kind = 'mob_level' AND actor = ? "
+                                "AND t BETWEEN ? AND ?", [uploader, session, SET_BY_ADMIN, start - 1, end + 1])
+        else:
+            for mob in rows:
+                store._conn.execute("DELETE FROM events WHERE uploader = ? AND session = ? AND kind = 'mob_level' "
+                                    "AND target_id = ? AND actor = ?", [uploader, session, mob, SET_BY_ADMIN])
         store._conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
         store._conn.commit()
     store.insert(readings, uploader)
@@ -145,8 +161,13 @@ def main(argv=None):
             return 0
         if args.command == "set-level":
             count, uploader, run_id = set_level(store, args.run, args.level, args.target)
-            print(f"{count} monster{'s' if count != 1 else ''} in {uploader}'s run {run_id} set to level {args.level}"
-                  if count else "no Temenos or Apollyon monsters in that run (or none with that name)")
+            if not count:
+                print("no Temenos or Apollyon monsters in that run (or none with that name)")
+            elif args.target:
+                print(f"{count} {args.target} in {uploader}'s run {run_id} set to level {args.level}")
+            else:
+                print(f"{uploader}'s run {run_id} set to level {args.level}: the {count} monster{'s' if count != 1 else ''} "
+                      "logged so far, and any logged later in the run")
             return 0
         if args.command == "set-ability-type":
             store.saved_put("ability", args.name, "hand:0", {"type": args.type})
