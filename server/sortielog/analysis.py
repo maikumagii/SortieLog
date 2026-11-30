@@ -12,7 +12,7 @@ from statistics import median
 from .benchmark import candidates, flagged
 from .hp import combine_estimates, fight_estimates
 from .rates import debuff_rates
-from .variants import variant_of
+from .variants import variant_of, with_levels
 from .estimate import damage_taken
 from .model import (batch_anomalies, cast_timelines, defense_samples, evasion_samples, fill_accuracy, fit_defense,
                     fit_evasion, infer_cast_debuffs, summarize)
@@ -138,7 +138,7 @@ def _attack_sensitivity(samples):
 # is then a merge of digests plus the fits, and a restart or a new upload only has to digest the
 # sessions that got new rows instead of reading every row again.
 
-DIGEST_VERSION = 3   # bump when digest_rows changes what it keeps (3: Damage Taken by zone)
+DIGEST_VERSION = 4   # bump when digest_rows changes what it keeps (3: Damage Taken by zone, 4: levels)
 SEP = "\x1f"
 
 
@@ -170,7 +170,7 @@ def digest_rows(rows, tp_bonus=None):
     tp_bonus = tp_bonus or {}
     bench = candidates(rows)
     # A fight logged as a benchmark says nothing reliable about the monster, so it stays out of the rest.
-    rows = [r for r in rows if not flagged(r)]
+    rows = with_levels([r for r in rows if not flagged(r)])   # a checked monster's level, as a variant flag
     zones = sorted({(r["target"], r["zone"]) for r in rows if r.get("target") and r.get("zone")})
     rows = [dict(r, target=_encode(r)) if r.get("target") else r for r in rows]
     rows, dia_tagged = infer_cast_debuffs(rows)

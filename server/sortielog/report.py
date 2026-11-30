@@ -24,7 +24,7 @@ from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS
 from .model import (DEF_PATTERNS, DOT_SECONDS, FILL_WINDOW, PDIF_CAP, eva_offset, fill_accuracy, infer_cast_debuffs,
                     relevant_tags)
 from .schema import split_list
-from .variants import target_label
+from .variants import target_label, with_levels
 
 DAMAGE_CAP = 99999
 MIN_SAMPLES = 5        # a section needs this many logged hits to say anything
@@ -32,7 +32,7 @@ MOSTLY = 0.8           # share of hits at (or below) the cap for a flat verdict
 Z99 = 2.576
 CHECK_SWINGS = 100     # observed hit rate is compared with the expected one from this many swings
 REPORT_KINDS = ["ws", "ws_miss", "party_melee", "party_damage", "melee", "melee_miss", "state", "party_action", "food",
-                "party_taken", "party_heal", "status_on", "status_off"]
+                "party_taken", "party_heal", "status_on", "status_off", "mob_level"]
 
 
 def _quantile(values, q):
@@ -331,7 +331,7 @@ def prepare_run(rows, profiles, foods=None, gear_pdl=None):
     Accuracy filled in, split by monster. rows: one uploader's rows for one run (REPORT_KINDS),
     oldest first. foods: {name: {"stats"}} from the store. gear_pdl: {gear signature: damage
     limit listed on that set}, so each hit knows what the set it was made in carries."""
-    raw = list(rows)
+    raw = with_levels(rows)   # a checked monster's level, as a variant flag
     return _finish(raw, _rebuilt(raw), zone_split(profiles), foods, gear_pdl)
 
 
@@ -340,9 +340,11 @@ def extend_run(prep, new_rows, profiles, foods=None, gear_pdl=None):
     again: only the new rows, and the rows near them in time that they can change, are rebuilt.
     None when the monster profiles split monsters differently now, so it has to start over."""
     multi = zone_split(profiles)
-    if multi != prep["multi"]:
-        return None
-    raw, rows, old = prep["raw"] + list(new_rows), list(prep["rows"]), len(prep["raw"])
+    if multi != prep["multi"] or any(r.get("kind") == "mob_level" for r in new_rows):
+        return None   # (a new /check can relabel rows already prepared)
+    old = len(prep["raw"])
+    raw = prep["raw"] + with_levels(prep["raw"] + list(new_rows))[old:]
+    rows = list(prep["rows"])
     times = [r["t"] for r in new_rows if r.get("t") is not None]
     low, high = (min(times) - REACH, max(times) + REACH) if times else (math.inf, -math.inf)
     # Rows near the new ones, with everything within REACH of them for the rebuild to read.

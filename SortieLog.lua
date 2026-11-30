@@ -24,7 +24,8 @@ Commands (//slog ...):
   automode on|off             Apply the suggested WeaponskillMode automatically.
   profiles                    Refresh target profiles from the server now.
   checkparam                  Measure Accuracy now (/checkparam, output shown).
-  autocheck on|off            Run /checkparam automatically (hidden) for new buff/gear states.
+  autocheck on|off            Run /checkparam automatically (hidden) for new buff/gear states, and
+                              /check a monster once you engage it in Temenos or Apollyon (its level).
   acc <main> [sub]            Set Accuracy by hand for the current buff/gear state.
   new                         Start a new session/CSV file.
   test                        Send a test row.
@@ -32,7 +33,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.9.1'
+_addon.version = '0.9.2'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -172,8 +173,8 @@ local WALL_WINDOW = 6
 -------------------------------------------------------------------------------
 
 local DEFAULT_RULES = [==[
-rules	4
-addon	0.9.1	0.7.0
+rules	5
+addon	0.9.2	0.7.0
 num	tally_seconds	30
 set	damage	1,2,67,77,110,157,185,187,197,227,252,264,265,274,281,317,352,353,379,413,522,576,577,648,650,736,747,748,749,802,803
 set	added_damage	161,163,229
@@ -208,6 +209,7 @@ record	15	party_taken	t	seq	actor_id	target_id	target_hpp	damage	crit	detail
 record	16	party_heal	t	seq	actor_id	damage	crit	detail
 record	17	gearset	t	seq	actor_id	detail
 record	18	item	t	seq	actor_id	detail
+record	19	mob_level	t	seq	actor_id	target_id	target_hpp	detail
 ]==]
 
 local rules = { version = 0, nums = {}, sets = {}, maps = {}, names = {}, context = {}, layouts = {},
@@ -340,6 +342,8 @@ local state = {
     pending_ws = nil,    -- { tp, t, ws_id } captured from the outgoing WS packet
     mob_tags = {},       -- [mob_id] = { [key] = { label, expires } } debuffs seen on each monster
     my_buff_names = {},  -- [buff id] = { names, newest first }: songs, rolls and Fury as cast on you
+    mob_level = {},      -- [mob id] = level from /check, in zones where the run sets it (Temenos, Apollyon)
+    level_checked = {},  -- [mob id] = true once it's been /checked automatically after you engaged it
     last_roll = {},      -- [corsair id] = { name, cc } their latest roll, for Double-Up
     fury = {},           -- [geomancer id] = the Geo-Fury label they last cast, for a later Ecliptic Attrition
     auras = {},          -- [key] = { label, expires } effects that follow a player (Indi-, Entrust)
@@ -570,7 +574,7 @@ end
 local PROFILE_SECONDS = 120
 local profiles = {}            -- [target name] = { def, eva, eva_max, level, confident, def_effects, eva_effects, base_includes, weak, strong }
 local profiles_meta = { fetched = 0, next = 0, count = 0, status = 'not fetched' }
-local profile_for   -- (name) -> profile, label; defined once the context helpers exist
+local profile_for   -- (name, mob id) -> profile, label; defined once the context helpers exist
 
 local function parse_effects(text, out)
     for pair in (text or ''):gmatch('[^;]+') do
@@ -879,6 +883,7 @@ end
 
 local tally_add, tally_flush   -- defined with the damage totals below
 local party_tp_used            -- defined with the action handling below
+local levels = {}   -- a monster's level from /check: levels.note(mob id, level), levels.check(mob); defined below
 local LEAN_KINDS = { melee = true, melee_miss = true, ranged = true, ranged_miss = true }
 
 local after_emit   -- (row): set once the context helpers exist; describes a gear set the first time it's seen
@@ -893,7 +898,7 @@ local function emit(row)
         state.file:flush()
     end
     -- Lean mode: per-hit rows against targets that are already well known stay in the CSV only.
-    local known_profile = row.target and profile_for and profile_for(row.target)
+    local known_profile = row.target and profile_for and profile_for(row.target, row.target_id)
     local known = known_profile and known_profile.confident
     if settings.http.enabled and not (settings.lean and known and LEAN_KINDS[row.kind]) then
         http_enqueue(row)
@@ -1608,6 +1613,7 @@ local function handle_action(act)
         for _, target in ipairs(act.targets) do
             local mob = monster_target(target.id)
             if mob then
+                levels.check(mob)   -- engaged now: where the run sets the level, /check it once
                 for _, action in ipairs(target.actions or {}) do
                     local msg = action.message
                     local kind, crit
@@ -1762,7 +1768,39 @@ local function handle_action(act)
     end
 end
 
+-- A monster's level, from /check. In Temenos and Apollyon the run picks it, and the monsters' stats
+-- with it, so their numbers are kept apart by level ("Temenos Euvhi [lv135]"). Before it's
+-- engaged a monster there checks as 150 whatever was picked, so one is /checked again
+-- automatically once you've engaged it (with autocheck on).
+levels.first_msg, levels.last_msg = 170, 178   -- "... seems like a decent challenge" and the rest; param = level
+function levels.zone()
+    local zone = zone_name()
+    return zone:find('^Temenos') ~= nil or zone:find('^Apollyon') ~= nil
+end
+
+function levels.note(target_id, level)
+    if not levels.zone() or not level or level < 1 or level > 999 then return end
+    local mob = windower.ffxi.get_mob_by_id(target_id)
+    if not mob or not mob.is_npc then return end
+    state.mob_level[mob.id] = level
+    local player = windower.ffxi.get_player()
+    local row = base_row('mob_level', state.me_id, player and player.name or '', mob)
+    row.detail = tostring(level)
+    emit(row)
+end
+
+function levels.check(mob)
+    if not settings.autocheck or not levels.zone() or state.level_checked[mob.id] then return end
+    local current = windower.ffxi.get_mob_by_target('t')
+    if not current or current.id ~= mob.id then return end
+    state.level_checked[mob.id] = true
+    windower.send_command('input /check <t>')
+end
+
 local function handle_action_message(actor_id, target_id, message_id, param_1)
+    if message_id >= levels.first_msg and message_id <= levels.last_msg then
+        return levels.note(target_id, param_1)
+    end
     if MSG_DEFEAT[message_id] then
         state.mob_tags[target_id] = nil
         state.ws_history[target_id] = nil
@@ -2154,13 +2192,19 @@ local function verdict(a)
     return 'Still Learning', 'Not Enough Hits Logged Yet'
 end
 
--- Same label as the server's variants.py: a variant flag (hard, normal, v<n>) picks that variant's
--- profile only (hard mode never falls back to normal numbers); otherwise zone-qualified, then plain.
-profile_for = function(name)
+-- Same label as the server's variants.py: a variant flag (hard, normal, v<n>), or the level /check
+-- gave for this monster where the run sets it (lv<n>), picks that variant's profile only (hard
+-- mode never falls back to normal numbers); otherwise zone-qualified, then plain.
+profile_for = function(name, mob_id)
     local variant
     for flag in pairs(state.flags) do
         local f = flag:lower()
         if (f == 'hard' or f == 'normal' or f:match('^v%d%d?$')) and (not variant or f < variant) then variant = f end
+    end
+    local level = mob_id and state.mob_level[mob_id]
+    if level then
+        local f = 'lv' .. level
+        if not variant or f < variant then variant = f end
     end
     local zone = zone_name()
     local candidates
@@ -2196,7 +2240,7 @@ local function hud_update()
         state.advice = nil
         return
     end
-    local profile, label = profile_for(mob.name)
+    local profile, label = profile_for(mob.name, mob.id)
     if not profile then
         hud:text(label .. '\n' .. tint(HUD_COLOR.why, 'Still Learning This One'))
         hud:show()
@@ -2368,6 +2412,7 @@ windower.register_event('zone change', function()
     state.acc_cache, state.sig = {}, nil   -- new run: buff potencies may differ
     state.accuracy, state.acc_sub = nil, nil
     state.ws_history = {}
+    state.mob_level, state.level_checked = {}, {}   -- monster ids are reused in the next run
     profiles_meta.next = socket.gettime() + 5
     refresh_party(true)
 end)

@@ -173,7 +173,7 @@ tracked.
 | `//slog lean on\|off` | Don't upload per-hit rows for well-known targets |
 | `//slog profiles` | Refresh target profiles now |
 | `//slog checkparam` | Measure Accuracy now (output shown) |
-| `//slog autocheck on\|off` | Automatic hidden `/checkparam` for new buff/gear states (default on) |
+| `//slog autocheck on\|off` | Automatic hidden `/checkparam` for new buff/gear states, and a `/check` of each monster you engage in Temenos or Apollyon for its level (default on) |
 | `//slog acc <main> [sub]` | Set Accuracy by hand for the current buff/gear state |
 | `//slog targets <name,name>` | Only log these monsters (empty = all) |
 | `//slog flag <name> [on\|off]`, `flag clear`, `flags` | Context the game doesn't report |
@@ -535,6 +535,13 @@ to fill up.
   zone appended ("Locus Dire Bat @ Qufim Island"). The HUD uses the same label, and with a variant
   flag set it never falls back to another variant's numbers. Clear the flag after the fight
   (`//slog flag hard off`).
+- **Levels in Temenos and Apollyon:** the run picks the monsters' level there, and their stats
+  change with it, so each level is kept apart ("Temenos Euvhi [lv135]"). The addon (0.9.2) reads
+  the level from `/check` and, with autocheck on, checks each monster once you've engaged it:
+  before that every monster there checks as 150. A `/check` of your own counts too. Hits on a
+  monster before its check take the level it checked as afterwards.
+- **Damage Taken in Temenos and Apollyon:** every monster there takes 50% less damage, so hits
+  there are doubled before DEF is measured.
 - **Debuff land rates:** for each target and party action, how often it landed, was resisted,
   had no effect or missed, from the game's result message for each cast.
 - **Caching and locking:** each target's fit is stored with a fingerprint of its data and reused

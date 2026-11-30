@@ -236,3 +236,26 @@ def test_box_step_lowers_def_by_its_published_amount_not_a_measured_one():
     assert profile["def_effects"] == {"Angon": -18.0}   # the measured -5.5% for Box Step lv6 is set aside
     assert defense_now(profile, ["Box Step lv6"])[0] == 850.0     # 5% at level 1, 2% more each level: 15%
     assert defense_now(profile, ["Box Step lv10"])[0] == 770.0
+
+
+def test_a_checked_level_keeps_temenos_monsters_apart_by_level():
+    from sortielog.variants import with_levels
+    hit = lambda t, mob, zone="Temenos": {"kind": "melee", "t": t, "target": "Temenos Euvhi", "target_id": mob, "zone": zone, "session": "s"}
+    check = lambda t, mob, level, zone="Temenos": {"kind": "mob_level", "t": t, "target": "Temenos Euvhi", "target_id": mob,
+                                                   "zone": zone, "session": "s", "detail": str(level)}
+    rows = [check(0, 1, 150), hit(5, 1), check(8, 1, 135), hit(10, 1),   # 150 before engaging, then 135
+            hit(20, 2), check(25, 2, 145),                                # hit before its check: still 145
+            hit(30, 3),                                                   # never checked
+            check(40, 4, 120, zone="Qufim Island"), hit(41, 4, zone="Qufim Island")]   # levels aren't picked there
+    flags = [r.get("flags") for r in with_levels(rows) if r["kind"] == "melee"]
+    assert flags == ["lv135", "lv135", "lv145", None, None]
+
+
+def test_a_run_lists_a_checked_monster_under_its_level(tmp_path):
+    now, zone = time.time(), "Temenos"
+    rows = [dict(swing(i, t=now + i), zone=zone, target="Temenos Euvhi", target_id=77) for i in range(4)]
+    rows.append(dict(swing(9, t=now + 9), zone=zone, kind="mob_level", target="Temenos Euvhi", target_id=77, detail="135", damage=None))
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "l.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        overview = client.get("/api/report/overview", params={"uploader": "kalali", "session": "s~1"}).json()
+        assert [m["target"] for m in overview["monsters"]] == ["Temenos Euvhi [lv135]"]

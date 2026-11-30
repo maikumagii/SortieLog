@@ -33,14 +33,14 @@ from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy
 from .report import REPORT_KINDS, build_target, extend_run, prepare_run, run_overview, zone_split
 from .store import Store
-from .variants import target_label
+from .variants import target_label, with_levels
 
 log = logging.getLogger("sortielog")
 
 LANES = ("now", "background")
 ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions: Dia casts
 RESULT_VERSION = 3   # bump when a saved analysis from the previous code can't be served as it is
-REPORT_VERSION = 15  # bump when build_report's output changes, so saved reports are rebuilt once
+REPORT_VERSION = 16  # bump when build_report's output changes, so saved reports are rebuilt once
 PREBUILD_RUNS = 40   # how many of the latest runs get their report prepared after each fit
 FULL = repr((None, None, None, None))   # the all-data analysis
 PROGRESS_EVERY = 0.5   # seconds between progress writes
@@ -100,7 +100,7 @@ def bench_sig(store, uploader, player):
 
 def _hp(store, known):
     multi = {name.split(" @ ")[0].split(" [")[0] for name in known if " @ " in name}
-    return estimate_hp(store.query(HP_KINDS), lambda row: target_label(row, multi))
+    return estimate_hp(with_levels(store.query(HP_KINDS + ["mob_level"])), lambda row: target_label(row, multi))
 
 
 def with_wiki(store, known):
