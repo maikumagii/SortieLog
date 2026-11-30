@@ -45,6 +45,12 @@ class Store:
             # Bumped whenever stored rows are edited (not just added), so cached analyses refresh.
             self._conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER)")
             self._conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('revision', 0)")
+            # Edits that touch one session's rows only (a run's level said after the fact): counted
+            # per session, so only that session's report pieces and digest are redone, plus a total
+            # ('edits') that makes the monster fits run again.
+            self._conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('edits', 0)")
+            self._conn.execute("CREATE TABLE IF NOT EXISTS session_edits (uploader TEXT, session TEXT, value INTEGER, "
+                               "PRIMARY KEY (uploader, session))")
             # Saved analyses (so a restart doesn't refit) and per-target fits (reused while their
             # data is unchanged, or while locked).
             self._conn.execute("CREATE TABLE IF NOT EXISTS analysis_cache (key TEXT PRIMARY KEY, count INTEGER, "
@@ -445,8 +451,30 @@ class Store:
             params.append(session)
         return [r[0] for r in self._conn.execute(sql + f" ORDER BY {column}", params).fetchall()]
 
-    def revision(self):
-        return self._conn.execute("SELECT value FROM meta WHERE key = 'revision'").fetchone()[0]
+    def revision(self, uploader=None, session=None):
+        """Bumped whenever stored rows are edited in a way that can touch any session. With a
+        session (its base id, without "~n"), that session's own edits are added on: "3.2". A session
+        never edited on its own gives the plain number, so its saved pieces stay current."""
+        value = self._conn.execute("SELECT value FROM meta WHERE key = 'revision'").fetchone()[0]
+        if session is None:
+            return value
+        row = self._conn.execute("SELECT value FROM session_edits WHERE uploader = ? AND session = ?",
+                                 [uploader, session]).fetchone()
+        return f"{value}.{row[0]}" if row and row[0] else value
+
+    def session_edits(self):
+        """{(uploader, session): edits} for every session edited on its own."""
+        return {(u, s): v for u, s, v in self._conn.execute("SELECT uploader, session, value FROM session_edits")}
+
+    def fit_revision(self):
+        """What the monster fits are worked out against: any edit, to any session's rows."""
+        return self.revision() + self._conn.execute("SELECT value FROM meta WHERE key = 'edits'").fetchone()[0]
+
+    def _session_edited(self, uploader, session):
+        """Notes an edit to one session's rows. Call inside _writing()."""
+        self._conn.execute("INSERT INTO session_edits VALUES (?, ?, 1) ON CONFLICT (uploader, session) "
+                           "DO UPDATE SET value = value + 1", [uploader, session])
+        self._conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'edits'")
 
     def set_weapon(self, actor=None, uploader=None, session=None, since=None, until=None,
                    main_dmg=None, sub_dmg=None, main_weapon=None, sub_weapon=None, overwrite=False, dry_run=False):

@@ -75,7 +75,8 @@ def set_level(store, run, level, target=None, actor=SET_BY_ADMIN):
             for mob in rows:
                 store._conn.execute("DELETE FROM events WHERE uploader = ? AND session = ? AND kind = 'mob_level' "
                                     "AND target_id = ? AND actor = ?", [uploader, session, mob, actor])
-        store._conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
+        # Only this run's report pieces and digest are redone (and the fits): not every run's.
+        store._session_edited(uploader, session)
         store._conn.commit()
     if level is not None:
         store.insert(readings, uploader)

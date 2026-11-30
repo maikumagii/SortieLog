@@ -59,7 +59,7 @@ class Settings:
 # current without building it.
 
 def signature(store):
-    return store.count(), store.revision()
+    return store.count(), store.fit_revision()
 
 
 def overview_key(uploader, session):
@@ -67,7 +67,8 @@ def overview_key(uploader, session):
 
 
 def overview_sig(store, uploader, session):
-    return f"{REPORT_VERSION}:{store.session_count(uploader, session.partition('~')[0])}:{store.revision()}"
+    base = session.partition('~')[0]
+    return f"{REPORT_VERSION}:{store.session_count(uploader, base)}:{store.revision(uploader, base)}"
 
 
 def monster_key(uploader, session, name):
@@ -406,7 +407,8 @@ class Engine:
         store = self.store
         step = (lambda a, b, stage=None: progress.part(low + (high - low) * a, low + (high - low) * b, stage)) \
             if progress else (lambda a, b, stage=None: None)
-        count, revision, multi = store.session_count(uploader, session.partition("~")[0]), store.revision(), zone_split(known)
+        base = session.partition("~")[0]
+        count, revision, multi = store.session_count(uploader, base), store.revision(uploader, base), zone_split(known)
         with self.prepare_lock:
             entry = self.prepared.get((uploader, session))
             if entry and (entry["count"], entry["revision"], entry["prep"]["multi"]) == (count, revision, multi):
@@ -466,7 +468,7 @@ class Engine:
         """The cards for one monster name in a run (more than one only when the name has variants)."""
         store = self.store
         counts = store.target_counts(uploader, session.partition("~")[0]) if counts is None else counts
-        revision = store.revision()
+        revision = store.revision(uploader, session.partition("~")[0])
 
         def build():
             asked = time.perf_counter()

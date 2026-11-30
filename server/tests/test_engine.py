@@ -395,3 +395,27 @@ def test_a_connection_left_in_a_transaction_recovers_on_its_next_write(tmp_path)
     assert store._conn.in_transaction
     assert store.job_request("fit", "k")["state"] == "queued"
     assert store.job_claim("background")["key"] == "k"
+
+
+def test_saying_one_runs_level_only_redoes_that_run(tmp_path):
+    """A run's level (said by an admin or answered on the run page) edits that run's rows only:
+    its report pieces and digest are redone, and the fits, but no other run's saved pieces."""
+    from sortielog.admin import main
+    from sortielog.analysis import collect_digests
+    from sortielog.engine import overview_sig, signature
+    now, path = time.time(), str(tmp_path / "two.db")
+    rows = [dict(swing(i, t=now + i), session=s, seq=i, zone="Temenos", target="Temenos Euvhi", target_id=77)
+            for s in ("a", "b") for i in range(4)]
+    with TestClient(app_module.create_app(db_path=path, udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        runs = {r["session"].partition("~")[0]: r for r in client.get("/api/runs").json()}
+        store = Store(path)
+        collect_digests(store)
+        before = {s: overview_sig(store, "kalali", r["session"]) for s, r in runs.items()}
+        fits_before = signature(store)
+        assert main(["--db", path, "set-level", "--run", runs["a"]["slug"], "--level", "135"]) == 0
+        after = {s: overview_sig(store, "kalali", r["session"]) for s, r in runs.items()}
+        assert after["b"] == before["b"]                # the other run's pieces stay current
+        assert after["a"] != before["a"]                # this run's are redone
+        assert signature(store) != fits_before          # and the monster fits run again
+        assert collect_digests(store)[1] == 1           # only the edited session is read again

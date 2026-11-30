@@ -678,7 +678,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def monster_answer(store, known, uploader, session, name, counts=None):
         """(entries, building or None) for one monster name in a run."""
         counts = store.target_counts(uploader, session.partition("~")[0]) if counts is None else counts
-        revision, key = store.revision(), monster_key(uploader, session, name)
+        revision, key = store.revision(uploader, session.partition("~")[0]), monster_key(uploader, session, name)
         fresh = lambda found: found is not None and found[0] == monster_sig(known, counts, revision, name, found[1])
         saved = store.saved_get("piece", key)
         if fresh(saved):
