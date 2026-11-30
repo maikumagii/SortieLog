@@ -208,3 +208,20 @@ def test_debuff_uptime_counts_from_landing_to_wearing_off():
     assert debuffs["Distract"]["seconds"] == 50 + 0 and debuffs["Distract"]["by"] == ["Xismal"]   # 10 to 60; seen again only at the last hit
     assert debuffs["Box Step"]["seconds"] == 40   # 30 to 70
     assert debuffs["Dia"]["uptime"] == 1.0        # a 120 s Dia over a 100 s fight
+
+
+
+def test_the_group_card_can_be_narrowed_to_the_bosses_or_the_bosses_and_nms(tmp_path):
+    now, zone = time.time(), "Outer Ra'Kaznar [U2]"
+    melee = lambda t, target, damage: dict(swing(int(t), t=now + t), zone=zone, kind="party_melee", is_me=0, actor="Valsur",
+                                           target=target, damage=damage, crit=0, detail="swings=10;hits=8;best=900;seconds=5")
+    rows = [dict(swing(0, t=now), zone=zone, target="Abject Thief"), melee(10, "Abject Thief", 1000),
+            melee(100, "Abject Obdella", 20000), melee(200, "Ghatjot", 300000),
+            dict(swing(201, t=now + 198), zone=zone, kind="party_heal", damage=900, crit=0, target=None, target_id=None,
+                 detail="source=magic;swings=1;hits=1;best=900;seconds=0;name=Cure IV;to=Valsur")]
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "s.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        sets = client.get("/api/report/overview", params={"uploader": "kalali", "session": "s~1"}).json()["sets"]
+        assert sets["bosses"]["monsters"] == ["Ghatjot"] and sets["bosses"]["group"]["total"] == 300000
+        assert sets["bosses_nms"]["group"]["total"] == 320000
+        assert sets["bosses"]["support"]["healing"]["total"] == 900   # healed during the Ghatjot fight

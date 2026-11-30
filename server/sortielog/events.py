@@ -33,9 +33,9 @@ EVENTS = [
                   ("Sector C", [r"^Cachaemic\b", r"^Skomora$"]), ("Sector D", [r"^Demisang\b", r"^Degei$"]),
                   ("Sector E", [r"^Esurient\b", r"^Dhartok$"]), ("Sector F", [r"^Fetid\b", r"^Gartell$"]),
                   ("Sector G", [r"^Gyvewrapped\b", r"^Triboulex$"]), ("Sector H", [r"^Haughty\b", r"^Aita$"])],
-     "bosses": [r"^(Ghatjot|Leshonn|Skomora|Degei|Dhartok|Gartell|Triboulex|Aita|Aminon)$",
-                r"^(Abject Obdella|Biune Porxie|Cachaemic Bhoot|Demisang Deleterious|Esurient Botulus|Fetid Ixion|"
-                r"Gyvewrapped Naraka|Haughty Tulittia)$"]},
+     "bosses": [r"^(Ghatjot|Leshonn|Skomora|Degei|Dhartok|Gartell|Triboulex|Aita|Aminon)$"],
+     "nms": [r"^(Abject Obdella|Biune Porxie|Cachaemic Bhoot|Demisang Deleterious|Esurient Botulus|Fetid Ixion|"
+             r"Gyvewrapped Naraka|Haughty Tulittia)$"]},
 ]
 
 
@@ -47,7 +47,7 @@ def event_for(zone):
 
 
 def classify(zone, monsters):
-    """Adds "role" ('boss' or 'trash') and "section" (a wave, or None) to each monster of a run
+    """Adds "role" ('boss', 'nm' or 'trash') and "section" (a wave, or None) to each monster of a run
     in this zone. monsters: [{"name", "start", ...}]. Returns the event's name, or None when the
     zone isn't one that's grouped (the monsters are then left alone)."""
     event = event_for(zone)
@@ -55,7 +55,8 @@ def classify(zone, monsters):
         return None
     matches = lambda name, patterns: any(re.search(p, name or "", re.I) for p in patterns)
     for m in monsters:
-        m["role"] = "boss" if matches(m["name"], event["bosses"]) else "trash"
+        m["role"] = ("boss" if matches(m["name"], event["bosses"]) else "nm" if matches(m["name"], event.get("nms", []))
+                     else "trash")
         m["section"] = next((title for title, patterns in event["sections"] if matches(m["name"], patterns)), None)
     if event["sections"]:
         placed = [m for m in monsters if m["section"]]

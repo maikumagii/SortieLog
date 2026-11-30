@@ -447,8 +447,8 @@ def test_dynamis_runs_are_split_into_waves_with_trash_apart_from_bosses():
     sortie = [{"name": name, "start": 100.0 * i} for i, name in enumerate(
         ("Demisang Thief", "Demisang Deleterious", "Degei", "Cachaemic Bhoot", "Triboulex", "Gabbrath"))]
     assert classify("Outer Ra'Kaznar [U2]", sortie) == "Sortie"
-    assert [(m["section"], m["role"]) for m in sortie] == [("Sector D", "trash"), ("Sector D", "boss"), ("Sector D", "boss"),
-                                                          ("Sector C", "boss"), ("Sector G", "boss"), ("Sector G", "trash")]
+    assert [(m["section"], m["role"]) for m in sortie] == [("Sector D", "trash"), ("Sector D", "nm"), ("Sector D", "boss"),
+                                                          ("Sector C", "nm"), ("Sector G", "boss"), ("Sector G", "trash")]
     plain = [{"name": "Locus Dire Bat", "start": 0}]
     assert classify("King Ranperre's Tomb", plain) is None and "role" not in plain[0]
     rows = [swing(i, zone="Dynamis - Jeuno [D]", target="Volte Monk") for i in range(4)] + \

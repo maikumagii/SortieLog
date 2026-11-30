@@ -436,16 +436,24 @@ def group_support(rows):
             "healing": {"players": sorted(healed, key=lambda p: -p["healed"]), "total": sum(p["healed"] for p in healed)}}
 
 
+def stretch(r):
+    """How far back a party total reaches: it covers 'seconds' before its time."""
+    try:
+        return float(_detail(r).get("seconds", 0)) if r.get("kind") in ("party_melee", "party_damage", "party_taken", "party_heal") else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def healed_during(heal, start, end):
+    """Whether a healing total overlaps a fight from start to end."""
+    return heal["t"] >= start and heal["t"] - stretch(heal) <= end
+
+
 def fight_support(rows, label=lambda row: row.get("target")):
     """Healing and damage taken for each monster's fight, as group_support has them for the run.
     Damage taken names its monster. Healing doesn't, so it goes to every fight it happened during:
     from the first row about the monster to the last (a party total covers a stretch of time, so it
     counts when that stretch overlaps the fight). Returns {label: {"start", "end", "taken", "healing"}}."""
-    def stretch(r):
-        try:
-            return float(_detail(r).get("seconds", 0)) if r.get("kind") in ("party_melee", "party_damage", "party_taken", "party_heal") else 0.0
-        except (TypeError, ValueError):
-            return 0.0
     spans, mob_spans, taken = {}, {}, defaultdict(list)
     for r in rows:
         if not r.get("target") or r.get("t") is None or r.get("kind") not in FIGHT_KINDS:
@@ -461,7 +469,7 @@ def fight_support(rows, label=lambda row: row.get("target")):
     debuffs = debuff_uptime(rows, mob_spans, label)
     out = {}
     for key, (start, end) in spans.items():
-        during = [r for r in heals if r["t"] >= start and r["t"] - stretch(r) <= end]
+        during = [r for r in heals if healed_during(r, start, end)]
         out[key] = dict(group_support(taken[key] + during) or empty, start=start, end=end, debuffs=debuffs.get(key, []))
     return out
 

@@ -661,11 +661,15 @@ function damageCard(group, state) {
   const usable = { all: group !== none, ws: group !== none, melee: !!group.melee_logged, other: group.players.some((p) => p.other_damage > 0),
                    heal: !!(support.healing && support.healing.players.length), taken: !!(support.taken && support.taken.players.length) };
   const focus = usable[damageView.focus] ? damageView.focus : usable.all ? "all" : usable.taken ? "taken" : "heal";
-  // Healing and Damage Taken follow the monster picked too: what happened during that fight.
-  const fight = state.monster ? (state.fights || {})[state.monster] : null;
-  const from = fight || support;
+  // The picker: the whole run, a set of its monsters (the bosses, or the bosses and NMs), or one
+  // monster. Healing and Damage Taken follow it too: what happened during those fights.
+  const runGroup = group, picked = (state.monster || "").startsWith("set:") ? (state.sets || {})[state.monster.slice(4)] : null;
+  if (picked) group = picked.group && picked.group.players.length ? picked.group : none;
+  const blank = { taken: { players: [], total: 0 }, healing: { players: [], total: 0 } };
+  const fight = state.monster && !picked ? (state.fights || {})[state.monster] : null;
+  const from = fight || (picked ? picked.support || blank : support);
   const side = FOCUS[focus].support ? supportView(focus, from[FOCUS[focus].support]) : null;
-  const whole = side ? !fight : !state.monster || !group.targets[state.monster];
+  const whole = side ? !fight : !!picked || !state.monster || !group.targets[state.monster];
   const view = side ? Object.assign({ fight_seconds: fight ? Math.max(fight.end - fight.start, 1) : group.fight_seconds, minutes: group.minutes }, from[FOCUS[focus].support])
     : whole ? group : group.targets[state.monster];
   const value = FOCUS[focus].value, seconds = view.fight_seconds || view.minutes * 60;
@@ -684,15 +688,16 @@ function damageCard(group, state) {
   // Bars are part of their row: clicking anywhere on it opens the player (the tabs switch what's shown).
   const bar = (p) => focus !== "all" ? `<div class="track"><div class="fill ${FOCUS[focus].cls || "plain"}" style="width:${(value(p) / max) * 100}%"></div></div>`
     : `<div class="track">${["ws", "melee", "other"].map((id) => (FOCUS[id].value(p) > 0 ? `<div class="fill ${id}" title="${FOCUS[id].label}: ${num(FOCUS[id].value(p))}" style="width:${(FOCUS[id].value(p) / max) * 100}%"></div>` : "")).join("")}</div>`;
-  const dealtTo = (name) => ((group.targets || {})[name] || {}).total || 0;
-  const monsters = [...new Set(Object.keys(group.targets || {}).concat(Object.keys(state.fights || {})))].sort((x, y) => dealtTo(y) - dealtTo(x)).map((name) => [name]);
+  const dealtTo = (name) => ((runGroup.targets || {})[name] || {}).total || 0;
+  const monsters = [...new Set(Object.keys(runGroup.targets || {}).concat(Object.keys(state.fights || {})))].sort((x, y) => dealtTo(y) - dealtTo(x)).map((name) => [name]);
+  const sets = Object.entries(state.sets || {});
   const tabs = Object.entries(FOCUS).filter(([, f]) => !f.support).map(([id, f]) => `<button class="toggle ${focus === id ? "on" : ""}" data-focus="${id}" ${usable[id] ? "" : `disabled title="Not logged for the whole party in this run"`}>
     ${f.cls ? `<i class="sw ${f.cls}"></i>` : ""}${f.label}</button>`).join("");
   // The card's title is the switch between what the group dealt, healed and took.
   const views = [["all", "Damage Dealt", !side], ["heal", "Healing", focus === "heal"], ["taken", "Damage Taken", focus === "taken"]]
     .map(([id, label, on]) => `<button class="dview ${on ? "on" : ""}" data-focus="${id}" aria-pressed="${on}" ${usable[id] ? "" : `disabled title="${id === "all" ? "Nothing logged in this run" : "Logged from addon 0.8.0 on"}"`}>${label}</button>`).join("");
   return `<div class="card damage"><div class="dhead"><h3 class="dviews">${views}</h3><span class="spacer"></span>
-      ${monsters.length > 1 ? `<select data-monster aria-label="Monster"><option value="">Whole Run</option>${monsters.map(([name]) => `<option value="${esc(name)}" ${state.monster === name ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>` : ""}
+      ${monsters.length > 1 ? `<select data-monster aria-label="Monster"><option value="">Whole Run</option>${sets.map(([key, set]) => `<option value="set:${esc(key)}" ${state.monster === `set:${key}` ? "selected" : ""}>${esc(set.name)}</option>`).join("")}${sets.length ? `<option disabled>──────────</option>` : ""}${monsters.map(([name]) => `<option value="${esc(name)}" ${state.monster === name ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>` : ""}
       <button class="toggle ${damageView.perSecond ? "on" : ""}" data-per-second title="Damage divided by the time spent fighting. Time between pulls isn't counted, and monsters fought together count once.">Per Second</button></div>
     ${side ? "" : `<div class="dtabs">${tabs}</div>`}<div class="dline muted small">${esc(line)}</div>
     <div class="dscroll"><div class="dgrid">
@@ -717,10 +722,10 @@ function groupNote(group) {
 }
 // Draws the card into `el` and keeps it there: clicks change what's shown without losing the
 // monster picked or the player opened, and new data (a live run) redraws in place.
-function mountDamage(el, group, grow, support, fights) {
+function mountDamage(el, group, grow, support, fights, sets) {
   if (!el.damageState) damageView.focus = "all";   // a run just opened (a live redraw keeps the tab)
   const state = el.damageState || (el.damageState = { monster: "", open: undefined });
-  state.group = group; state.support = support; state.fights = fights || {};
+  state.group = group; state.support = support; state.fights = fights || {}; state.sets = sets || {};
   const has = (group && group.players.length) || (support && (support.healing.players.length || support.taken.players.length));
   const draw = () => { el.innerHTML = has ? damageCard(state.group, state) : ""; grow(); };
   if (!el.damageBound) {
@@ -821,8 +826,8 @@ async function runPage(token, slug) {
   const heads = new Map(), blocks = new Map();
   const sectionHead = (key, members) => {
     if (!heads.has(key)) { const el = document.createElement("div"); el.className = "section-head"; heads.set(key, el); }
-    const el = heads.get(key), bosses = members.filter((m) => m.role !== "trash").length;
-    el.innerHTML = `<h3>${esc(key)}</h3><span class="muted small nowrap">${num(members.length)} Monster${members.length === 1 ? "" : "s"}${bosses ? ` · ${num(bosses)} Boss${bosses === 1 ? "" : "es"}` : ""}</span>`;
+    const el = heads.get(key), bosses = members.filter((m) => m.role === "boss").length, nms = members.filter((m) => m.role === "nm").length;
+    el.innerHTML = `<h3>${esc(key)}</h3><span class="muted small nowrap">${num(members.length)} Monster${members.length === 1 ? "" : "s"}${bosses ? ` · ${num(bosses)} Boss${bosses === 1 ? "" : "es"}` : ""}${nms ? ` · ${num(nms)} NM${nms === 1 ? "" : "s"}` : ""}</span>`;
     return el;
   };
   const trashBlock = (key, trash) => {
@@ -964,11 +969,11 @@ async function runPage(token, slug) {
     const body = card.querySelector(".monster-body");
     if (body && body.innerHTML && !body.querySelector(".fight")) body.insertAdjacentHTML("beforeend", fightTable(card.dataset.label, fightData));
   };
-  const drawGroupCard = (group, support) => {
-    const text = JSON.stringify([group || null, support || null, fightData.fights]);
+  const drawGroupCard = (group, support, sets) => {
+    const text = JSON.stringify([group || null, support || null, fightData.fights, sets || null]);
     if (text === groupText) return;
     groupText = text;
-    mountDamage($("r-group"), group, grow, support, fightData.fights);
+    mountDamage($("r-group"), group, grow, support, fightData.fights, sets);
   };
   const loadOverview = async () => {
     let overview;
@@ -992,7 +997,7 @@ async function runPage(token, slug) {
     const food = foodLine(overview.food);
     if ($("r-food").innerHTML !== food) $("r-food").innerHTML = food;
     fightData = { group: overview.group, fights: overview.fights || {} };
-    drawGroupCard(overview.group, overview.support);
+    drawGroupCard(overview.group, overview.support, overview.sets);
     view.querySelectorAll("details.monster[open]:not(.theirs)").forEach(addFight);   // opened before the overview came
     monsters.forEach((item) => (item.damage = 0));
     overview.monsters.forEach((m) => {

@@ -737,7 +737,9 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             return dict(taken, players=players)
 
         fights = {label: dict(fight, taken=typed(fight["taken"])) for label, fight in (overview.get("fights") or {}).items()}
-        return dict(overview, support=dict(support, taken=typed(support["taken"])), fights=fights)
+        sets = {key: dict(found, support=found["support"] and dict(found["support"], taken=typed(found["support"]["taken"])))
+                for key, found in (overview.get("sets") or {}).items()}
+        return dict(overview, support=dict(support, taken=typed(support["taken"])), fights=fights, sets=sets)
 
     @app.get("/api/report/overview")
     def report_overview(request: Request, run: str | None = None, uploader: str | None = None, session: str | None = None):

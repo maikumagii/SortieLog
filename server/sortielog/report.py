@@ -19,7 +19,7 @@ from statistics import median
 from .advice import CAP_MARGIN, DEFAULT_MODES, MAGIC_WS, _matches, defense_now
 from .events import classify
 from .foods import foods_eaten
-from .conditions import conditions, fight_support, group_damage, group_support
+from .conditions import conditions, fight_support, group_damage, group_support, healed_during
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS
 from .model import (DEF_PATTERNS, DOT_SECONDS, FILL_WINDOW, PDIF_CAP, eva_offset, fill_accuracy, infer_cast_debuffs,
                     relevant_tags)
@@ -405,7 +405,33 @@ def run_overview(prep):
         out["support"] = group_support(prep["rows"])
         out["fights"] = fight_support(prep["rows"], lambda r: target_label(r, prep["multi"]))
         out["event"] = classify((prep["head"].get("zones") or [None])[0], out["monsters"])
+        sets = monster_sets(prep, out)
+        if sets:
+            out["sets"] = sets
     return out
+
+
+# The group's numbers over some of a run's monsters, for the card's picker: the bosses alone, and
+# the bosses with the event's lesser NMs. Only offered when the run has them.
+SETS = (("bosses", "Bosses Only", {"boss"}), ("bosses_nms", "Bosses + NMs", {"boss", "nm"}))
+
+
+def monster_sets(prep, out):
+    label = lambda r: target_label(r, prep["multi"])
+    roles = {m["target"]: m.get("role") for m in out["monsters"]}
+    found, seen = {}, set()
+    for key, name, wanted in SETS:
+        labels = frozenset(t for t, role in roles.items() if role in wanted)
+        if not labels or labels in seen:   # Bosses + NMs with no NMs is just Bosses Only
+            continue
+        seen.add(labels)
+        rows = [r for r in prep["rows"] if r.get("target") and label(r) in labels]
+        spans = [(f["start"], f["end"]) for t, f in out.get("fights", {}).items() if t in labels]
+        heals = [r for r in prep["rows"] if r.get("kind") == "party_heal" and r.get("t") is not None
+                 and any(healed_during(r, a, b) for a, b in spans)]
+        found[key] = {"name": name, "monsters": sorted(labels), "group": group_damage(rows, label),
+                      "support": group_support([r for r in rows if r.get("kind") == "party_taken"] + heals)}
+    return found
 
 
 def build_target(label, group, profiles, level_diff=0, modes=None, player=None, on_step=None):
