@@ -28,7 +28,7 @@ import re
 from collections import Counter, defaultdict
 
 from .aggregate import chi2_p
-from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS, pdif_bounds
+from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS, damage_taken, pdif_bounds
 from .schema import split_list
 
 Z90 = 1.645
@@ -862,7 +862,8 @@ def _eva_lockable(fit, n):
 
 def defense_samples(rows):
     """Own non-critical main-hand hits, grouped for the DEF fits:
-    {(player, target, weapon, has weapon DMG): [sample, ...]}."""
+    {(player, target, weapon, has weapon DMG): [sample, ...]}. Damage is as dealt, before the
+    monster's zone-wide Damage Taken (see DAMAGE_TAKEN)."""
     groups = defaultdict(list)
     for row in rows:
         if (row.get("kind") != "melee" or not row.get("is_me") or row.get("crit")
@@ -874,7 +875,7 @@ def defense_samples(rows):
             continue
         dmg = row.get("main_dmg")
         key = (row.get("actor") or row.get("uploader") or "?", row.get("target") or "?", weapon, bool(dmg))
-        groups[key].append({"damage": float(row["damage"]), "attack": float(row["attack"]),
+        groups[key].append({"damage": float(row["damage"]) / damage_taken(row.get("zone")), "attack": float(row["attack"]),
                             "tags": relevant_tags(row, DEF_PATTERNS), "t": row.get("t") or 0,
                             "dmg": float(dmg) if dmg else None, "mob": row.get("target_id"),
                             "hpp": row.get("target_hpp")})
@@ -890,6 +891,13 @@ def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None, group
     groups = defense_samples(rows) if groups is None else groups
     out = []
     keys = sorted(groups)
+    taken = {k: min((s.get("taken", 1.0) for s in groups[k]), default=1.0) for k in keys}
+    if cache is not None:
+        for player, target, weapon, has_dmg in keys:
+            # Fitted before the zone's Damage Taken was allowed for (locked ones too): fit again.
+            stored = cache.fit_get(f"DEF|{player}|{target}|{weapon}|{int(has_dmg)}|{level_diff}")
+            if stored and taken[(player, target, weapon, has_dmg)] != 1.0 and stored["fit"].get("damage_taken") is None:
+                cache.fit_delete(f"DEF|{player}|{target}|{weapon}|{int(has_dmg)}|{level_diff}")
     pinned = _pinned_targets(cache, "DEF", level_diff)
     for number, (player, target, weapon, has_dmg) in enumerate(keys, 1):
         everything = groups[(player, target, weapon, has_dmg)]
@@ -909,8 +917,10 @@ def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None, group
             cache.fit_delete(key)   # fitted before variable debuffs were kept out of the base: redo it
         fit, cache_info = _cached_fit(
             cache, key, samples,
-            lambda: _with_findings(fit_defense_one(samples, level_diff, weapon, report) or {}, casts, DEF_GRID,
-                                   lambda g: (math.exp(g) - 1) * 100),
+            lambda: dict(_with_findings(fit_defense_one(samples, level_diff, weapon, report) or {}, casts, DEF_GRID,
+                                        lambda g: (math.exp(g) - 1) * 100),
+                         **({"damage_taken": taken[(player, target, weapon, has_dmg)]}
+                            if taken[(player, target, weapon, has_dmg)] != 1.0 else {})),
             lambda f, n: _def_lockable(f, n, has_dmg), pinned=_is_pinned(pinned, "DEF", target, player))
         fit.update(player=player, target=target, weapon=weapon, dmg_known=has_dmg, cache=cache_info)
         if varied:

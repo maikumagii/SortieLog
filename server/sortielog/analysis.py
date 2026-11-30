@@ -13,6 +13,7 @@ from .benchmark import candidates, flagged
 from .hp import combine_estimates, fight_estimates
 from .rates import debuff_rates
 from .variants import variant_of
+from .estimate import damage_taken
 from .model import (batch_anomalies, cast_timelines, defense_samples, evasion_samples, fill_accuracy, fit_defense,
                     fit_evasion, infer_cast_debuffs, summarize)
 from .schema import split_list
@@ -137,7 +138,7 @@ def _attack_sensitivity(samples):
 # is then a merge of digests plus the fits, and a restart or a new upload only has to digest the
 # sessions that got new rows instead of reading every row again.
 
-DIGEST_VERSION = 2   # bump when digest_rows changes what it keeps
+DIGEST_VERSION = 3   # bump when digest_rows changes what it keeps (3: Damage Taken by zone)
 SEP = "\x1f"
 
 
@@ -266,8 +267,10 @@ def analyze(rows, tp_bonus=None, level_diff=0, progress=None, cache=None, digest
         for player, code, hand, values in digest["melee"]:
             melee_groups[(player, label(code), hand)] += values
         for player, code, weapon, has_dmg, found in digest["def"]:
+            share = damage_taken((code.split(SEP) + ["", ""])[2])   # already allowed for in the damage
             def_groups[(player, label(code), weapon, has_dmg)] += [
-                {"t": t, "damage": damage, "attack": attack, "dmg": dmg, "tags": _frozen(tags), "mob": mob, "hpp": hpp}
+                {"t": t, "damage": damage, "attack": attack, "dmg": dmg, "tags": _frozen(tags), "mob": mob, "hpp": hpp,
+                 **({"taken": share} if share != 1.0 else {})}
                 for t, damage, attack, dmg, tags, mob, hpp in found]
         for player, code, found in digest["eva"]:
             eva_groups[(player, label(code))] += [

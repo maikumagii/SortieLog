@@ -12,11 +12,23 @@ your //slog flags. Level correction is a setting because it's unsettled for Sort
 """
 
 import random
+import re
 from collections import defaultdict
 from math import sqrt
 from statistics import median
 
 from .schema import split_list
+
+# Zones whose monsters take less damage than they're dealt, always: every monster in Temenos and
+# Apollyon has a permanent -50% Damage Taken. A hit there is read at the size it would have been,
+# or the fit takes the halved damage for a far higher DEF (and the pDIF cap for out of reach).
+DAMAGE_TAKEN = ((r"^(Temenos|Apollyon)\b", 0.5),)
+
+
+def damage_taken(zone):
+    """The share of a hit's damage a monster in this zone takes: 1.0 almost everywhere."""
+    return next((share for pattern, share in DAMAGE_TAKEN if zone and re.search(pattern, zone)), 1.0)
+
 
 MIN_DEF_HITS = 30
 MIN_EVA_SWINGS = 30
@@ -147,7 +159,7 @@ def estimate_defense(rows, level_diff=0):
             continue
         key = (row.get("actor") or row.get("uploader") or "?", row.get("target") or "?",
                row.get("weapon") or "?", int(round(row["attack"] / 25.0) * 25), _context(row))
-        groups[key]["values"].append(float(row["damage"]))
+        groups[key]["values"].append(float(row["damage"]) / damage_taken(row.get("zone")))
         groups[key]["attacks"].append(row["attack"])
 
     out = []
