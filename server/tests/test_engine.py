@@ -259,3 +259,18 @@ def test_a_run_lists_a_checked_monster_under_its_level(tmp_path):
         client.post("/ingest", json=rows, headers={"X-Token": "k1"})
         overview = client.get("/api/report/overview", params={"uploader": "kalali", "session": "s~1"}).json()
         assert [m["target"] for m in overview["monsters"]] == ["Temenos Euvhi [lv135]"]
+
+
+def test_an_admin_can_say_what_level_a_temenos_run_was(tmp_path):
+    from sortielog.admin import main
+    now, path = time.time(), str(tmp_path / "a.db")
+    rows = [dict(swing(i, t=now + i), zone="Temenos", target="Temenos Euvhi", target_id=77) for i in range(4)]
+    rows.append(dict(swing(9, t=now + 9), zone="Temenos", kind="party_melee", is_me=0, actor="Valsur", target="Temenos Aern",
+                     target_id=78, damage=900, crit=0, detail="swings=3;hits=3;best=400;seconds=5"))
+    with TestClient(app_module.create_app(db_path=path, udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=rows, headers={"X-Token": "k1"})
+        (run,) = client.get("/api/runs").json()
+        assert main(["--db", path, "set-level", "--run", f"https://example/#/run/{run['slug']}", "--level", "140"]) == 0
+        assert main(["--db", path, "set-level", "--run", run["slug"], "--level", "135"]) == 0   # said again: replaces it
+        overview = client.get("/api/report/overview", params={"run": run["slug"]}).json()
+        assert sorted(m["target"] for m in overview["monsters"]) == ["Temenos Aern [lv135]", "Temenos Euvhi [lv135]"]

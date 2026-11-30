@@ -4,6 +4,7 @@
     docker compose exec sortielog python -m sortielog.admin set-weapon --player Kalali --main-dmg 130 --sub-dmg 38
     docker compose exec sortielog python -m sortielog.admin locked
     docker compose exec sortielog python -m sortielog.admin unlock --target "Locus Dire Bat"
+    docker compose exec sortielog python -m sortielog.admin set-level --run https://.../#/run/xYQtiSegRf2m --level 135
 
 set-weapon fills in weapon DMG for rows uploaded by addons that didn't log it. By default it
 only touches rows with no DMG yet; narrow it with --session or --from/--to (local time,
@@ -18,6 +19,41 @@ from datetime import datetime
 
 from .families import base_name
 from .store import Store
+from .variants import LEVEL_ZONES
+
+# Rows that name the monster they were about, for finding a run's monsters.
+TARGET_KINDS = ["melee", "melee_miss", "ws", "ws_miss", "ws_other", "ranged", "ranged_miss", "party_melee",
+                "party_damage", "party_taken", "party_action", "status_on", "status_off", "state"]
+SET_BY_ADMIN = "(set by admin)"
+
+
+def set_level(store, run, level, target=None):
+    """Says every Temenos or Apollyon monster in a run (or only those named `target`) was at
+    `level`, as if each had been /checked: one 'mob_level' reading per monster, just before its
+    first row, so all of its rows take it. Readings set this way before are replaced.
+    run: a run's link or slug. Returns how many monsters it was set for."""
+    found = store.run_for_slug(run.rstrip("/").rsplit("/", 1)[-1])
+    if not found:
+        raise SystemExit(f"no run has the link {run!r}")
+    uploader, run_id = found
+    session = run_id.partition("~")[0]
+    first = {}
+    for row in store.run_rows(TARGET_KINDS, uploader, run_id):
+        if (row.get("target_id") and row.get("t") is not None and LEVEL_ZONES.search(row.get("zone") or "")
+                and (target is None or row.get("target", "").lower() == target.lower())):
+            mob = row["target_id"]
+            if mob not in first or row["t"] < first[mob]["t"]:
+                first[mob] = row
+    with store._write:
+        for mob in first:
+            store._conn.execute("DELETE FROM events WHERE uploader = ? AND session = ? AND kind = 'mob_level' "
+                                "AND target_id = ? AND actor = ?", [uploader, session, mob, SET_BY_ADMIN])
+        store._conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
+        store._conn.commit()
+    store.insert([{"kind": "mob_level", "t": row["t"] - 0.001, "zone": row["zone"], "session": session,
+                   "target": row["target"], "target_id": mob, "actor": SET_BY_ADMIN, "is_me": 0, "detail": str(level)}
+                  for mob, row in first.items()], uploader)
+    return len(first), uploader, run_id
 
 
 def _time(text):
@@ -62,6 +98,10 @@ def main(argv=None):
     seta.add_argument("--name", required=True, help='the ability, e.g. "Dread Dive"')
     seta.add_argument("--type", required=True, choices=["physical", "magic", "breath"])
     commands.add_parser("accounts", help="list accounts, and which have their data left out")
+    setl = commands.add_parser("set-level", help="say what level a Temenos or Apollyon run's monsters were (as /check would)")
+    setl.add_argument("--run", required=True, help="the run's link (or just the end of it, e.g. xYQtiSegRf2m)")
+    setl.add_argument("--level", required=True, type=int, help="the level the run was set to, e.g. 135")
+    setl.add_argument("--target", help="only monsters with this name (default: every monster in the run)")
     for name, text in (("exclude-account", "leave an account's uploads out of the monster estimates"),
                        ("include-account", "use an account's uploads again")):
         sub = commands.add_parser(name, help=text)
@@ -94,6 +134,11 @@ def main(argv=None):
                 print(f"{kind} {target} ({player}): locked at {locked_n} samples, {when}")
             if not rows:
                 print("no locked targets")
+            return 0
+        if args.command == "set-level":
+            count, uploader, run_id = set_level(store, args.run, args.level, args.target)
+            print(f"{count} monster{'s' if count != 1 else ''} in {uploader}'s run {run_id} set to level {args.level}"
+                  if count else "no Temenos or Apollyon monsters in that run (or none with that name)")
             return 0
         if args.command == "set-ability-type":
             store.saved_put("ability", args.name, "hand:0", {"type": args.type})
