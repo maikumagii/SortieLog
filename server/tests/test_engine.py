@@ -116,3 +116,14 @@ def test_preparing_recent_runs_steps_aside_for_a_waiting_fit(tmp_path):
     assert store.job_claim("background")["kind"] == "fit"
     assert store.saved_all("piece") == {}                              # and it built nothing meanwhile
     store.close()
+
+
+def test_a_run_with_nothing_of_yours_to_judge_is_not_listed(tmp_path):
+    now = time.time()
+    standing = [{"kind": "state", "is_me": 1, "actor": "Kalali", "target": "Locus Dire Bat", "session": "idle", "seq": i,
+                 "t": now + i, "zone": "King Ranperre's Tomb", "attack": 1667} for i in range(5)]
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "n.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=standing + [swing(i, t=now + 100 + i) for i in range(3)], headers={"X-Token": "k1"})
+        (run,) = client.get("/api/runs").json()   # the idle session isn't listed
+        assert run["session"] == "s~1" and run["swings"] == 3
+        assert [p["runs"] for p in client.get("/api/players").json()] == [1]

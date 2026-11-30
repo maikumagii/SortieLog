@@ -140,9 +140,11 @@ REPORT_TTL = 20   # seconds the run list is reused while rows keep arriving
 
 
 def runs_list(store):
-    """Every run, newest first. A session's runs are saved with its row count and only worked out
-    again when that session gets new rows. This is one SQL query per changed session, so the web
-    app does it itself: SQLite does the work, not Python."""
+    """Every run with something of yours to judge in it (a swing or a weapon skill), newest first.
+    A run where you only stood around isn't listed, though its link still opens it. A session's
+    runs are saved with its row count and only worked out again when that session gets new rows.
+    This is one SQL query per changed session, so the web app does it itself: SQLite does the
+    work, not Python."""
     sig = signature(store)
     kept = getattr(store, "runs_kept", None)   # kept with the store it was read from
     if kept is not None and (kept[0] == sig or time.time() - kept[2] < REPORT_TTL):
@@ -157,7 +159,7 @@ def runs_list(store):
             entry = (wanted, store.runs(uploader, session))
             store.saved_put("runs", key, *entry)
             rebuilt += 1
-        found.extend(entry[1])
+        found.extend(run for run in entry[1] if run.get("swings") or run.get("weapon_skills"))
     found.sort(key=lambda r: -(r["last"] or 0))
     if rebuilt:
         log.info("runs: worked out %d session(s) again, %d run(s) in all", rebuilt, len(found))
