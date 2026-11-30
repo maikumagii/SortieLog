@@ -231,9 +231,11 @@ class Store:
                "SELECT session || '~' || part AS session, uploader, MAX(CASE WHEN is_me = 1 THEN actor END) AS player, "
                "MIN(t) AS start, MAX(t) AS last, SUM(CASE WHEN is_me = 1 AND kind = 'ws' THEN 1 ELSE 0 END) AS weapon_skills, "
                "SUM(CASE WHEN is_me = 1 AND kind IN ('melee', 'melee_miss') THEN 1 ELSE 0 END) AS swings, "
+               "SUM(CASE WHEN is_me = 1 AND kind = 'party_heal' THEN 1 ELSE 0 END) AS heals, "
+               "SUM(CASE WHEN kind IN ('ws', 'party_melee', 'party_damage', 'party_taken', 'party_heal') THEN 1 ELSE 0 END) AS party, "
                "GROUP_CONCAT(DISTINCT zone) AS zones, GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 THEN job END) AS jobs, "
-               "GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 AND kind IN ('ws', 'melee', 'melee_miss', 'state') "
-               "THEN target END) AS targets FROM parts GROUP BY parts.session, uploader, part "
+               "GROUP_CONCAT(DISTINCT CASE WHEN (is_me = 1 AND kind IN ('ws', 'melee', 'melee_miss', 'state')) "
+               "OR kind IN ('ws', 'party_melee', 'party_damage') THEN target END) AS targets FROM parts GROUP BY parts.session, uploader, part "
                "HAVING MAX(is_me) = 1 ORDER BY MAX(t) DESC")
         rows = [dict(r) for r in self._conn.execute(sql, params).fetchall()]
         for row in rows:

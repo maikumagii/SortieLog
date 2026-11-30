@@ -127,3 +127,26 @@ def test_a_run_with_nothing_of_yours_to_judge_is_not_listed(tmp_path):
         (run,) = client.get("/api/runs").json()   # the idle session isn't listed
         assert run["session"] == "s~1" and run["swings"] == 3
         assert [p["runs"] for p in client.get("/api/players").json()] == [1]
+
+
+def test_a_run_where_you_only_healed_is_listed(tmp_path):
+    now = time.time()
+    heal = dict(swing(0, t=now), kind="party_heal", damage=900, crit=0, target=None, target_id=None,
+                detail="source=magic;swings=1;hits=1;best=900;seconds=0;name=Cure IV;to=Xismal")
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "h.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=[heal], headers={"X-Token": "k1"})
+        (run,) = client.get("/api/runs").json()
+        assert run["heals"] == 1 and run["swings"] == 0
+
+
+def test_a_run_where_only_the_party_fought_is_listed(tmp_path):
+    now = time.time()
+    theirs = dict(swing(0, t=now), kind="party_melee", is_me=0, actor="Valsur", damage=9000, crit=3,
+                  detail="swings=20;hits=16;best=900;seconds=30")
+    standing = dict(swing(1, t=now + 1), kind="state", target=None, damage=None)
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "o.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
+        client.post("/ingest", json=[standing, theirs], headers={"X-Token": "k1"})
+        (run,) = client.get("/api/runs").json()
+        assert run["swings"] == 0 and run["party"] == 1 and run["targets"] == ["Locus Dire Bat"]
+        overview = client.get("/api/report/overview", params={"run": run["slug"]}).json()
+        assert [p["player"] for p in overview["group"]["players"]] == ["Valsur"]   # and its page shows what they did

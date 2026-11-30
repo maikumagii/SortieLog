@@ -284,7 +284,7 @@ function runCard(run, index) {
     <div class="when"><div class="muted small">${esc(w.weekday)}</div><div class="day">${w.day}</div><div class="muted small">${esc(w.month)}</div></div>
     <div class="body"><h3>${esc(run.zones.join(", ") || "Unknown Area")} ${index === 0 ? '<span class="badge info">Latest</span>' : ""}</h3>
       <div class="muted small">${esc(w.time)} · ${esc(duration(run.last - run.start))} · ${esc(run.jobs.join(", ") || "?")}
-        · ${num(run.weapon_skills)} Weapon Skills · ${num(run.swings)} Swings</div>
+        ${run.weapon_skills || run.swings ? `· ${num(run.weapon_skills)} Weapon Skills · ${num(run.swings)} Swings` : ""}${run.heals ? " · Healing" : ""}</div>
       <div class="chips" style="margin-top:.5rem">${targets}${more}</div>
       ${index === 0 ? '<div id="headline" class="list" style="margin-top:.7rem"></div>' : ""}</div>
     <div class="go">›</div></a>`;
@@ -567,7 +567,7 @@ function supportView(focus, data) {
       (p.monsters.length > 1 ? subhead("By Monster") + miniTable(["Monster", "Damage", "Share"], p.monsters.map((m) => [m.name, num(m.damage), pctOf(m.damage, p.damage)])) : ""),
   };
 }
-// Per Second is remembered in this browser; the tab isn't, so every run opens on Total.
+// Per Second is remembered in this browser; the tab isn't, so every run opens on Total (or Healing, if that was mostly what you did).
 const damageView = { focus: "all", perSecond: !!(store.get("slog-damage") || {}).perSecond };
 
 // The extra columns for the source in focus: [width, heading, cell(player)].
@@ -683,7 +683,12 @@ function groupNote(group) {
 // Draws the card into `el` and keeps it there: clicks change what's shown without losing the
 // monster picked or the player opened, and new data (a live run) redraws in place.
 function mountDamage(el, group, grow, support) {
-  if (!el.damageState) damageView.focus = "all";   // a run just opened (a live redraw keeps the tab)
+  // A run just opened (a live redraw keeps the tab): on Healing when you healed more than you dealt.
+  if (!el.damageState) {
+    const yours = (list, value) => (list || []).filter(isMine).reduce((n, p) => n + value(p), 0);
+    const healed = yours(support && support.healing && support.healing.players, (p) => p.healed);
+    damageView.focus = healed > yours(group && group.players, (p) => p.damage) ? "heal" : "all";
+  }
   const state = el.damageState || (el.damageState = { monster: "", open: undefined });
   state.group = group; state.support = support;
   const has = (group && group.players.length) || (support && (support.healing.players.length || support.taken.players.length));

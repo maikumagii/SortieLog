@@ -140,8 +140,9 @@ REPORT_TTL = 20   # seconds the run list is reused while rows keep arriving
 
 
 def runs_list(store):
-    """Every run with something of yours to judge in it (a swing or a weapon skill), newest first.
-    A run where you only stood around isn't listed, though its link still opens it. A session's
+    """Every run with something to show: your swings, weapon skills or heals, or the party's damage,
+    healing or damage taken (a healer who never swings still logs the group's), newest first.
+    A run where nothing was fought isn't listed, though its link still opens it. A session's
     runs are saved with its row count and only worked out again when that session gets new rows.
     This is one SQL query per changed session, so the web app does it itself: SQLite does the
     work, not Python."""
@@ -153,13 +154,13 @@ def runs_list(store):
     for uploader, session, rows in store.session_sizes():
         if uploader is None or session is None:
             continue
-        key, wanted = f"{uploader}\n{session}", f"{rows}:{sig[1]}"
+        key, wanted = f"{uploader}\n{session}", f"party:{rows}:{sig[1]}"   # "party": saved before runs counted the party's rows
         entry = saved.get(key)
         if entry is None or entry[0] != wanted:
             entry = (wanted, store.runs(uploader, session))
             store.saved_put("runs", key, *entry)
             rebuilt += 1
-        found.extend(run for run in entry[1] if run.get("swings") or run.get("weapon_skills"))
+        found.extend(run for run in entry[1] if run.get("swings") or run.get("weapon_skills") or run.get("heals") or run.get("party"))
     found.sort(key=lambda r: -(r["last"] or 0))
     if rebuilt:
         log.info("runs: worked out %d session(s) again, %d run(s) in all", rebuilt, len(found))
