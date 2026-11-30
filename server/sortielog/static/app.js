@@ -804,10 +804,10 @@ async function runPage(token, slug) {
   view.innerHTML = `<p class="row"><a class="link" href="#/">‹ Runs</a><span class="spacer"></span>
       <button class="button small" data-copy="${esc(location.href)}" title="Anyone with this link can open the run">Copy Link</button></p>
     <h1 id="r-title">Run</h1><div class="muted" id="r-sub">${progressLine({ state: "loading" }, "Loading the run")}</div><div id="r-food"></div>
-    <div class="list" style="margin-top:1rem"><div id="r-top"></div>
+    <div class="list" style="margin-top:1rem"><div id="r-group"></div><div id="r-top"></div>
       <div class="row" id="r-order-row" hidden><span class="muted small" id="r-order-text"></span><span class="spacer"></span>
         <button class="button small icon" id="r-order" aria-label="Reverse the order of the monsters" title="Reverse the order">⇅</button></div>
-      <div class="list" id="r-monsters"></div><div id="r-group"></div></div>
+      <div class="list" id="r-monsters"></div></div>
     <p class="muted small" style="margin-top:1.5rem">Every number here is your logged Attack and Accuracy checked against the monster's DEF and Evasion with the debuffs that were up at that moment.</p>`;
   const grow = () => requestAnimationFrame(() => view.querySelectorAll(".bar .fill, .damage .fill").forEach((f) => (f.style.width = `${f.dataset.w}%`)));
   const monsters = new Map();   // monster name -> { name, slot, entries, text, end, role, section, damage, requested }
