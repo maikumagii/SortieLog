@@ -33,7 +33,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.9.4'
+_addon.version = '0.9.5'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -1774,6 +1774,7 @@ end
 -- engaged a monster there checks as 150 whatever was picked, so one is /checked again
 -- automatically once you've engaged it (with autocheck on).
 levels.first_msg, levels.last_msg = 170, 178   -- "... seems like a decent challenge" and the rest; param = level
+levels.gauge_msg = 249                          -- "...'s strength is impossible to gauge!"
 function levels.zone()
     local zone = zone_name()
     return zone:find('^Temenos') ~= nil or zone:find('^Apollyon') ~= nil
@@ -1788,6 +1789,30 @@ function levels.note(target_id, level)
     local row = base_row('mob_level', state.me_id, player and player.name or '', mob)
     row.detail = tostring(level)
     emit(row)
+    return mob
+end
+
+-- A /check's reply (0x029), yours or the automatic one, read from the packet itself. Its message
+-- number can carry a flag in the top bit, which is dropped before comparing; the monster is the
+-- reply's target. Says in chat what it read, or what it got when it couldn't read a level.
+function levels.packet(data)
+    if not levels.zone() then return end
+    local packet = packets.parse('incoming', data)
+    local message = packet and packet.Message and packet.Message % 0x8000
+    if not message or not ((message >= levels.first_msg and message <= levels.last_msg) or message == levels.gauge_msg) then return end
+    local mob
+    for _, id in ipairs({ packet.Target or 0, packet.Actor or 0 }) do
+        local found = id ~= 0 and windower.ffxi.get_mob_by_id(id)
+        if found and found.is_npc then mob = found break end
+    end
+    local level = packet['Param 1']
+    local noted = mob and levels.note(mob.id, level)
+    if noted then
+        windower.add_to_chat(207, ('SortieLog: %s checks as level %d'):format(noted.name, level))
+    else
+        windower.add_to_chat(207, ("SortieLog: couldn't read a level from that /check (message %d, %s, params %s / %s)"):format(
+            packet.Message, mob and mob.name or 'no monster', tostring(packet['Param 1']), tostring(packet['Param 2'])))
+    end
 end
 
 function levels.check(mob)
@@ -1799,9 +1824,7 @@ function levels.check(mob)
 end
 
 local function handle_action_message(actor_id, target_id, message_id, param_1)
-    if message_id >= levels.first_msg and message_id <= levels.last_msg then
-        return levels.note(target_id, param_1)
-    end
+    message_id = message_id % 0x8000   -- the top bit is a flag, not part of the number
     if MSG_DEFEAT[message_id] then
         state.mob_tags[target_id] = nil
         state.ws_history[target_id] = nil
@@ -2392,6 +2415,8 @@ windower.register_event('incoming chunk', function(id, data)
         local ok, err = pcall(handle_char_stats, data)
         if not ok then report_error(err) end
     elseif id == 0x029 then
+        local read, err = pcall(levels.packet, data)
+        if not read then report_error(err) end
         local ok, block = pcall(handle_check_packet, data)
         if not ok then report_error(block) elseif block then return true end
     end
