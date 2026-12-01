@@ -25,6 +25,7 @@ see how many rows would change first.
 import argparse
 import os
 import sys
+import time
 from collections import defaultdict
 from datetime import datetime
 
@@ -119,18 +120,28 @@ def run_gaps(store, uploader, run_id, count=8, least=SPLIT_GAP):
     return gaps[:count], (times[0], times[-1]) if times else None
 
 
-def paused_runs(store, least=SUSPECT_GAP, since=None):
+def paused_runs(store, least=SUSPECT_GAP, since=None, progress=None):
     """Every player's runs with a pause of `least` seconds or more, newest first: [(run, gaps)],
-    run as Store.runs gives it. Only runs where something was fought, as the dashboard lists them."""
-    found = []
-    for run in store.runs():
-        if not (run.get("swings") or run.get("weapon_skills") or run.get("heals") or run.get("party")):
+    run as Store.runs gives it, gaps its three longest. Only runs where something was fought, as
+    the dashboard lists them. Each session is read once; only one with a pause is read again for
+    its runs, and not even that when the dashboard's saved list of them is still current.
+    progress: called with (sessions checked, of how many) as it goes."""
+    sessions = [(u, s, rows) for u, s, rows, last in store.session_ends()
+                if u is not None and s is not None and (since is None or (last or 0) >= since)]
+    saved, revision, found = store.saved_all("runs"), store.fit_revision(), []
+    for i, (uploader, session, rows) in enumerate(sessions):
+        if progress:
+            progress(i, len(sessions))
+        pauses = store.run_pauses(uploader, session, GAP_KINDS, least)
+        if not pauses:
             continue
-        if since is not None and (run.get("last") or 0) < since:
-            continue
-        gaps, _ = run_gaps(store, run["uploader"], run["session"], count=3, least=least)
-        if gaps:
-            found.append((run, gaps))
+        entry = saved.get(f"{uploader}\n{session}")   # as engine.runs_list saves it
+        runs = entry[1] if entry and entry[0] == f"party:{rows}:{revision}" else store.runs(uploader, session)
+        for run in runs:
+            if run["session"] in pauses and (run.get("swings") or run.get("weapon_skills") or run.get("heals")
+                                             or run.get("party")) and (since is None or (run.get("last") or 0) >= since):
+                found.append((run, pauses[run["session"]][:3]))
+    found.sort(key=lambda f: -(f[0].get("last") or 0))
     return found
 
 
@@ -191,7 +202,9 @@ def main(argv=None):
                        help="without --run: list runs with a pause of at least this many minutes (default 2)")
     split.add_argument("--since", help='without --run: only runs that ended at or after this local time, e.g. "2026-11-01"')
     for name, text in (("exclude-account", "leave an account's uploads out of the monster estimates"),
-                       ("include-account", "use an account's uploads again")):
+                       ("include-account", "use an account's uploads again"),
+                       ("see-all", "let an account see every player's runs on the site, not just its own"),
+                       ("see-own", "take that back: the account sees its own runs only")):
         sub = commands.add_parser(name, help=text)
         sub.add_argument("--name", required=True, help="the account name")
     args = parser.parse_args(argv)
@@ -238,7 +251,16 @@ def main(argv=None):
             if not args.run:
                 if args.at:
                     parser.error("--at needs --run")
-                found = paused_runs(store, args.min_pause * 60, _time(args.since))
+                if args.dry_run:
+                    print("(listing only: nothing is split without --run and --at)", file=sys.stderr)
+                started = [time.monotonic()]
+
+                def progress(done, total):   # a word now and then on a big database, to stderr
+                    if time.monotonic() - started[0] >= 5:
+                        started[0] = time.monotonic()
+                        print(f"checked {done} of {total} sessions...", file=sys.stderr, flush=True)
+
+                found = paused_runs(store, args.min_pause * 60, _time(args.since), progress)
                 for run, gaps in found:
                     pauses = ", ".join(f"{fmt(start)} for {seconds / 60:.1f} min" for start, seconds in gaps)
                     print(f'--run "{run["uploader"]} {run["session"]}"  {run.get("player") or "?"} in '
@@ -284,10 +306,11 @@ def main(argv=None):
             print(f"{args.name} now counts as {args.type} damage")
             return 0
         if args.command == "accounts":
-            rows = store._conn.execute("SELECT name, created, excluded, key_hash IS NOT NULL FROM accounts ORDER BY name").fetchall()
-            for name, created, excluded, has_key in rows:
+            rows = store._conn.execute("SELECT name, created, excluded, key_hash IS NOT NULL, sees_all FROM accounts ORDER BY name").fetchall()
+            for name, created, excluded, has_key, everyone in rows:
                 when = datetime.fromtimestamp(created).strftime("%Y-%m-%d") if created else "?"
-                print(f"{name:20} since {when}{'' if has_key else '  (no upload key)'}{'  DATA LEFT OUT' if excluded else ''}")
+                print(f"{name:20} since {when}{'' if has_key else '  (no upload key)'}{'  DATA LEFT OUT' if excluded else ''}"
+                      f"{'  SEES EVERY RUN' if everyone else ''}")
             if not rows:
                 print("no accounts")
             return 0
@@ -298,6 +321,14 @@ def main(argv=None):
             store.account_update(args.name.lower(), excluded=int(args.command == "exclude-account"))
             print(f"{args.name}'s uploads are now {'left out of' if args.command == 'exclude-account' else 'used in'} the monster estimates; "
                   "they're worked out again on the next refresh")
+            return 0
+        if args.command in ("see-all", "see-own"):
+            if not store.account(args.name.lower()):
+                print(f"no account called {args.name}: sign up as {args.name} on the site first")
+                return 1
+            store.account_update(args.name.lower(), sees_all=int(args.command == "see-all"))
+            print(f"{args.name} now sees {'every player' + chr(39) + 's' if args.command == 'see-all' else 'only its own'} runs "
+                  "(on its next page load; answering a run's questions stays its uploader's)")
             return 0
         if args.command == "set-family":
             store.saved_put("family", base_name(args.target), "", args.family)

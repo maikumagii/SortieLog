@@ -20,7 +20,7 @@ async function api(path, options) {
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
 // Who is signed in. With accounts off on the server this stays empty and the site works as before.
-let account = { loaded: false, accounts: false, account: null, characters: [], has_key: false, signup: "closed" };
+let account = { loaded: false, accounts: false, account: null, characters: [], sees_all: false, has_key: false, signup: "closed" };
 let freshKey = null;   // a key just made: shown once, on the account page
 async function loadAccount() {
   try { account = Object.assign({ loaded: true }, await api("api/me")); } catch (e) { account.loaded = true; }
@@ -72,7 +72,7 @@ function drawMenu(players) {
   const current = (p) => me && p.uploader === me.uploader && p.player === me.player;
   const runs = (p) => (p.runs == null ? "" : `<span class="muted small"> · ${p.runs} run${p.runs === 1 ? "" : "s"}</span>`);
   menu.innerHTML = `${account.account ? `<div class="menu-head"><span class="muted small">Signed in as</span><strong>${esc(account.account)}</strong></div>` : ""}
-    ${players.length ? `<div class="menu-label">${account.account ? "Your Characters" : "Characters"}</div>` : ""}
+    ${players.length ? `<div class="menu-label">${account.account && !account.sees_all ? "Your Characters" : "Characters"}</div>` : ""}
     ${players.map((p, i) => `<button class="menu-item" role="menuitemradio" aria-checked="${current(p)}" data-i="${i}">
       <span class="avatar small">${esc(p.player[0] || "?")}</span><span class="grow">${esc(p.player)}${runs(p)}</span>
       ${current(p) ? '<span class="tick-mark" aria-hidden="true">✓</span>' : ""}</button>`).join("")}
@@ -122,7 +122,7 @@ async function signOut() {
   if (page) { page.disabled = true; page.innerHTML = `<span class="spin" aria-hidden="true"></span>Signing Out…`; }
   try { await post("api/account/signout"); } catch (e) {}
   freshKey = null; me = null; knownPlayers = null; store.set("slog-player", null);
-  account = Object.assign({}, account, { account: null, characters: [], has_key: false });
+  account = Object.assign({}, account, { account: null, characters: [], sees_all: false, has_key: false });
   button.disabled = false;
   signedOutNote = true;
   go("#/");
@@ -268,7 +268,7 @@ function noCharactersYet() {
     <a class="button primary" href="#/setup">Get Set Up</a></div>${howItWorks()}`;
 }
 function chooser(players) {
-  view.innerHTML = `<p class="question">${account.account ? "Which Character?" : "Whose runs do you want to see?"}</p><p class="muted">This browser remembers your pick.</p>
+  view.innerHTML = `<p class="question">${account.account && !account.sees_all ? "Which Character?" : "Whose runs do you want to see?"}</p><p class="muted">This browser remembers your pick.</p>
     <div class="tiles rise">${players.map((p, i) => `<button class="tile" data-i="${i}"><span class="avatar">${esc(p.player[0])}</span>
       <span><strong>${esc(p.player)}</strong><span class="muted small">${p.runs} run${p.runs === 1 ? "" : "s"} · last ${esc(ago(Date.now() / 1000 - p.last))}</span></span></button>`).join("")}
       <a class="tile dashed" href="#/setup"><span class="avatar" style="background:var(--surface-2);color:var(--gold)">+</span>
@@ -1503,7 +1503,7 @@ function accountPage(token) {
   if (!account.account) return signInPage(token);
   const command = freshKey ? `//slog token ${freshKey}` : "";
   view.innerHTML = `<h1>${esc(account.account)}</h1>
-    <p class="muted">${account.characters.length ? `Characters: ${esc(account.characters.join(", "))}.` : "No characters yet: they appear after your first upload."}</p>
+    <p class="muted">${account.characters.length ? `Characters: ${esc(account.characters.join(", "))}.` : account.sees_all ? "" : "No characters yet: they appear after your first upload."}${account.sees_all ? " This account sees every player's runs." : ""}</p>
     <div class="list rise" style="margin-top:1rem">
       <div class="card"><h3>Upload Key</h3>
         ${freshKey ? `<p class="muted small">This is the only time the key is shown. Paste this into the game once:</p>

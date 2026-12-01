@@ -252,13 +252,37 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         token = request.cookies.get(COOKIE)
         return request.app.state.store.web_session_account(digest(token)) if accounts and token else None
 
-    def may_see(request, uploader):
-        """Whether this request may list that uploader's own things. With accounts off, anyone may."""
+    def sees_all(request):
+        """Whether the account signed in here may see every player's runs (admin see-all), though
+        it uploads nothing itself. Only seeing: what a run's uploader says stays theirs to say."""
+        name = viewer(request)
+        return bool(name) and bool((request.app.state.store.account(name) or {}).get("sees_all"))
+
+    def is_uploader(request, uploader):
+        """Whether this request comes from that uploader's own account. With accounts off, anyone does."""
         return not accounts or (bool(uploader) and viewer(request) == uploader)
 
-    def own(request, uploader):
-        if not may_see(request, uploader):
-            raise HTTPException(status_code=403 if viewer(request) else 401, detail="Sign in to see that.")
+    def may_see(request, uploader):
+        """Whether this request may list that uploader's own things. With accounts off, anyone may."""
+        return is_uploader(request, uploader) or (bool(uploader) and sees_all(request))
+
+    def own(request, uploader, say=False):
+        """Refuses a request that may not see that uploader's things; with say, one that isn't the
+        uploader's own (an answer about a run is its uploader's word, whoever else may see it)."""
+        if not (is_uploader if say else may_see)(request, uploader):
+            raise HTTPException(status_code=403 if viewer(request) else 401,
+                                detail="Only the run's uploader can answer that." if say and viewer(request) else "Sign in to see that.")
+
+    def whose(request, uploader):
+        """The uploader a listing is about: with accounts on, your own, or for an account that sees
+        every run the one asked for (None: everyone's)."""
+        if not accounts:
+            return uploader
+        if sees_all(request):
+            return uploader or None
+        uploader = viewer(request)
+        own(request, uploader)
+        return uploader
 
     def start_session(request, response, name):
         token = new_session()
@@ -281,7 +305,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         name = viewer(request)
         store = request.app.state.store
         characters = sorted({run["player"] for run in all_runs(store) if run["uploader"] == name and run.get("player")}) if name else []
-        return {"accounts": accounts, "account": name, "characters": characters,
+        return {"accounts": accounts, "account": name, "characters": characters, "sees_all": bool(name) and sees_all(request),
                 "has_key": bool(name and (store.account(name) or {}).get("key_hash")),
                 "signup": "closed" if signup_mode != "open" else "invite" if invite_code else "open"}
 
@@ -396,9 +420,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
 
     @app.get("/api/sessions")
     def sessions(request: Request, uploader: str | None = None):
-        if accounts:   # only your own
-            uploader = viewer(request)
-            own(request, uploader)
+        uploader = whose(request, uploader)   # only your own
         return request.app.state.store.sessions(uploader)
 
     @app.get("/api/targets")
@@ -407,7 +429,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
 
     @app.get("/api/uploaders")
     def uploaders(request: Request):
-        if accounts:
+        if accounts and not sees_all(request):
             return [name for name in [viewer(request)] if name]
         return request.app.state.store.distinct("uploader")
 
@@ -416,9 +438,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
                session: str | None = None, uploader: str | None = None,
                after_id: int | None = None, limit: int = 200):
         kinds = kind.split(",") if kind else None
-        if accounts:   # raw rows are only handed to the account that uploaded them
-            uploader = viewer(request)
-            own(request, uploader)
+        uploader = whose(request, uploader)   # raw rows are only handed to the account that uploaded them
         return request.app.state.store.query(kinds, target, session, after_id=after_id, limit=min(limit, 5000),
                                              newest_first=after_id is None, uploader=uploader)
 
@@ -531,9 +551,9 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         result = full_result(store)
         known = profiles_kept.get(store)[1] if result else {}
         out = []
-        mine = viewer(request)
+        mine, everyone = viewer(request), accounts and sees_all(request)
         for state in store.latest_states(time.time() - minutes * 60):
-            if accounts and state.get("uploader") != mine:
+            if accounts and not everyone and state.get("uploader") != mine:
                 continue   # "right now" is for your own characters
             casts = store.casts_on(state["target_id"], state["t"] - 200) if state.get("target_id") is not None else []
             rebuilt, _ = infer_cast_debuffs(casts + [state])   # rebuild Dia from recent casts
@@ -614,8 +634,9 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def players(request: Request):
         # From the saved run list, so this never reads the hit rows.
         found, mine = {}, viewer(request)
+        everyone = accounts and sees_all(request)
         for run in all_runs(request.app.state.store):
-            if not run.get("player") or (accounts and run["uploader"] != mine):
+            if not run.get("player") or (accounts and not everyone and run["uploader"] != mine):
                 continue   # signed in, you see your own characters; signed out, none
             entry = found.setdefault((run["uploader"], run["player"]),
                                      {"uploader": run["uploader"], "player": run["player"], "last": 0, "runs": 0})
@@ -627,9 +648,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def runs(request: Request, uploader: str | None = None):
         """Runs, each with the unguessable link ("slug") it's opened and shared by."""
         store = request.app.state.store
-        if accounts:
-            uploader = viewer(request)
-            own(request, uploader)
+        uploader = whose(request, uploader)
         found = [dict(r) for r in all_runs(store) if not uploader or r["uploader"] == uploader]
         by_uploader = collections.defaultdict(list)
         for run in found:
@@ -794,14 +813,14 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         found, _ = answers_by_key(store, uploader, session, entries, overview)
         players = sorted({p["player"] for p in ((overview or {}).get("group") or {}).get("players", [])}
                          | {p["player"] for kind in ("healing", "taken") for p in (((overview or {}).get("support") or {}).get(kind) or {}).get("players", [])})
-        return {"questions": found, "players": players, "can_answer": may_see(request, uploader), "building": wait}
+        return {"questions": found, "players": players, "can_answer": is_uploader(request, uploader), "building": wait}
 
     @app.post("/api/report/answer")
     async def report_answer(request: Request):
         """Keeps (or, with "value" null, takes back) the uploader's answer to one of a run's questions."""
         data = await body_json(request)
         uploader, session = which_run(request, data.get("run"), data.get("uploader"), data.get("session"))
-        own(request, uploader)
+        own(request, uploader, say=True)
         question, subject, value = data.get("question"), str(data.get("subject") or ""), data.get("value")
         if question not in ("roll_plus", "roll_job", "song_plus", "geo_piece", "run_level"):
             raise HTTPException(status_code=400, detail="No such question.")

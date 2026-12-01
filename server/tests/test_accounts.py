@@ -29,7 +29,7 @@ def test_passwords_are_salted_and_never_kept_in_the_clear():
 def test_an_account_signs_up_gets_a_key_and_sees_only_its_own_characters(tmp_path):
     now = time.time()
     with TestClient(make(tmp_path)) as kalali, TestClient(kalali.app) as friend, TestClient(kalali.app) as stranger:
-        assert kalali.get("/api/me").json() == {"accounts": True, "account": None, "characters": [], "has_key": False, "signup": "open"}
+        assert kalali.get("/api/me").json() == {"accounts": True, "account": None, "characters": [], "sees_all": False, "has_key": False, "signup": "open"}
         assert kalali.post("/api/account/signup", json={"name": "Kalali", "password": "short"}).status_code == 400
         made = kalali.post("/api/account/signup", json={"name": "Kalali", "password": "correct horse"}).json()
         assert made["account"] == "kalali" and made["key"].startswith("srt-")
@@ -126,3 +126,42 @@ def test_a_forgotten_password_is_reset_with_the_upload_key(tmp_path):
         client.post("/ingest", json=[swing(1)], headers={"X-Token": "oldkey"})
         assert elsewhere.post("/api/account/signup", json={"name": "veteran", "password": "correct horse", "key": "oldkey"}).status_code == 200
         assert client.post("/api/account/reset", json={"name": "veteran", "key": "oldkey", "password": "another new one"}).status_code == 200
+
+
+def test_an_account_an_admin_lets_see_all_runs_sees_everyones_but_answers_for_none(tmp_path):
+    """An account with no characters of its own (it never uploads) that an admin lets see every
+    player's runs: everyone's characters, runs and rows, but answering a run's questions stays
+    its uploader's."""
+    from sortielog import admin
+    now = time.time()
+    with TestClient(make(tmp_path)) as kalali, TestClient(kalali.app) as friend, TestClient(kalali.app) as karari:
+        mine = kalali.post("/api/account/signup", json={"name": "Kalali", "password": "correct horse"}).json()
+        theirs = friend.post("/api/account/signup", json={"name": "friend", "password": "battery staple"}).json()
+        karari.post("/api/account/signup", json={"name": "Karari", "password": "staple horse"})
+        kalali.post("/ingest", json=[swing(i, t=now + i) for i in range(8)], headers={"X-Token": mine["key"]})
+        friend.post("/ingest", json=[swing(i, t=now + i, actor="Valsur", session="f") for i in range(5)], headers={"X-Token": theirs["key"]})
+        assert karari.get("/api/players").json() == [] and karari.get("/api/runs").json() == []   # not yet
+
+        db = str(tmp_path / "acc.db")
+        assert admin.main(["--db", db, "see-all", "--name", "Nobody"]) == 1
+        assert admin.main(["--db", db, "see-all", "--name", "Karari"]) == 0
+        me = karari.get("/api/me").json()
+        assert me["sees_all"] is True and me["characters"] == []
+        assert sorted(p["player"] for p in karari.get("/api/players").json()) == ["Kalali", "Valsur"]
+        assert sorted(r["uploader"] for r in karari.get("/api/runs").json()) == ["friend", "kalali"]
+        (valsur,) = karari.get("/api/runs", params={"uploader": "friend"}).json()
+        assert valsur["player"] == "Valsur" and valsur["slug"]
+        assert {r["uploader"] for r in karari.get("/api/events").json()} == {"friend", "kalali"}
+        assert sorted(karari.get("/api/uploaders").json()) == ["friend", "kalali"]
+        assert karari.get("/api/report/overview", params={"uploader": "friend", "session": valsur["session"]}).status_code == 200
+
+        # Seeing isn't saying: the run's questions are its uploader's to answer.
+        assert karari.get("/api/report/answers", params={"run": valsur["slug"]}).json()["can_answer"] is False
+        answer = {"run": valsur["slug"], "question": "run_level", "subject": "", "value": "135"}
+        assert karari.post("/api/report/answer", json=answer).status_code == 403
+        assert friend.get("/api/report/answers", params={"run": valsur["slug"]}).json()["can_answer"] is True
+
+        # Everyone else still sees only their own, and it can be taken back.
+        assert [p["player"] for p in kalali.get("/api/players").json()] == ["Kalali"]
+        assert admin.main(["--db", db, "see-own", "--name", "karari"]) == 0
+        assert karari.get("/api/players").json() == [] and karari.get("/api/me").json()["sees_all"] is False

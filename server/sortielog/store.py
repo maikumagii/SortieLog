@@ -79,6 +79,9 @@ class Store:
             self._conn.execute("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, password TEXT, key_hash TEXT, "
                                "created REAL, excluded INTEGER DEFAULT 0)")
             self._conn.execute("CREATE INDEX IF NOT EXISTS accounts_key ON accounts(key_hash)")
+            # An account an admin lets see every player's runs, not just its own (admin see-all).
+            if "sees_all" not in {r[1] for r in self._conn.execute("PRAGMA table_info(accounts)")}:
+                self._conn.execute("ALTER TABLE accounts ADD COLUMN sees_all INTEGER DEFAULT 0")
             self._conn.execute("CREATE TABLE IF NOT EXISTS web_sessions (hash TEXT PRIMARY KEY, account TEXT, expires REAL)")
             self._conn.execute("CREATE TABLE IF NOT EXISTS run_slugs (slug TEXT PRIMARY KEY, uploader TEXT, run TEXT, "
                                "UNIQUE (uploader, run))")
@@ -406,7 +409,8 @@ class Store:
     # ---- accounts
 
     def account(self, name):
-        row = self._conn.execute("SELECT name, password, key_hash, created, excluded FROM accounts WHERE name = ?", [name]).fetchone()
+        row = self._conn.execute("SELECT name, password, key_hash, created, excluded, sees_all FROM accounts WHERE name = ?",
+                                 [name]).fetchone()
         return dict(row) if row else None
 
     def account_create(self, name, password_hash, key_hash):
@@ -419,7 +423,7 @@ class Store:
             return self._conn.total_changes > before
 
     def account_update(self, name, **fields):
-        allowed = {k: v for k, v in fields.items() if k in ("password", "key_hash", "excluded")}
+        allowed = {k: v for k, v in fields.items() if k in ("password", "key_hash", "excluded", "sees_all")}
         with self._writing():
             self._conn.execute("UPDATE accounts SET " + ", ".join(f"{k} = ?" for k in allowed) + " WHERE name = ?",
                                list(allowed.values()) + [name])
@@ -511,6 +515,24 @@ class Store:
             params += [] if value is None else [value]
         return [dict(r) for r in self._conn.execute(
             "SELECT * FROM events WHERE " + " AND ".join(clauses) + " ORDER BY id", params).fetchall()]
+
+    def run_pauses(self, uploader, session, kinds, least):
+        """{run id: [(start, seconds), ...]}: each run of one session's pauses of `least` seconds or
+        more between rows of these kinds, longest first. One read of the session for all its runs."""
+        marks = ", ".join("?" for _ in kinds)
+        numbered = self._PARTS[:self._PARTS.index(", parts AS")] + " "   # the runs' numbers; not their zones
+        sql = (numbered.format(where="WHERE uploader = ? AND session = ?", columns="id, t, zone, uploader, session, kind") +
+               f"SELECT part, t, gap FROM (SELECT part, t, LEAD(t) OVER (PARTITION BY part ORDER BY t, id) - t AS gap "
+               f"FROM numbered WHERE kind IN ({marks}) AND t IS NOT NULL) WHERE gap >= ? ORDER BY gap DESC")
+        found = {}
+        for part, start, gap in self._conn.execute(sql, [uploader, session] + list(kinds) + [least]).fetchall():
+            found.setdefault(f"{session}~{part}", []).append((start, gap))
+        return found
+
+    def session_ends(self):
+        """(uploader, session, rows, last time) for every session; answered from the session-time index alone."""
+        return [tuple(r) for r in self._conn.execute(
+            "SELECT uploader, session, COUNT(*), MAX(t) FROM events GROUP BY uploader, session").fetchall()]
 
     def session_sizes(self):
         """(uploader, session, rows) for every session; answered from the upload index alone."""

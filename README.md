@@ -757,6 +757,9 @@ to fill up.
     key from the addon's `data/settings.xml`. Whoever has the key already uploads as that
     account, so it proves the same thing the password does.
   - *What you see:* your own characters and runs. The Bestiary stays open to everyone.
+    `admin see-all --name X` lets an account see every player's characters and runs too
+    (`see-own` takes it back). Such an account needn't upload anything itself; it can't answer
+    another player's run questions, since those answers are the uploader's word.
   - *Sharing a run:* each run has a random link (`#/run/<12 characters>`). Anyone with the
     link can open it; it can't be found by guessing a name and a time.
   - *Group damage* marks the characters of whoever is signed in as "You", including on a run
