@@ -455,3 +455,84 @@ def test_totals_stored_in_the_wrong_zone_before_are_put_right_once(tmp_path):
     store = Store(path)
     assert [r["zone"] for r in store.session_rows("kalali", "s") if r["kind"] == "party_taken"] == ["Temenos"]
     store.close()
+
+
+def _temenos(seqs, start):
+    return [dict(swing(i, t=start + n), zone="Temenos", target="Temenos Euvhi", target_id=77) for n, i in enumerate(seqs)]
+
+
+def _taken(seq, t, zone):
+    return {"kind": "party_taken", "t": t, "session": "s", "seq": seq, "zone": zone, "is_me": 1, "actor": "Kalali",
+            "target": "Temenos Euvhi", "target_id": 77, "damage": 900, "detail": "source=melee;seconds=5"}
+
+
+def _temenos_runs(store):
+    return sorted((r for r in store.runs() if r["zones"] == ["Temenos"]), key=lambda r: r["start"])
+
+
+def test_zoning_out_and_back_into_the_same_zone_starts_a_new_run(tmp_path):
+    """Temenos, a minute in Mhaura with nothing logged, Temenos again: addon 0.9.4 logs each zone
+    change, and that's two runs, not one."""
+    store = Store(str(tmp_path / "again.db"))
+    rows = _temenos(range(10), 1000.0)
+    rows += [{"kind": "zone", "t": 1050.0, "session": "s", "seq": 10, "zone": "Mhaura", "is_me": 1, "actor": "Kalali"},
+             {"kind": "zone", "t": 1100.0, "session": "s", "seq": 11, "zone": "Temenos", "is_me": 1, "actor": "Kalali"}]
+    rows += _temenos(range(12, 22), 1110.0)
+    store.insert(rows, "kalali")
+    runs = _temenos_runs(store)
+    assert [(r["swings"], r["start"]) for r in runs] == [(10, 1000.0), (10, 1100.0)]
+    assert engine_module.runs_list(store) == sorted(runs, key=lambda r: -r["last"])   # the stop in Mhaura isn't a run
+    # Straight from Temenos into Temenos again: the zone row alone says so.
+    rows = [dict(r, session="t") for r in _temenos(range(10), 3000.0) + _temenos(range(11, 21), 3100.0)]
+    rows.append({"kind": "zone", "t": 3050.0, "session": "t", "seq": 10, "zone": "Temenos", "is_me": 1, "actor": "Kalali"})
+    store.insert(rows, "kalali")
+    assert [r["swings"] for r in sorted(store.runs(session="t"), key=lambda r: r["start"])] == [10, 10]
+    store.close()
+
+
+def test_an_older_addon_zoning_out_and_back_still_makes_two_runs(tmp_path):
+    """Before 0.9.4 nothing says you zoned, except the totals still open when you did: before
+    0.9.3 they were sent with the new zone. They're put back in Temenos, but where they were sent
+    from still splits the run."""
+    store = Store(str(tmp_path / "older.db"))
+    store.insert(_temenos(range(10), 1000.0) + [_taken(10, 1008.5, "Mhaura")], "kalali")
+    store.insert([_taken(11, 1009.5, "Mhaura")], "kalali")   # the same zone change, in the next upload
+    store.insert(_temenos(range(12, 22), 1100.0), "kalali")
+    runs = _temenos_runs(store)
+    assert [r["swings"] for r in runs] == [10, 10]
+    taken = store.run_rows(["party_taken"], "kalali", runs[0]["session"])
+    assert [(r["zone"], r["t"]) for r in taken] == [("Temenos", 1008.5), ("Temenos", 1009.5)]
+    assert store.run_rows(["party_taken"], "kalali", runs[1]["session"]) == []
+    assert len(store.query(["zone"])) == 1   # one zone change, one row for it
+    # A total sent from the zone it happened in (addon 0.9.3) doesn't split anything.
+    store.insert([_taken(22, 1105.5, "Temenos")], "kalali")
+    assert [r["swings"] for r in _temenos_runs(store)] == [10, 10]
+    store.close()
+
+
+def test_an_admin_can_split_a_run_that_is_really_two(tmp_path):
+    """A run stored with nothing to say you zoned out and back (addon 0.9.3, or before this was
+    fixed) is split at its pause. Later runs keep their links and answers."""
+    from sortielog import admin
+    path = str(tmp_path / "split.db")
+    store = Store(path)
+    rows = _temenos(range(10), 1000.0) + _temenos(range(10, 20), 1200.0)
+    rows += [dict(swing(i, t=2000.0 + i), zone="Mhaura", kind="state", damage=None) for i in range(20, 22)]
+    store.insert(rows, "kalali")
+    merged, mhaura = sorted(store.runs(), key=lambda r: r["start"])
+    slugs = store.run_slugs("kalali", [merged["session"], mhaura["session"]], iter(["first", "later"]).__next__)
+    store.answer_put("kalali", mhaura["session"], "food", "", "Kalali", "yes")
+    store.close()
+
+    uploader, run_id, gaps, span = admin.run_gaps(Store(path), "first")
+    assert (run_id, [(start, round(seconds)) for start, seconds in gaps]) == ("s~1", [(1009.0, 191)])
+    assert admin.main(["--db", path, "split-run", "--run", "first", "--at", "1970-01-01 00:00:00"]) == 1   # not in the run
+    store = Store(path)
+    assert store.split_run("kalali", "s~1", 1010.0) == "s~2"
+    runs = sorted(store.runs(), key=lambda r: r["start"])
+    assert [(r["session"], r["zones"], r["swings"]) for r in runs] == [("s~1", ["Temenos"], 10), ("s~2", ["Temenos"], 10),
+                                                                      ("s~3", ["Mhaura"], 0)]
+    assert store.run_for_slug("first") == ("kalali", "s~1") and store.run_for_slug("later") == ("kalali", "s~3")
+    assert [a["run"] for a in store.answers("kalali")] == ["s~3"]
+    assert store.session_edits() == {("kalali", "s"): 1}
+    store.close()

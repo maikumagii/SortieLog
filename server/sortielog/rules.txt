@@ -1,5 +1,5 @@
-rules	6
-addon	0.9.3	0.7.0
+rules	7
+addon	0.9.4	0.7.0
 num	tally_seconds	30
 set	damage	1,2,67,77,110,157,185,187,197,227,252,264,265,274,281,317,352,353,379,413,522,576,577,648,650,736,747,748,749,802,803
 set	added_damage	161,163,229
@@ -35,3 +35,4 @@ record	16	party_heal	t	seq	actor_id	damage	crit	detail
 record	17	gearset	t	seq	actor_id	detail
 record	18	item	t	seq	actor_id	detail
 record	19	mob_level	t	seq	actor_id	target_id	target_hpp	detail
+record	20	zone	t	seq	actor_id

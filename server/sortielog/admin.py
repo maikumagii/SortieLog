@@ -5,6 +5,11 @@
     docker compose exec sortielog python -m sortielog.admin locked
     docker compose exec sortielog python -m sortielog.admin unlock --target "Locus Dire Bat"
     docker compose exec sortielog python -m sortielog.admin set-level --run https://.../#/run/xYQtiSegRf2m --level 135
+    docker compose exec sortielog python -m sortielog.admin split-run --run xYQtiSegRf2m
+
+split-run splits a run that is really two: Temenos, out to Mhaura with nothing logged there, and
+Temenos again, from an addon older than 0.9.4 (which logs each zone change). Without --at it
+lists the run's longest pauses; give one of their times as --at to split there.
 
 set-weapon fills in weapon DMG for rows uploaded by addons that didn't log it. By default it
 only touches rows with no DMG yet; narrow it with --session or --from/--to (local time,
@@ -83,6 +88,21 @@ def set_level(store, run, level, target=None, actor=SET_BY_ADMIN):
     return len(rows), uploader, run_id
 
 
+SPLIT_GAP = 60   # pauses shorter than this aren't listed as places a run might split
+
+
+def run_gaps(store, run, count=8):
+    """(uploader, run id, [(start, seconds), ...]): the run's longest pauses between rows, longest first."""
+    found = store.run_for_slug(run.rstrip("/").rsplit("/", 1)[-1])
+    if not found:
+        raise SystemExit(f"no run has the link {run!r}")
+    uploader, run_id = found
+    times = sorted(r["t"] for r in store.run_rows(TARGET_KINDS + ["food", "gearset", "item", "mob_level", "note", "flag"],
+                                                   uploader, run_id) if r.get("t") is not None)
+    gaps = sorted(((a, b - a) for a, b in zip(times, times[1:]) if b - a >= SPLIT_GAP), key=lambda g: -g[1])
+    return uploader, run_id, gaps[:count], (times[0], times[-1]) if times else None
+
+
 def _time(text):
     if not text:
         return None
@@ -129,6 +149,10 @@ def main(argv=None):
     setl.add_argument("--run", required=True, help="the run's link (or just the end of it, e.g. xYQtiSegRf2m)")
     setl.add_argument("--level", required=True, type=int, help="the level the run was set to, e.g. 135")
     setl.add_argument("--target", help="only monsters with this name (default: every monster in the run)")
+    split = commands.add_parser("split-run", help="split a run that is really two (zoned out and back in, nothing logged between)")
+    split.add_argument("--run", required=True, help="the run's link (or just the end of it, e.g. xYQtiSegRf2m)")
+    split.add_argument("--at", help='where to split, local time with seconds as listed, e.g. "2026-11-30 21:05:12" '
+                                    "(without it, the run's longest pauses are listed)")
     for name, text in (("exclude-account", "leave an account's uploads out of the monster estimates"),
                        ("include-account", "use an account's uploads again")):
         sub = commands.add_parser(name, help=text)
@@ -171,6 +195,26 @@ def main(argv=None):
             else:
                 print(f"{uploader}'s run {run_id} set to level {args.level}: the {count} monster{'s' if count != 1 else ''} "
                       "logged so far, and any logged later in the run")
+            return 0
+        if args.command == "split-run":
+            uploader, run_id, gaps, span = run_gaps(store, args.run)
+            fmt = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")
+            if not args.at:
+                if not gaps:
+                    print(f"{uploader}'s run {run_id} has no pause of a minute or more")
+                for start, seconds in gaps:
+                    print(f"{fmt(start)}  nothing for {seconds / 60:.1f} min")
+                if gaps:
+                    print('split at one with --at "<time>" (it splits just after that time)')
+                return 0
+            at = _time(args.at)
+            if not span or not span[0] < at < span[1]:
+                print(f"{args.at} isn't inside {uploader}'s run {run_id}"
+                      + (f" ({fmt(span[0])} to {fmt(span[1])})" if span else ""))
+                return 1
+            new = store.split_run(uploader, run_id, at + 1)   # listed times drop the fraction of a second
+            print(f"{uploader}'s run {run_id} now ends at {args.at}; what follows is run {new}. "
+                  "Its report is worked out again when it's next opened.")
             return 0
         if args.command == "set-ability-type":
             store.saved_put("ability", args.name, "hand:0", {"type": args.type})

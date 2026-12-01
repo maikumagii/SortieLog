@@ -168,21 +168,61 @@ class Store:
         zones and lost the level a Temenos run set. A total's time is its last hit, so its zone is
         that of the session's last other row at or before it. Each session changed counts as
         edited, so only its digest, run and report pieces are worked out again.
+
+        The zone it was sent with isn't thrown away: it's the only sign you left. Temenos, a minute
+        in Mhaura with nothing else logged, and Temenos again would otherwise be one run. So where
+        totals sent from another zone are moved, a 'zone' row (as addon 0.9.4 logs) goes in where
+        you zoned: after everything sent before them, before anything sent after.
         Returns how many totals moved."""
         tally = ", ".join(f"'{k}'" for k in sorted(TALLY_KINDS))
         moved = self._conn.execute(
-            f"SELECT id, uploader, session, fixed FROM (SELECT id, uploader, session, zone, "
+            f"SELECT id, uploader, session, seq, zone, fixed FROM (SELECT id, uploader, session, seq, zone, "
             f"(SELECT e2.zone FROM events e2 WHERE e2.uploader IS events.uploader AND e2.session IS events.session "
-            f"AND e2.kind NOT IN ({tally}) AND e2.zone IS NOT NULL AND e2.t <= events.t ORDER BY e2.t DESC, e2.id DESC LIMIT 1) AS fixed "
+            f"AND e2.kind NOT IN ({tally}, 'zone') AND e2.zone IS NOT NULL AND e2.t <= events.t "
+            f"ORDER BY e2.t DESC, e2.id DESC LIMIT 1) AS fixed "
             f"FROM events WHERE id > ? AND kind IN ({tally}) AND t IS NOT NULL) WHERE fixed IS NOT NULL AND fixed IS NOT zone",
             [after_id]).fetchall()
         if not moved:
             return 0
         with self._writing():
-            self._conn.executemany("UPDATE events SET zone = ? WHERE id = ?", [(fixed, row_id) for row_id, _, _, fixed in moved])
-            for uploader, session in {(u, s) for _, u, s, _ in moved}:
+            self._zoned_markers(moved, tally)
+            self._conn.executemany("UPDATE events SET zone = ? WHERE id = ?", [(fixed, row[0]) for *row, fixed in moved])
+            for uploader, session in {(row[1], row[2]) for row in moved}:
                 self._session_edited(uploader, session)
         return len(moved)
+
+    def _zoned_markers(self, moved, tally):
+        """The 'zone' rows fix_tally_zones puts in, one where each batch of moved totals was sent.
+        A batch is the totals sent after the same row of another kind (by seq: the order the addon
+        sent them in), from the same zone. Its 'zone' row goes just after the latest time of
+        anything sent up to the batch's end. A batch that came in two uploads keeps one row, at
+        the later time. Call inside _writing()."""
+        batches = {}
+        for _, uploader, session, seq, sent, _ in moved:
+            if seq is None or sent is None:
+                continue
+            before = self._conn.execute(
+                f"SELECT MAX(seq) FROM events WHERE uploader IS ? AND session IS ? AND kind NOT IN ({tally}, 'zone') "
+                f"AND seq < ?", [uploader, session, seq]).fetchone()[0]
+            key = (uploader, session, before, sent)
+            batches[key] = max(batches.get(key, seq), seq)
+        for (uploader, session, before, sent), last in batches.items():
+            where = "uploader IS ? AND session IS ?"
+            at = self._conn.execute(f"SELECT MAX(t) FROM events WHERE {where} AND seq <= ?",
+                                    [uploader, session, last]).fetchone()[0]
+            if at is None:
+                continue
+            start = self._conn.execute(f"SELECT t FROM events WHERE {where} AND seq = ?", [uploader, session, before]
+                                       ).fetchone() if before is not None else None
+            end = self._conn.execute(f"SELECT MIN(t) FROM events WHERE {where} AND kind NOT IN ({tally}, 'zone') AND seq > ?",
+                                     [uploader, session, last]).fetchone()[0]
+            gap = [uploader, session, start[0] if start else -1e18, end if end is not None else 1e18]
+            earlier = self._conn.execute(f"SELECT MAX(t) FROM events WHERE {where} AND kind = 'zone' AND seq IS NULL "
+                                         "AND t > ? AND t < ?", gap).fetchone()[0]
+            self._conn.execute(f"DELETE FROM events WHERE {where} AND kind = 'zone' AND seq IS NULL AND t > ? AND t < ?", gap)
+            self._conn.execute("INSERT INTO events (received, uploader, session, t, zone, kind, is_me) "
+                               "VALUES (?, ?, ?, ?, ?, 'zone', 0)",
+                               [time.time(), uploader, session, max(at + 0.001, earlier or at), sent])
 
     def food_seen(self, name, text):
         """Keeps a food's stats the first time it's seen (or once its description first arrives)."""
@@ -271,12 +311,18 @@ class Store:
     # the walk back and an Odyssey in the same play session are three runs. Worked out from the
     # stored rows, so it needs nothing from the addon. `part` counts the stretches from 1.
     #
+    # A 'zone' row (addon 0.9.4 logs one each time you zone; the server puts one in for older
+    # addons, see fix_tally_zones, and `admin split-run` for a run that has neither) always starts
+    # a stretch, even back into the same zone: two Temenos runs with nothing logged in Mhaura
+    # between them are still two runs.
+    #
     # The addon's running totals (TALLY_KINDS) are sent up to 30 s after their last hit, and before
     # addon 0.9.3 with the zone you were in by then: damage taken in Temenos's last seconds came up
     # as Mhaura. So a total never starts a stretch; it joins the one its time falls in (compared
     # among the other rows only), and `part_zone` is that stretch's zone, which run_rows gives it.
     _TALLY_SQL = "kind IN ('party_melee', 'party_damage', 'party_taken', 'party_heal')"
     _PARTS = ("WITH marked AS (SELECT {columns}, CASE WHEN " + _TALLY_SQL + " THEN 0 "
+              "WHEN kind = 'zone' THEN CASE WHEN LAG(id) OVER w IS NULL THEN 0 ELSE 1 END "
               "WHEN zone IS NOT NULL AND LAG(zone) OVER w IS NOT NULL "
               "AND zone <> LAG(zone) OVER w THEN 1 ELSE 0 END AS changed FROM events {where} "
               "WINDOW w AS (PARTITION BY uploader, session, " + _TALLY_SQL + " ORDER BY t, id)), "
@@ -420,6 +466,31 @@ class Store:
             if missing:
                 self._conn.commit()
         return known
+
+    def split_run(self, uploader, run, at):
+        """Splits a run in two at time `at` with a 'zone' row, for a run stored without one where
+        you zoned out and back (Temenos, Mhaura with nothing logged, Temenos again). Later runs of
+        the session move up one, and their links and answers with them. Returns the new run's id."""
+        session, _, part = run.partition("~")
+        part = int(part or 1)
+        zone = self._conn.execute(
+            "SELECT zone FROM events WHERE uploader = ? AND session = ? AND t >= ? AND zone IS NOT NULL "
+            "AND kind NOT IN ('party_melee', 'party_damage', 'party_taken', 'party_heal', 'zone') ORDER BY t, id LIMIT 1",
+            [uploader, session, at]).fetchone()
+        with self._writing():
+            self._conn.execute("INSERT INTO events (received, uploader, session, t, zone, kind, is_me) VALUES (?, ?, ?, ?, ?, 'zone', 0)",
+                               [time.time(), uploader, session, at, zone[0] if zone else None])
+            for table in ("run_slugs", "answers"):
+                later = []
+                for (old,) in self._conn.execute(f"SELECT DISTINCT run FROM {table} WHERE uploader = ?", [uploader]).fetchall():
+                    base, _, n = old.partition("~")
+                    if base == session and n.isdigit() and int(n) > part:
+                        later.append(int(n))
+                for n in sorted(later, reverse=True):   # highest first, so no two ever share an id
+                    self._conn.execute(f"UPDATE {table} SET run = ? WHERE uploader = ? AND run = ?",
+                                       [f"{session}~{n + 1}", uploader, f"{session}~{n}"])
+            self._session_edited(uploader, session)
+        return f"{session}~{part + 1}"
 
     def run_for_slug(self, slug):
         row = self._conn.execute("SELECT uploader, run FROM run_slugs WHERE slug = ?", [slug]).fetchone()

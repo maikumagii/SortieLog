@@ -33,7 +33,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.9.3'
+_addon.version = '0.9.4'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -2408,8 +2408,17 @@ windower.register_event('outgoing text', function(original)
     end
 end)
 
-windower.register_event('zone change', function()
+windower.register_event('zone change', function(new_id)
     pcall(tally_flush, true)
+    -- A 'zone' row marks where one run ends and the next begins. Without it, Temenos, a minute in
+    -- Mhaura with nothing logged, and Temenos again would look like one long run.
+    pcall(function()
+        local player = windower.ffxi.get_player()
+        local row = base_row('zone', state.me_id, player and player.name or '', nil)
+        local zone = new_id and res.zones[new_id]
+        if zone then row.zone = zone.en end
+        emit(row)
+    end)
     state.mob_tags, state.auras, state.geo, state.recent_ja = {}, {}, {}, {}
     state.acc_cache, state.sig = {}, nil   -- new run: buff potencies may differ
     state.accuracy, state.acc_sub = nil, nil

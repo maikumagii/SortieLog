@@ -398,7 +398,7 @@ Each player's rows are tagged with their key's name, and the analysis never mixe
 | POST | `/api/account/reset` | Set a new password with the account name and its upload key |
 | GET | `/api/timings` | Recent slow requests and what the last fits spent their time on |
 | GET | `/api/players` | Characters seen uploading their own hits |
-| GET | `/api/runs?uploader=` | A player's runs. A run is one stretch of a session in one zone (changing zone starts a new run); its id is `<session>~<part>` |
+| GET | `/api/runs?uploader=` | A player's runs. A run is one stretch of a session in one zone (zoning starts a new run, even back into the same zone); its id is `<session>~<part>` |
 | GET | `/api/report?uploader=&session=` | A run benchmarked against the monster profiles, with suggestions, the buffs and debuffs that were up, and group weapon skill damage |
 | GET | `/api/loadouts?uploader=&player=` | The buff states a player has been logged in, with their Attack and Accuracy in each (the fight planner's tiles) |
 | GET | `/api/whoami` | Checks a key (`X-Token`) and says what has arrived under it (used by Set up) |
