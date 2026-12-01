@@ -419,3 +419,39 @@ def test_saying_one_runs_level_only_redoes_that_run(tmp_path):
         assert after["a"] != before["a"]                # this run's are redone
         assert signature(store) != fits_before          # and the monster fits run again
         assert collect_digests(store)[1] == 1           # only the edited session is read again
+
+
+def test_a_total_sent_after_zoning_stays_in_the_run_it_happened_in(tmp_path):
+    """Before addon 0.9.3, totals still open when you zoned were sent with the new zone: damage
+    taken in Temenos's last seconds came up as Mhaura, splitting the run in two around it."""
+    store = Store(str(tmp_path / "zone.db"))
+    rows = [dict(swing(i, t=1000.0 + i), zone="Temenos", target="Temenos Euvhi", target_id=77) for i in range(10)]
+    rows.append({"kind": "party_taken", "t": 1005.5, "session": "s", "seq": 50, "zone": "Mhaura", "is_me": 1,
+                 "actor": "Kalali", "target": "Temenos Euvhi", "target_id": 77, "damage": 900,
+                 "detail": "source=melee;swings=3;hits=3;best=400;seconds=20"})
+    rows += [dict(swing(60 + i, t=2000.0 + i), kind="state", zone="Mhaura", damage=None) for i in range(2)]
+    store.insert(rows, "kalali")
+    runs = sorted(store.runs(), key=lambda r: r["start"])
+    assert [r["zones"] for r in runs] == [["Temenos"], ["Mhaura"]]
+    taken = [r for r in store.run_rows(["party_taken"], "kalali", runs[0]["session"])]
+    assert [(r["zone"], r["damage"]) for r in taken] == [("Temenos", 900)]
+    assert store.run_rows(["party_taken"], "kalali", runs[1]["session"]) == []
+    # The stored zone itself is put right, so everything reading the session sees Temenos too.
+    assert {r["zone"] for r in store.session_rows("kalali", "s") if r["kind"] == "party_taken"} == {"Temenos"}
+    assert store.session_edits() == {("kalali", "s"): 1}   # only this session is worked out again
+    store.close()
+
+
+def test_totals_stored_in_the_wrong_zone_before_are_put_right_once(tmp_path):
+    path = str(tmp_path / "old.db")
+    store = Store(path)
+    store.insert([dict(swing(i, t=1000.0 + i), zone="Temenos", target="Temenos Euvhi", target_id=77) for i in range(5)], "kalali")
+    store.insert([{"kind": "party_taken", "t": 1003.5, "session": "s", "seq": 50, "zone": "Temenos", "is_me": 1, "actor": "Kalali",
+                   "target": "Temenos Euvhi", "target_id": 77, "damage": 900, "detail": "source=melee;seconds=5"}], "kalali")
+    with store._writing():   # as an older server stored it
+        store._conn.execute("UPDATE events SET zone = 'Mhaura' WHERE kind = 'party_taken'")
+        store._conn.execute("DELETE FROM meta WHERE key = 'tally_zones'")
+    store.close()
+    store = Store(path)
+    assert [r["zone"] for r in store.session_rows("kalali", "s") if r["kind"] == "party_taken"] == ["Temenos"]
+    store.close()

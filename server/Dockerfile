@@ -1,16 +1,19 @@
 FROM python:3.12-slim
 
-# PYTHONFAULTHANDLER: a hard crash (segfault) prints every thread's Python traceback to the
-# container log, so `docker compose logs` shows where it happened.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONFAULTHANDLER=1 \
     SORTIELOG_DB=/data/sortielog.db \
     SORTIELOG_UDP_PORT=5140
 
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# Settings go below the install from here on: a change above it makes Docker download and
+# install every package again on the Pi.
+
+# A hard crash (segfault) prints every thread's Python traceback to the container log, so
+# `docker compose logs` shows where it happened.
+ENV PYTHONFAULTHANDLER=1
 COPY sortielog ./sortielog
 
 RUN useradd --system --uid 1000 sortielog && mkdir -p /data && chown sortielog /data

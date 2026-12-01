@@ -33,7 +33,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.9.2'
+_addon.version = '0.9.3'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -1000,11 +1000,12 @@ local TALLY_SECONDS = 30
 -- One running total. row_kind is nil for damage dealt (the row kind then follows the source),
 -- 'party_taken' for damage a party member took from `mob`, 'party_heal' for healing done on `to`.
 local function tally_record(row_kind, actor_id, actor_name, mob, source, name, to)
-    local key = table.concat({ row_kind or '', actor_id, mob and mob.id or 0, source, name or '', to or '' }, ':')
+    local zone = zone_name()   -- kept: a total still open when you zone is sent after, in the new zone
+    local key = table.concat({ zone, row_kind or '', actor_id, mob and mob.id or 0, source, name or '', to or '' }, ':')
     local now = socket.gettime()
     local t = state.tally[key]
     if not t then
-        t = { row_kind = row_kind, actor = actor_name, actor_id = actor_id, target = mob and mob.name or nil,
+        t = { zone = zone, row_kind = row_kind, actor = actor_name, actor_id = actor_id, target = mob and mob.name or nil,
               target_id = mob and mob.id or nil, source = source, name = name, to = to,
               swings = 0, hits = 0, crits = 0, damage = 0, best = 0, rounds = 0, first = now, outcomes = {} }
         state.tally[key] = t
@@ -1079,7 +1080,7 @@ tally_flush = function(force)
         for _, outcome in ipairs(outcomes) do detail = detail .. ';' .. outcome .. '=' .. t.outcomes[outcome] end
         if t.name then detail = detail .. ';name=' .. t.name:gsub('[;=,]', ' ') end
         if t.to then detail = detail .. ';to=' .. t.to:gsub('[;=,]', ' ') end
-        emit({ t = t.last, zone = zone_name(), kind = t.row_kind or (t.source == 'melee' and 'party_melee' or 'party_damage'),
+        emit({ t = t.last, zone = t.zone, kind = t.row_kind or (t.source == 'melee' and 'party_melee' or 'party_damage'),
                actor = t.actor, actor_id = t.actor_id, is_me = (t.actor_id == state.me_id) and 1 or 0,
                target = t.target, target_id = t.target_id, target_hpp = mob and mob.name == t.target and mob.hpp or nil,
                damage = t.damage, crit = t.crits, detail = detail })

@@ -17,6 +17,10 @@ def _sql_type(column):
     return "TEXT"
 
 
+# The addon's running totals: each is one row sent up to 30 s after its last hit (see _PARTS).
+TALLY_KINDS = frozenset({"party_melee", "party_damage", "party_taken", "party_heal"})
+
+
 class Store:
     """The database. Each thread reads through a connection of its own, so a long read never
     holds up anyone else (SQLite in WAL mode lets readers run alongside a writer). Writes in one
@@ -87,7 +91,14 @@ class Store:
             self._conn.execute("CREATE INDEX IF NOT EXISTS jobs_waiting ON jobs(state, lane, requested)")
             if "sig" not in {r[1] for r in self._conn.execute("PRAGMA table_info(jobs)")}:
                 self._conn.execute("ALTER TABLE jobs ADD COLUMN sig TEXT")
+            # A session's rows by time, for finding the zone a late total belongs to.
+            self._conn.execute("CREATE INDEX IF NOT EXISTS events_session_time ON events(uploader, session, t)")
             self._conn.commit()
+        # Totals stored before this was fixed: put back in the zone they happened in, once.
+        if self._conn.execute("SELECT 1 FROM meta WHERE key = 'tally_zones'").fetchone() is None:
+            self.fix_tally_zones()
+            with self._writing():
+                self._conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('tally_zones', 1)")
         self.rejected = 0
         self._foods = self._items = None
         self._foods_read = self._items_read = 0.0
@@ -137,15 +148,41 @@ class Store:
         values = [[now, uploader] + [r.get(c) for c in COLUMNS] for r in rows]
         with self._writing():
             before = self._conn.total_changes
+            last = self._conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
             self._conn.executemany(f"INSERT OR IGNORE INTO events ({names}) VALUES ({placeholders})", values)
             self._conn.commit()
             added = self._conn.total_changes - before
+        if added and any(r.get("kind") in TALLY_KINDS for r in rows):
+            self.fix_tally_zones(after_id=last)
         for row in rows:
             if row.get("kind") == "food" and row.get("detail"):
                 self.food_seen(*split_food(row["detail"]))
             elif row.get("kind") == "item" and row.get("detail"):
                 self.item_seen(*split_item(row["detail"]))
         return added
+
+    def fix_tally_zones(self, after_id=0):
+        """Puts the addon's running totals in the zone they happened in. Before addon 0.9.3 a total
+        still open when you zoned was sent with the new zone: damage taken in Temenos's last
+        seconds came up as Mhaura, which split the run, made the monster look like it lived in two
+        zones and lost the level a Temenos run set. A total's time is its last hit, so its zone is
+        that of the session's last other row at or before it. Each session changed counts as
+        edited, so only its digest, run and report pieces are worked out again.
+        Returns how many totals moved."""
+        tally = ", ".join(f"'{k}'" for k in sorted(TALLY_KINDS))
+        moved = self._conn.execute(
+            f"SELECT id, uploader, session, fixed FROM (SELECT id, uploader, session, zone, "
+            f"(SELECT e2.zone FROM events e2 WHERE e2.uploader IS events.uploader AND e2.session IS events.session "
+            f"AND e2.kind NOT IN ({tally}) AND e2.zone IS NOT NULL AND e2.t <= events.t ORDER BY e2.t DESC, e2.id DESC LIMIT 1) AS fixed "
+            f"FROM events WHERE id > ? AND kind IN ({tally}) AND t IS NOT NULL) WHERE fixed IS NOT NULL AND fixed IS NOT zone",
+            [after_id]).fetchall()
+        if not moved:
+            return 0
+        with self._writing():
+            self._conn.executemany("UPDATE events SET zone = ? WHERE id = ?", [(fixed, row_id) for row_id, _, _, fixed in moved])
+            for uploader, session in {(u, s) for _, u, s, _ in moved}:
+                self._session_edited(uploader, session)
+        return len(moved)
 
     def food_seen(self, name, text):
         """Keeps a food's stats the first time it's seen (or once its description first arrives)."""
@@ -233,10 +270,19 @@ class Store:
     # A run is one stretch of a session in one zone: changing zone starts a new run, so a Sortie,
     # the walk back and an Odyssey in the same play session are three runs. Worked out from the
     # stored rows, so it needs nothing from the addon. `part` counts the stretches from 1.
-    _PARTS = ("WITH marked AS (SELECT {columns}, CASE WHEN zone IS NOT NULL AND LAG(zone) OVER w IS NOT NULL "
+    #
+    # The addon's running totals (TALLY_KINDS) are sent up to 30 s after their last hit, and before
+    # addon 0.9.3 with the zone you were in by then: damage taken in Temenos's last seconds came up
+    # as Mhaura. So a total never starts a stretch; it joins the one its time falls in (compared
+    # among the other rows only), and `part_zone` is that stretch's zone, which run_rows gives it.
+    _TALLY_SQL = "kind IN ('party_melee', 'party_damage', 'party_taken', 'party_heal')"
+    _PARTS = ("WITH marked AS (SELECT {columns}, CASE WHEN " + _TALLY_SQL + " THEN 0 "
+              "WHEN zone IS NOT NULL AND LAG(zone) OVER w IS NOT NULL "
               "AND zone <> LAG(zone) OVER w THEN 1 ELSE 0 END AS changed FROM events {where} "
-              "WINDOW w AS (PARTITION BY uploader, session ORDER BY t, id)), "
-              "parts AS (SELECT *, 1 + SUM(changed) OVER (PARTITION BY uploader, session ORDER BY t, id) AS part FROM marked) ")
+              "WINDOW w AS (PARTITION BY uploader, session, " + _TALLY_SQL + " ORDER BY t, id)), "
+              "numbered AS (SELECT *, 1 + SUM(changed) OVER (PARTITION BY uploader, session ORDER BY t, id) AS part FROM marked), "
+              "parts AS (SELECT *, FIRST_VALUE(zone) OVER (PARTITION BY uploader, session, part "
+              "ORDER BY " + _TALLY_SQL + ", zone IS NULL, t, id) AS part_zone FROM numbered) ")
 
     def players(self, runs=None):
         """Each character seen uploading its own hits, most recent first."""
@@ -263,7 +309,7 @@ class Store:
                "SUM(CASE WHEN is_me = 1 AND kind IN ('melee', 'melee_miss') THEN 1 ELSE 0 END) AS swings, "
                "SUM(CASE WHEN is_me = 1 AND kind = 'party_heal' THEN 1 ELSE 0 END) AS heals, "
                "SUM(CASE WHEN kind IN ('ws', 'party_melee', 'party_damage', 'party_taken', 'party_heal') THEN 1 ELSE 0 END) AS party, "
-               "GROUP_CONCAT(DISTINCT zone) AS zones, GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 THEN job END) AS jobs, "
+               "GROUP_CONCAT(DISTINCT part_zone) AS zones, GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 THEN job END) AS jobs, "
                "GROUP_CONCAT(DISTINCT CASE WHEN (is_me = 1 AND kind IN ('ws', 'melee', 'melee_miss', 'state')) "
                "OR kind IN ('ws', 'party_melee', 'party_damage') THEN target END) AS targets FROM parts GROUP BY parts.session, uploader, part "
                "HAVING MAX(is_me) = 1 ORDER BY MAX(t) DESC")
@@ -282,6 +328,9 @@ class Store:
                "SELECT * FROM parts WHERE part = ? AND kind IN (%s) ORDER BY id" % ", ".join("?" for _ in kinds))
         rows = [dict(r) for r in self._conn.execute(sql, [uploader, session, int(part)] + list(kinds)).fetchall()]
         for row in rows:
+            part_zone = row.pop("part_zone")
+            if part_zone and row["kind"] in TALLY_KINDS:   # sent after you zoned, with the new zone
+                row["zone"] = part_zone
             del row["changed"], row["part"]
         return rows
 
