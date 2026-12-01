@@ -5,11 +5,16 @@
     docker compose exec sortielog python -m sortielog.admin locked
     docker compose exec sortielog python -m sortielog.admin unlock --target "Locus Dire Bat"
     docker compose exec sortielog python -m sortielog.admin set-level --run https://.../#/run/xYQtiSegRf2m --level 135
-    docker compose exec sortielog python -m sortielog.admin split-run --run xYQtiSegRf2m
+    docker compose exec sortielog python -m sortielog.admin split-run
+
+--run takes a run's link, or its player and id as the commands below list them
+("kalali 20261130-201500~1"): you only see your own runs' links on the dashboard.
 
 split-run splits a run that is really two: Temenos, out to Mhaura with nothing logged there, and
-Temenos again, from an addon older than 0.9.4 (which logs each zone change). Without --at it
-lists the run's longest pauses; give one of their times as --at to split there.
+Temenos again, from an addon older than 0.9.4 (which logs each zone change). Without --run it
+lists every player's runs with a long pause in them, the way a run that is really two looks
+(a long break inside one run looks the same, so look before you split). With --run it lists
+that run's pauses, and --at splits it at one of them.
 
 set-weapon fills in weapon DMG for rows uploaded by addons that didn't log it. By default it
 only touches rows with no DMG yet; narrow it with --session or --from/--to (local time,
@@ -42,12 +47,9 @@ def set_level(store, run, level, target=None, actor=SET_BY_ADMIN):
     wherever its id turns up after a while (ids are reused as monsters respawn, and a reading only
     reaches an hour). A /check logged by the addon wins over either. Readings set this way before,
     for the same monsters, are replaced; level None just takes them back. actor: whose word it is
-    (an admin's, or the uploader's answer on the run page). run: a run's link or slug.
+    (an admin's, or the uploader's answer on the run page). run: see find_run.
     Returns (how many monsters it now covers, uploader, run id)."""
-    found = store.run_for_slug(run.rstrip("/").rsplit("/", 1)[-1])
-    if not found:
-        raise SystemExit(f"no run has the link {run!r}")
-    uploader, run_id = found
+    uploader, run_id = find_run(store, run)
     session = run_id.partition("~")[0]
     rows = defaultdict(list)
     for row in store.run_rows(TARGET_KINDS, uploader, run_id):
@@ -88,19 +90,48 @@ def set_level(store, run, level, target=None, actor=SET_BY_ADMIN):
     return len(rows), uploader, run_id
 
 
-SPLIT_GAP = 60   # pauses shorter than this aren't listed as places a run might split
-
-
-def run_gaps(store, run, count=8):
-    """(uploader, run id, [(start, seconds), ...]): the run's longest pauses between rows, longest first."""
+def find_run(store, run):
+    """(uploader, run id) for a run's link (or the end of it), or for its uploader and id with a
+    space between ("kalali 20261130-201500~1"), which needs no link: a player only sees their own."""
+    uploader, _, run_id = run.strip().partition(" ")
+    if run_id.strip():
+        run_id = run_id.strip()
+        session, _, part = run_id.partition("~")
+        if part.isdigit() and any(r["session"] == run_id for r in store.runs(uploader, session)):
+            return uploader, run_id
+        raise SystemExit(f"{uploader} has no run {run_id!r}")
     found = store.run_for_slug(run.rstrip("/").rsplit("/", 1)[-1])
     if not found:
         raise SystemExit(f"no run has the link {run!r}")
-    uploader, run_id = found
-    times = sorted(r["t"] for r in store.run_rows(TARGET_KINDS + ["food", "gearset", "item", "mob_level", "note", "flag"],
-                                                   uploader, run_id) if r.get("t") is not None)
-    gaps = sorted(((a, b - a) for a, b in zip(times, times[1:]) if b - a >= SPLIT_GAP), key=lambda g: -g[1])
-    return uploader, run_id, gaps[:count], (times[0], times[-1]) if times else None
+    return found
+
+
+SPLIT_GAP = 60      # pauses shorter than this aren't listed as places a run might split
+SUSPECT_GAP = 120   # a run with a pause this long is listed as maybe two (see --min-pause)
+GAP_KINDS = TARGET_KINDS + ["food", "gearset", "item", "mob_level", "note", "flag"]
+
+
+def run_gaps(store, uploader, run_id, count=8, least=SPLIT_GAP):
+    """([(start, seconds), ...], (first, last) or None): a run's longest pauses between rows,
+    longest first, and when it starts and ends."""
+    times = sorted(r["t"] for r in store.run_rows(GAP_KINDS, uploader, run_id) if r.get("t") is not None)
+    gaps = sorted(((a, b - a) for a, b in zip(times, times[1:]) if b - a >= least), key=lambda g: -g[1])
+    return gaps[:count], (times[0], times[-1]) if times else None
+
+
+def paused_runs(store, least=SUSPECT_GAP, since=None):
+    """Every player's runs with a pause of `least` seconds or more, newest first: [(run, gaps)],
+    run as Store.runs gives it. Only runs where something was fought, as the dashboard lists them."""
+    found = []
+    for run in store.runs():
+        if not (run.get("swings") or run.get("weapon_skills") or run.get("heals") or run.get("party")):
+            continue
+        if since is not None and (run.get("last") or 0) < since:
+            continue
+        gaps, _ = run_gaps(store, run["uploader"], run["session"], count=3, least=least)
+        if gaps:
+            found.append((run, gaps))
+    return found
 
 
 def _time(text):
@@ -150,9 +181,15 @@ def main(argv=None):
     setl.add_argument("--level", required=True, type=int, help="the level the run was set to, e.g. 135")
     setl.add_argument("--target", help="only monsters with this name (default: every monster in the run)")
     split = commands.add_parser("split-run", help="split a run that is really two (zoned out and back in, nothing logged between)")
-    split.add_argument("--run", required=True, help="the run's link (or just the end of it, e.g. xYQtiSegRf2m)")
+    split.add_argument("--run", help='the run\'s link, or its player and id as listed ("kalali 20261130-201500~1"); '
+                                     "without it, every player's runs with a long pause are listed")
     split.add_argument("--at", help='where to split, local time with seconds as listed, e.g. "2026-11-30 21:05:12" '
                                     "(without it, the run's longest pauses are listed)")
+    split.add_argument("--dry-run", action="store_true",
+                       help="with --at: show the runs the split would make, and change nothing")
+    split.add_argument("--min-pause", type=float, default=SUSPECT_GAP / 60,
+                       help="without --run: list runs with a pause of at least this many minutes (default 2)")
+    split.add_argument("--since", help='without --run: only runs that ended at or after this local time, e.g. "2026-11-01"')
     for name, text in (("exclude-account", "leave an account's uploads out of the monster estimates"),
                        ("include-account", "use an account's uploads again")):
         sub = commands.add_parser(name, help=text)
@@ -197,8 +234,23 @@ def main(argv=None):
                       "logged so far, and any logged later in the run")
             return 0
         if args.command == "split-run":
-            uploader, run_id, gaps, span = run_gaps(store, args.run)
             fmt = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")
+            if not args.run:
+                if args.at:
+                    parser.error("--at needs --run")
+                found = paused_runs(store, args.min_pause * 60, _time(args.since))
+                for run, gaps in found:
+                    pauses = ", ".join(f"{fmt(start)} for {seconds / 60:.1f} min" for start, seconds in gaps)
+                    print(f'--run "{run["uploader"]} {run["session"]}"  {run.get("player") or "?"} in '
+                          f'{"/".join(run["zones"]) or "?"}, {fmt(run["start"])} to {fmt(run["last"])[-8:]}: {pauses}')
+                if found:
+                    print("look at each before splitting: a long break inside one run looks the same. "
+                          'Split one with --run "<player> <run id>" --at "<time>".')
+                else:
+                    print(f"no run has a pause of {args.min_pause:g} min or more")
+                return 0
+            uploader, run_id = find_run(store, args.run)
+            gaps, span = run_gaps(store, uploader, run_id)
             if not args.at:
                 if not gaps:
                     print(f"{uploader}'s run {run_id} has no pause of a minute or more")
@@ -212,6 +264,17 @@ def main(argv=None):
                 print(f"{args.at} isn't inside {uploader}'s run {run_id}"
                       + (f" ({fmt(span[0])} to {fmt(span[1])})" if span else ""))
                 return 1
+            if args.dry_run:
+                new, after = store.split_run(uploader, run_id, at + 1, dry_run=True)
+                print(f"would split {uploader}'s run {run_id} after {args.at}; the session's runs would be:")
+                for run in after:
+                    if run["session"] in (run_id, new) or run.get("swings") or run.get("weapon_skills") \
+                            or run.get("heals") or run.get("party"):
+                        print(f'  {run["session"]:24} {"/".join(run["zones"]) or "?":24} {fmt(run["start"])} to '
+                              f'{fmt(run["last"])[-8:]}  {run.get("swings") or 0} swings, {run.get("weapon_skills") or 0} '
+                              f'weapon skills, {len(run["targets"])} monster{"" if len(run["targets"]) == 1 else "s"}{"  (new)" if run["session"] == new else ""}')
+                print("nothing changed (--dry-run)")
+                return 0
             new = store.split_run(uploader, run_id, at + 1)   # listed times drop the fraction of a second
             print(f"{uploader}'s run {run_id} now ends at {args.at}; what follows is run {new}. "
                   "Its report is worked out again when it's next opened.")

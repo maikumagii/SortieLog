@@ -467,19 +467,26 @@ class Store:
                 self._conn.commit()
         return known
 
-    def split_run(self, uploader, run, at):
+    def split_run(self, uploader, run, at, dry_run=False):
         """Splits a run in two at time `at` with a 'zone' row, for a run stored without one where
         you zoned out and back (Temenos, Mhaura with nothing logged, Temenos again). Later runs of
-        the session move up one, and their links and answers with them. Returns the new run's id."""
+        the session move up one, and their links and answers with them. Returns the new run's id;
+        with dry_run, (the new run's id, the session's runs as they'd be), and nothing is kept."""
         session, _, part = run.partition("~")
         part = int(part or 1)
+        # The row goes just before the first one after `at`, so the new run starts when it did.
         zone = self._conn.execute(
-            "SELECT zone FROM events WHERE uploader = ? AND session = ? AND t >= ? AND zone IS NOT NULL "
+            "SELECT zone, t FROM events WHERE uploader = ? AND session = ? AND t >= ? AND zone IS NOT NULL "
             "AND kind NOT IN ('party_melee', 'party_damage', 'party_taken', 'party_heal', 'zone') ORDER BY t, id LIMIT 1",
             [uploader, session, at]).fetchone()
+        at = zone[1] - 0.001 if zone else at
         with self._writing():
             self._conn.execute("INSERT INTO events (received, uploader, session, t, zone, kind, is_me) VALUES (?, ?, ?, ?, ?, 'zone', 0)",
                                [time.time(), uploader, session, at, zone[0] if zone else None])
+            if dry_run:   # what the runs would be, read inside this transaction, then undone
+                after = sorted(self.runs(uploader, session), key=lambda r: r["start"] or 0)
+                self._conn.rollback()
+                return f"{session}~{part + 1}", after
             for table in ("run_slugs", "answers"):
                 later = []
                 for (old,) in self._conn.execute(f"SELECT DISTINCT run FROM {table} WHERE uploader = ?", [uploader]).fetchall():

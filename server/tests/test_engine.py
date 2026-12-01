@@ -1,4 +1,5 @@
 import time
+from datetime import datetime
 
 from fastapi.testclient import TestClient
 
@@ -524,8 +525,11 @@ def test_an_admin_can_split_a_run_that_is_really_two(tmp_path):
     store.answer_put("kalali", mhaura["session"], "food", "", "Kalali", "yes")
     store.close()
 
-    uploader, run_id, gaps, span = admin.run_gaps(Store(path), "first")
-    assert (run_id, [(start, round(seconds)) for start, seconds in gaps]) == ("s~1", [(1009.0, 191)])
+    store = Store(path)
+    assert admin.find_run(store, "first") == admin.find_run(store, "https://x/#/run/first") == ("kalali", "s~1")
+    gaps, span = admin.run_gaps(store, "kalali", "s~1")
+    assert ([(start, round(seconds)) for start, seconds in gaps], span) == ([(1009.0, 191)], (1000.0, 1209.0))
+    store.close()
     assert admin.main(["--db", path, "split-run", "--run", "first", "--at", "1970-01-01 00:00:00"]) == 1   # not in the run
     store = Store(path)
     assert store.split_run("kalali", "s~1", 1010.0) == "s~2"
@@ -535,4 +539,42 @@ def test_an_admin_can_split_a_run_that_is_really_two(tmp_path):
     assert store.run_for_slug("first") == ("kalali", "s~1") and store.run_for_slug("later") == ("kalali", "s~3")
     assert [a["run"] for a in store.answers("kalali")] == ["s~3"]
     assert store.session_edits() == {("kalali", "s"): 1}
+    store.close()
+
+
+def test_every_players_paused_runs_are_listed_and_split_without_a_link(tmp_path, capsys):
+    """You only see your own runs' links, so other players' runs are listed and split by player
+    and id. --dry-run shows the runs a split would make and changes nothing."""
+    from sortielog import admin
+    path = str(tmp_path / "others.db")
+    store = Store(path)
+    store.insert(_temenos(range(10), 1000.0) + _temenos(range(10, 20), 1200.0), "kalali")
+    store.insert([dict(r, actor="Ayla") for r in _temenos(range(10), 5000.0) + _temenos(range(10, 20), 5300.0)], "ayla")
+    store.insert([dict(r, session="t") for r in _temenos(range(20), 9000.0)], "ayla")   # no pause: not listed
+    assert [(run["uploader"], run["session"], [round(g) for _, g in gaps]) for run, gaps in admin.paused_runs(store)] == \
+        [("ayla", "s~1", [291]), ("kalali", "s~1", [191])]
+    assert admin.paused_runs(store, least=200) == [admin.paused_runs(store)[0]]
+    assert admin.find_run(store, "ayla s~1") == ("ayla", "s~1")
+    for missing in ("ayla s~2", "nobody s~1", "noslug"):
+        try:
+            admin.find_run(store, missing)
+            raise AssertionError(missing)
+        except SystemExit:
+            pass
+    store.close()
+
+    assert admin.main(["--db", path, "split-run"]) == 0
+    listed = capsys.readouterr().out
+    assert '--run "ayla s~1"' in listed and '--run "kalali s~1"' in listed and "ayla t~1" not in listed
+    when = datetime.fromtimestamp(5009.0).strftime("%Y-%m-%d %H:%M:%S")
+    assert admin.main(["--db", path, "split-run", "--run", "ayla s~1", "--at", when, "--dry"]) == 0
+    preview = capsys.readouterr().out
+    assert "s~2" in preview and "(new)" in preview and "nothing changed" in preview
+    store = Store(path)
+    assert len(store.runs("ayla", "s")) == 1 and store.query(["zone"]) == [] and store.session_edits() == {}
+    store.close()
+
+    assert admin.main(["--db", path, "split-run", "--run", "ayla s~1", "--at", when]) == 0
+    store = Store(path)
+    assert [r["swings"] for r in sorted(store.runs("ayla", "s"), key=lambda r: r["start"])] == [10, 10]
     store.close()

@@ -298,6 +298,17 @@ docker compose exec sortielog python -m sortielog.admin set-ability-type --name 
 ```
 Says what kind of damage a monster's ability does (`physical`, `magic` or `breath`) for the
 Damage Taken table, when BG-Wiki doesn't list it.
+
+```bash
+docker compose exec sortielog python -m sortielog.admin split-run
+```
+Lists every player's runs with a pause of 2 minutes or more (`--min-pause`, `--since` to narrow
+it): a run that is really two, zoned out and back in with nothing logged between, looks like
+this. So does a long break inside one run, so look before splitting. Each is listed as
+`--run "<player> <run id>"`, which works where a run's link would; you only see your own links.
+`--run` alone lists that run's pauses; add `--at "<time>"` to split it there, with `--dry-run`
+first to see the runs it would make. Later runs in the session keep their links and answers.
+Addon 0.9.4 logs each zone change, so its runs never need this.
 Fills in weapon DMG for rows uploaded without it. Drop `--dry-run` to apply it. By default
 it only changes rows with no DMG yet. Narrow it with `--session <id>` or
 `--from "2026-11-28 20:15" --to "2026-11-28 21:00"` (Pi local time) if you used other weapons
