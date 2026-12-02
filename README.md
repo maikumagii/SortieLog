@@ -273,6 +273,8 @@ engine` shows each job and how long it took.
 | `SORTIELOG_ENGINE` | `external` (set for the web app in `docker-compose.yml`): the `engine` service does the work. `inline` (the default elsewhere) runs it on threads in the web app, for local runs |
 | `SORTIELOG_JOB_WAIT` | Seconds a request waits for a job it asked for before answering with its progress (default 1), so a quick one never shows a bar |
 | `SORTIELOG_SLOW_MS` | Requests slower than this many milliseconds are logged (default 500) |
+| `SORTIELOG_FIT_GAP` | Seconds between all-data fits while rows are only arriving, counted from when the last one started (default 600). An edit (`set-level`, an answer, a split) still gets one within 15 s |
+| `SORTIELOG_ENGINE_CPUS` | The most CPU the engine's container may use, in cores (default 0.5) |
 
 ### Maintenance commands
 

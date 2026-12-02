@@ -113,7 +113,7 @@ class UdpIngest(asyncio.DatagramProtocol):
 
 
 def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff=None, engine=None,
-               wiki_lookup=None, accounts=None, job_wait=None):
+               wiki_lookup=None, accounts=None, job_wait=None, fit_gap=None):
     settings = Settings(db_path, tp_bonus, level_diff, wiki_lookup)
     db_path = settings.db_path
     # The engine does the slow work. "inline" runs it on threads in this process (tests, local
@@ -123,6 +123,10 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     # quick one comes straight back without a bar.
     job_wait = float(os.environ.get("SORTIELOG_JOB_WAIT", "1") or 0) if job_wait is None else job_wait
     udp_port = int(os.environ.get("SORTIELOG_UDP_PORT", "0")) if udp_port is None else udp_port
+    # While rows are only arriving (someone playing), the all-data fit starts at most this often:
+    # each one reads the session being played again, a minute of a Pi's time, and a fit straight
+    # after the last would find nothing new. An edit (set-level, an answer, a split) waits 15 s.
+    fit_gap = float(os.environ.get("SORTIELOG_FIT_GAP", "600") or 0) if fit_gap is None else fit_gap
     if keys is None:
         keys = parse_keys(os.environ.get("SORTIELOG_KEYS", ""), os.environ.get("SORTIELOG_TOKEN", ""))
     if accounts is None:   # sign-in, own-characters-only and private run links (set in the Docker image)
@@ -484,9 +488,16 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         """The saved analysis for these filters, asking for a refit when the data has moved on."""
         found = results.get(store, key)
         now = time.time()
-        stale = found is None or tuple(found[0]) != tuple(signature(store)) or bool(minutes and now - found[1] > 30)
-        if stale and (found is None or now - found[1] > 15):
-            ask(store, "fit", key, list(args), lane="background", sig="%d:%d" % signature(store))
+        current = signature(store)
+        stale = found is None or tuple(found[0]) != tuple(current) or bool(minutes and now - found[1] > 30)
+        last, wait = (found[1] if found else None), 15
+        if stale and key == FULL and found is not None and tuple(found[0])[1:] == tuple(current)[1:]:
+            # Only new rows since: not until fit_gap after the last fit started (or was saved), so
+            # rows arriving mid-fit don't queue another straight after it.
+            job = store.job_get("fit", key)
+            last, wait = max(last, (job or {}).get("started") or 0), fit_gap
+        if stale and (last is None or now - last > wait):
+            ask(store, "fit", key, list(args), lane="background", sig="%d:%d" % current)
         return found, stale
 
     def full_result(store):

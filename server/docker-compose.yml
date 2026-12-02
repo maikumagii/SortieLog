@@ -19,23 +19,32 @@ services:
       SORTIELOG_LEVEL_DIFF: ${SORTIELOG_LEVEL_DIFF:-0}  # monster level minus yours; 0 = no level correction
       SORTIELOG_UDP_PORT: "5140"
       SORTIELOG_ENGINE: external                     # the engine service below does the work
+      SORTIELOG_FIT_GAP: ${SORTIELOG_FIT_GAP:-600}   # seconds between all-data fits while rows only arrive
     ports:
       - "${SORTIELOG_BIND:-127.0.0.1}:${SORTIELOG_HTTP_PORT:-8090}:8080"
       # Optional LAN-only UDP push from the addon (//slog udp on):
       # - "5140:5140/udp"
     volumes:
       - sortielog-data:/data   # SQLite; back up with: docker compose cp sortielog:/data ./backup
+    # The Pi is shared with a service that matters more. If memory runs out, the kernel ends
+    # SortieLog's processes first (the engine before this). Docker's memory limits can't be used
+    # there: the Pi's kernel has memory accounting off.
+    oom_score_adj: 600
 
   # The engine: fits, run reports, benchmarks and wiki lookups, from the same image and database.
   # Two lanes in their own processes, so a report a page is waiting on never queues behind a fit.
-  # Lower CPU priority than the web app, so pages stay quick while it works.
+  # Lower CPU priority than the web app, so pages stay quick while it works, and never more than
+  # half of one core in all (SORTIELOG_ENGINE_CPUS), however much it has to do: the Pi has other
+  # work. It's the first thing ended if memory runs out.
   engine:
     image: sortielog:latest
     pull_policy: never   # the image the service above builds
     depends_on: [sortielog]
     restart: unless-stopped
     command: ["python", "-m", "sortielog.engine"]
-    cpu_shares: 512
+    cpu_shares: 256
+    cpus: ${SORTIELOG_ENGINE_CPUS:-0.5}
+    oom_score_adj: 900
     stop_grace_period: 15s
     environment:
       SORTIELOG_TP_BONUS: ${SORTIELOG_TP_BONUS:-}

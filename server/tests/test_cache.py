@@ -178,3 +178,45 @@ def test_only_sessions_with_new_rows_are_read_again(tmp_path):
     assert read == 1 and sum(d["rows"] for d in digests) == 121   # only the session that grew
     assert Store(str(tmp_path / "d.db")).saved_get("digest", "kalali\ntwo")[1]["rows"] == 61   # and it's on disk
     store.close()
+
+
+def test_while_rows_only_arrive_the_all_data_fit_waits_its_gap(tmp_path):
+    """Someone playing uploads every few seconds; a fit straight after the last one would read the
+    session again to find nothing new. So while only rows arrive, it starts at most every fit_gap
+    (counted from when the last one started); an edit still gets one 15 s after the last."""
+    import sortielog.app as app_module
+    from sortielog.engine import FULL, RESULT_VERSION, signature
+    rows = lambda first: [{"kind": "melee", "is_me": 1, "actor": "Kalali", "target": "Bat", "damage": 100, "session": "s",
+                           "seq": i, "t": time.time()} for i in range(first, first + 5)]
+    app = app_module.create_app(db_path=str(tmp_path / "gap.db"), udp_port=0, keys={}, tp_bonus={}, engine="external",
+                                job_wait=0, fit_gap=600)
+    with TestClient(app) as client:
+        store = client.app.state.store
+        client.post("/ingest", json=rows(0))
+        store.save_result(FULL, signature(store), {"version": RESULT_VERSION, "rows": 5})
+        saved_at = lambda ago: (store._conn.execute("UPDATE analysis_cache SET saved = ?", [time.time() - ago]), store._conn.commit())
+        asked = lambda: store.job_get("fit", FULL)
+        forget = lambda: (store._conn.execute("DELETE FROM jobs"), store._conn.commit())
+
+        client.post("/ingest", json=rows(5))
+        saved_at(100)
+        client.get("/api/analysis")
+        assert asked() is None                     # only rows, 100 s after the last: not yet
+
+        with store._writing():
+            store._session_edited(None, "s")       # an edit: 15 s is enough
+        client.get("/api/analysis")
+        assert asked()["state"] == "queued"
+        forget()
+        store.save_result(FULL, signature(store), {"version": RESULT_VERSION, "rows": 10})
+
+        client.post("/ingest", json=rows(10))
+        saved_at(700)
+        client.get("/api/analysis")
+        assert asked()["state"] == "queued"        # only rows, but the gap has passed
+
+        store.job_finish(store.job_claim("background")["id"])   # ran (started) just now, then
+        store.save_result(FULL, (signature(store)[0] - 5, signature(store)[1]), {"version": RESULT_VERSION, "rows": 10})
+        saved_at(700)                              # its result looks old, but it only just started
+        client.get("/api/analysis")
+        assert asked()["state"] == "done"           # not asked for again
