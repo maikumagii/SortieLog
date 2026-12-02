@@ -17,7 +17,10 @@ import io
 import json
 import logging
 import os
+import re
+import threading
 import time
+import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -46,6 +49,16 @@ MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
 ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/SortieLog/main/SortieLog.lua"
+ADDON_SECONDS = 300   # a fetched copy of the addon is passed on this long before GitHub is asked again
+ADDON_VERSION = re.compile(rb"_addon\.version\s*=\s*'([\d.]+)'")
+
+
+def fetch_addon(timeout=15):
+    """The addon's file from the repository's main branch (SORTIELOG_ADDON_FILE overrides where)."""
+    url = os.environ.get("SORTIELOG_ADDON_FILE", ADDON_FILE)
+    request = urllib.request.Request(url, headers={"User-Agent": "SortieLog-server"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read()
 
 
 def parse_keys(text, legacy_token=""):
@@ -113,7 +126,7 @@ class UdpIngest(asyncio.DatagramProtocol):
 
 
 def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff=None, engine=None,
-               wiki_lookup=None, accounts=None, job_wait=None, fit_gap=None):
+               wiki_lookup=None, accounts=None, job_wait=None, fit_gap=None, addon_fetch=None):
     settings = Settings(db_path, tp_bonus, level_diff, wiki_lookup)
     db_path = settings.db_path
     # The engine does the slow work. "inline" runs it on threads in this process (tests, local
@@ -234,6 +247,27 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def rules_txt():
         """The ruleset the addon captures and uploads by, and the addon version this server wants."""
         return RULES_TEXT
+
+    addon_copy, addon_lock = {"t": 0.0, "body": None}, threading.Lock()
+
+    @app.get("/api/addon.lua")
+    def addon_lua():
+        """The newest addon, for `//slog update`: Windower's Lua has no TLS, so it can't fetch from
+        GitHub itself. Fetched from the main branch at most every ADDON_SECONDS; if GitHub can't be
+        reached the last good copy is passed on. Only a file that is SortieLog with a version is."""
+        with addon_lock:
+            if addon_copy["body"] is None or time.time() - addon_copy["t"] > ADDON_SECONDS:
+                try:
+                    body = (addon_fetch or fetch_addon)()
+                    if b"_addon.name = 'SortieLog'" not in body or not ADDON_VERSION.search(body):
+                        raise ValueError("what came back isn't SortieLog.lua")
+                    addon_copy.update(t=time.time(), body=body)
+                except Exception as problem:
+                    if addon_copy["body"] is None:
+                        raise HTTPException(status_code=502, detail=f"couldn't fetch the addon: {problem}")
+            body = addon_copy["body"]
+        return Response(body, media_type="text/plain; charset=utf-8",
+                        headers={"X-Addon-Version": ADDON_VERSION.search(body).group(1).decode()})
 
     # ---- accounts
     attempts = collections.defaultdict(collections.deque)   # address -> times of recent sign-in / sign-up tries

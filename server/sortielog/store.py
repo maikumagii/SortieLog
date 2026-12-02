@@ -2,6 +2,7 @@ import json
 import sqlite3
 import threading
 import time
+from collections import defaultdict
 from contextlib import contextmanager
 
 from .foods import parse_food, split_food
@@ -717,6 +718,14 @@ class Store:
             self._conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'revision'")
             self._conn.commit()
             return cursor.rowcount
+
+    def zone_marks(self):
+        """{"uploader\nsession": [time of each 'zone' row, in order]}: where a session's runs start."""
+        found = defaultdict(list)
+        for uploader, session, t in self._conn.execute(
+                "SELECT uploader, session, t FROM events WHERE kind = 'zone' AND t IS NOT NULL ORDER BY t"):
+            found[f"{uploader}\n{session}"].append(t)
+        return dict(found)
 
     def locked_fits(self):
         return self._conn.execute("SELECT key, n, locked_n, saved FROM fit_cache WHERE locked = 1 ORDER BY key").fetchall()

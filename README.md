@@ -174,6 +174,7 @@ tracked.
 | `//slog profiles` | Refresh target profiles now |
 | `//slog checkparam` | Measure Accuracy now (output shown) |
 | `//slog autocheck on\|off` | Automatic hidden `/checkparam` for new buff/gear states, and a `/check` of each monster you engage in Temenos or Apollyon for its level (default on) |
+| `//slog update [force]` | Install the newest addon from the server and reload (0.9.6). `force` installs it even if it isn't newer. The old file is kept as `SortieLog.lua.bak` |
 | `//slog acc <main> [sub]` | Set Accuracy by hand for the current buff/gear state |
 | `//slog targets <name,name>` | Only log these monsters (empty = all) |
 | `//slog flag <name> [on\|off]`, `flag clear`, `flags` | Context the game doesn't report |
@@ -213,8 +214,13 @@ counted by how (`evaded=..;parried=..;shadows=..;blocked=..`). The damage is wha
 after Phalanx, Stoneskin, damage taken and the rest, which is the number the game sends.
 
 ### Updating
-Replace `SortieLog.lua` with the new one and type `//lua reload sortielog`. Your settings
-(in `SortieLog/data/settings.xml`) and logs stay.
+From 0.9.6, type `//slog update` in game. The addon asks the server for the newest
+`SortieLog.lua` (the server fetches it from this repository's main branch, as Windower's Lua
+can't use https), checks that it is SortieLog, newer, and compiles, keeps the old file as
+`SortieLog.lua.bak`, and reloads itself. When a newer one is out it says so in chat.
+
+By hand: replace `SortieLog.lua` with the new one and type `//lua reload sortielog`. Your
+settings (in `SortieLog/data/settings.xml`) and logs stay either way.
 
 **With git (handy on a Steam Deck):** if you cloned the repository into `addons/SortieLog`,
 run `git pull` in that folder and then `//lua reload sortielog`.
@@ -404,6 +410,7 @@ Each player's rows are tagged with their key's name, and the analysis never mixe
 | GET | `/api/report/monster?uploader=&session=&target=` | One monster's cards in a run |
 | POST | `/ingest/v2` | The addon's compact upload (see `rules.py`) |
 | GET | `/api/rules.txt` | The ruleset, with the addon version the server wants |
+| GET | `/api/addon.lua` | The newest addon from GitHub's main branch, for `//slog update` (`SORTIELOG_ADDON_FILE` changes where from) |
 | GET | `/api/gearsets?uploader=&player=` | A player's gear sets per job: use, pieces, Attack against the TP set, damage limit listed and measured |
 | GET | `/api/me` | Who is signed in and which characters are theirs |
 | POST | `/api/account/signup`, `/signin`, `/signout` | Make an account, sign in (sets the cookie), sign out |
@@ -552,7 +559,10 @@ to fill up.
   change with it, so each level is kept apart ("Temenos Euvhi [lv135]"). The addon (0.9.2) reads
   the level from `/check` and, with autocheck on, checks each monster once you've engaged it:
   before that every monster there checks as 150. A `/check` of your own counts too. Hits on a
-  monster before its check take the level it checked as afterwards.
+  monster before its check take the level it checked as afterwards. Every `/check` there says in
+  chat what came of it (0.9.6): the level read, the reply it couldn't read one from, that it went
+  to you rather than a monster (the game then answers with your item level), or that no reply
+  reached the addon.
 - **Help Fill This In:** a run asks its uploader, on its page, for what its logs couldn't settle
   and that changes a number on it: the Corsair's Phantom Roll+ (and whether the roll's job was in
   the party), the bard's Song+, the Geomancer's Geomancy+ piece, and a Temenos or Apollyon run's
@@ -563,21 +573,38 @@ to fill up.
   called wrong: lower Singing, instrument or Geomancy skill would explain it.
 - **Damage Taken in Temenos and Apollyon:** every monster there takes 50% less damage, so hits
   there are doubled before DEF is measured.
+- **A monster's own buffs:** the addon (0.9.6) logs buffs a monster gives itself, like the
+  Defense Boost from an Apollyon Crawler's Cocoon. Hits made while its DEF was raised (Defense
+  Boost, Protect) are left out of its DEF fit, and swings under Evasion Boost out of its Evasion
+  fit; otherwise the base reads as the boosted value.
 - **Debuff land rates:** for each target and party action, how often it landed, was resisted,
   had no effect or missed, from the game's result message for each cast.
-- **Caching and locking:** each target's fit is stored with a fingerprint of its data and reused
-  while that data is unchanged. Once a target is well defined, its fit is **locked** and reused
-  even as new hits arrive. That means DEF anchored on weapon DMG, 90%+ confident within ±5%, and
-  300+ hits; or EVA within ±2% from 400+ swings, or a hit-capped bound from 600+. Finished analyses are saved too, so a restart serves
-  them immediately and refits nothing unless the data changed. On Locus Dire Bat a refit went
-  from 7.6 s to 0.2 s. `admin locked` lists locked targets, `admin unlock --target "<name>"`
-  refits one now, and `admin clear-cache` refits everything.
-  A fit that isn't locked yet is redone only after 50 new samples or 25% more.
+- **When a fit runs.** A fit is made once there's enough for a good estimate, then checked
+  rather than refined:
+  - **No fit before 150 hits (DEF) or 400 swings (Evasion).** In simulated fights about 90% of
+    DEF fits from 150 hits land within 5% of the true DEF, and more hits barely improve that.
+    Until then the monster shows "need more hits: 87 of 150".
+  - **Then it's checked against other runs.** Once as many hits again (as the fit used) come
+    from runs that weren't in it, the fit is held as it is and tested against them: does the
+    new data agree with a DEF within 5% of the estimate (Evasion: within 20)? It's tested in
+    pieces of 150 hits (400 swings) and passes when most pieces do. A pass **locks** it (it's
+    verified). A fail refits it on everything, and that fit is checked the same way. A run is a
+    session split at each zone change, so more hits from the run that made the fit never count.
+  - **A fit that gave no estimate** (a hit-capped bound, say) is tried again at twice the data.
+  - **New formulas don't refit everything.** A fit stored under older formulas is tested the
+    same way against its own data as the current formulas read it, and refitted only if that
+    shows it wrong. Those refits run one per pass, the fit with the most data first; the
+    engine queues the next pass itself until none are left.
+  - A filtered analysis (one run, one monster) only reads stored fits; it never refits,
+    verifies or replaces them.
+  - Finished analyses are saved, so a restart serves them immediately. `admin locked` lists
+    locked targets, `admin unlock --target "<name>"` refits one now, and `admin clear-cache`
+    refits everything.
 - **When a monster is finished.** The point is a database that's measured once.
   - A **locked** fit is final for that player: more of their hits on that monster change
     nothing (they're still stored, because their run pages use them).
-  - **DEF is verified by one locked fit.** Attack is read from the game's status packet and
-    the fit is anchored on weapon DMG, so there's little to get wrong. The monster's DEF is
+  - **DEF is settled by one locked fit.** Attack is read from the game's status packet, so
+    there's little to get wrong. The monster's DEF is
     then closed: nobody's hits are fitted for it again.
   - **Evasion is verified when two players' locked fits agree** (within 20). Accuracy isn't in
     any packet; it comes from `/checkparam` or is typed in, so one player's can be stale. Until

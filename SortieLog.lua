@@ -28,12 +28,14 @@ Commands (//slog ...):
                               /check a monster once you engage it in Temenos or Apollyon (its level).
   acc <main> [sub]            Set Accuracy by hand for the current buff/gear state.
   new                         Start a new session/CSV file.
+  update [force]              Install the newest addon from the server and reload ("force": even if
+                              it isn't newer). The old file is kept as SortieLog.lua.bak.
   test                        Send a test row.
 ]]
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.9.5'
+_addon.version = '0.9.6'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -295,11 +297,11 @@ end
 local function upgrade_notice()
     local mine = version_number(_addon.version)
     if rules.addon_minimum and mine < version_number(rules.addon_minimum) then
-        return ('SortieLog %s or newer is needed by the server (this is %s). Update the addon, then //lua reload sortielog.')
+        return ('SortieLog %s or newer is needed by the server (this is %s). Type //slog update to install it.')
             :format(rules.addon_minimum, _addon.version), true
     end
     if rules.addon_latest and mine < version_number(rules.addon_latest) then
-        return ('SortieLog %s is available (this is %s). Update the addon when you can.'):format(rules.addon_latest, _addon.version), false
+        return ('SortieLog %s is available (this is %s). Type //slog update to install it.'):format(rules.addon_latest, _addon.version), false
     end
 end
 
@@ -639,6 +641,9 @@ local function http_finish(ok, detail, code, body)
         end
         return
     end
+    if request and request.kind == 'addon' then
+        return http.update_finish(ok, detail, body)
+    end
     if request and request.kind == 'profiles' then
         if ok then
             local parsed, count = parse_profiles(body or '')
@@ -795,6 +800,51 @@ local function profiles_start()
     http_open('profiles', data)
 end
 
+-- //slog update: the newest addon, from the server (it fetches it from GitHub's main branch,
+-- since Windower's Lua has no TLS). Nothing is replaced unless the download is this addon,
+-- newer than this one (or "force"), and compiles. The old file is kept as SortieLog.lua.bak.
+function http.update_start()
+    local data = ('GET %s/api/addon.lua HTTP/1.1\r\nHost: %s\r\nUser-Agent: SortieLog/%s\r\n'
+        .. 'Connection: close\r\n\r\n'):format(http.target.base, host_header(), _addon.version)
+    http_open('addon', data)
+end
+
+function http.update_finish(ok, detail, body)
+    local function tell(text, bad) windower.add_to_chat(bad and 167 or 207, 'SortieLog update: ' .. text) end
+    local force = http.update_force
+    http.update_force = nil
+    if not ok then return tell("couldn't download it (" .. tostring(detail) .. '); nothing was changed', true) end
+    local version = body and body:match("_addon%.version%s*=%s*'([%d%.]+)'")
+    if not version or not body:find("_addon.name = 'SortieLog'", 1, true) then
+        return tell("the server didn't send SortieLog.lua; nothing was changed", true)
+    end
+    if not force and version_number(version) <= version_number(_addon.version) then
+        return tell(('this is %s and the newest is %s, so there is nothing to install'):format(_addon.version, version))
+    end
+    local chunk, err = (loadstring or load)(body, '=SortieLog.lua')   -- compiled only, never run here
+    if not chunk then return tell("the download doesn't compile (" .. tostring(err) .. '); nothing was changed', true) end
+    local path = windower.addon_path .. 'SortieLog.lua'
+    local current = io.open(path, 'rb')
+    if current then
+        local old = current:read('*a')
+        current:close()
+        local backup = io.open(path .. '.bak', 'wb')
+        if not backup or not backup:write(old) then
+            if backup then backup:close() end
+            return tell("couldn't keep a copy of this version as SortieLog.lua.bak; nothing was changed", true)
+        end
+        backup:close()
+    end
+    local file = io.open(path, 'wb')
+    local written = file and file:write(body)
+    if file then file:close() end
+    if not written then
+        return tell("couldn't write SortieLog.lua (the old one is in SortieLog.lua.bak)", true)
+    end
+    tell(('installed %s (this was %s); reloading'):format(version, _addon.version))
+    windower.send_command('lua reload sortielog')
+end
+
 local function http_step()
     local request = http.request
     if socket.gettime() - request.started > HTTP_TIMEOUT then
@@ -822,7 +872,7 @@ local function http_step()
     request.buffer = request.buffer .. (chunk or partial or '')
     local code = tonumber(request.buffer:match('^HTTP/%d%.%d (%d%d%d)'))
     local closed = err and err ~= 'timeout'
-    if request.kind == 'profiles' or request.kind == 'rules' then
+    if request.kind == 'profiles' or request.kind == 'rules' or request.kind == 'addon' then
         -- Needs the whole body: read until the server closes (Connection: close).
         if not closed then return end
         if not code or code < 200 or code >= 300 then
@@ -848,13 +898,18 @@ local function http_step()
 end
 
 local function http_poll()
-    if not settings.http.enabled then return end
+    if not settings.http.enabled and not http.update_wanted and not http.request then return end
     if http.request then return http_step() end
     local now = socket.gettime()
     if not http.target and (now - http.last_resolve < 30 or not http_resolve()) then
         http.next_attempt = math.max(http.next_attempt, now + 30)
         return
     end
+    if http.update_wanted then   -- //slog update: works with uploads off too
+        http.update_wanted = nil
+        return http.update_start()
+    end
+    if not settings.http.enabled then return end
     if now >= rules_meta.next then
         return rules_start()
     end
@@ -1320,7 +1375,7 @@ local function status_change(message_id, param)
     if not buff then return nil end
     local text = message.en:lower()
     if text:find('no longer', 1, true) or text:find('wears off', 1, true)
-        or text:find('dispel', 1, true) or text:find('remove', 1, true) then
+        or text:find('dispel', 1, true) or text:find('remove', 1, true) or text:find('disappear', 1, true) then
         return buff.en, false
     end
     return buff.en, true
@@ -1517,8 +1572,25 @@ local function handle_action(act)
         return
     end
     if not is_me and not state.party[actor_id] then
-        local attacker = settings.log_party and monster_target(actor_id)
-        if attacker then tally_taken(act, attacker) end
+        local attacker = monster_target(actor_id)
+        if not attacker then return end
+        -- Its buffs on itself (an Apollyon Crawler's Cocoon gives it Defense Boost) are kept with
+        -- its debuffs, so the server can set aside hits made while its DEF or EVA was raised. They
+        -- end when the game says they wore off or were dispelled, or after 5 minutes if that was missed.
+        for _, target in ipairs(act.targets or {}) do
+            if target.id == attacker.id then
+                local source = category == CAT_MOB_SKILL and res.monster_abilities and res.monster_abilities[act.param]
+                    or category == CAT_SPELL and res.spells[act.param] or nil
+                for _, action in ipairs(target.actions or {}) do
+                    local status, applied = status_change(action.message, action.param)
+                    if status and applied then
+                        set_tag(attacker, status_key(status), status, socket.gettime() + 300, attacker.id, attacker.name,
+                                source and source.en)
+                    end
+                end
+            end
+        end
+        if settings.log_party then tally_taken(act, attacker) end
         return
     end
     if not is_me and not settings.log_party then return end
@@ -1775,6 +1847,8 @@ end
 -- automatically once you've engaged it (with autocheck on).
 levels.first_msg, levels.last_msg = 170, 178   -- "... seems like a decent challenge" and the rest; param = level
 levels.gauge_msg = 249                          -- "...'s strength is impossible to gauge!"
+levels.reply_wait = 4                           -- seconds a /check's reply is waited for
+levels.asked = nil                              -- when a /check was sent there, until its reply is read
 function levels.zone()
     local zone = zone_name()
     return zone:find('^Temenos') ~= nil or zone:find('^Apollyon') ~= nil
@@ -1792,6 +1866,38 @@ function levels.note(target_id, level)
     return mob
 end
 
+-- A /check sent in Temenos or Apollyon (typed or automatic): its reply is waited for, and if
+-- none is read as a level, chat says what came instead, so a /check is never silently lost.
+function levels.ask()
+    if levels.zone() then levels.asked = socket.gettime() end
+end
+
+function levels.tick()
+    if levels.asked and socket.gettime() - levels.asked > levels.reply_wait then
+        levels.asked = nil
+        windower.add_to_chat(207, ("SortieLog: no reply to that /check reached the addon in %ds, so no level was read (zone %s)")
+            :format(levels.reply_wait, zone_name()))
+    end
+end
+
+-- The /check request itself (outgoing 0x0DD), typed or automatic: it names what was checked.
+-- A plain /check (type 0) of a monster waits for its reply; one that went to you instead (the
+-- game answers with your own item level) says so, since that's no level for the monster.
+function levels.sent(data)
+    if not levels.zone() then return end
+    local packet = packets.parse('outgoing', data)
+    local kind = packet and packet['Check Type']
+    if not packet or (kind and kind ~= 0) then return end   -- /checkname, /checkparam
+    local mob = packet.Target and windower.ffxi.get_mob_by_id(packet.Target)
+    if mob and mob.is_npc then
+        levels.asked = socket.gettime()
+    elseif mob and kind == 0 then   -- only when the type was read: /checkparam <me> goes to you too
+        levels.asked = nil
+        windower.add_to_chat(207, ("SortieLog: that /check went to %s, not a monster, so no level was read. Target the monster first, or use /check <t> while engaged.")
+            :format(mob.id == state.me_id and (mob.name .. ' (you)') or mob.name))
+    end
+end
+
 -- A /check's reply (0x029), yours or the automatic one, read from the packet itself. Its message
 -- number can carry a flag in the top bit, which is dropped before comparing; the monster is the
 -- reply's target. Says in chat what it read, or what it got when it couldn't read a level.
@@ -1799,7 +1905,19 @@ function levels.packet(data)
     if not levels.zone() then return end
     local packet = packets.parse('incoming', data)
     local message = packet and packet.Message and packet.Message % 0x8000
-    if not message or not ((message >= levels.first_msg and message <= levels.last_msg) or message == levels.gauge_msg) then return end
+    if not message or not ((message >= levels.first_msg and message <= levels.last_msg) or message == levels.gauge_msg) then
+        -- Not a level message. Right after a /check, one between you and a monster is likely its reply.
+        if levels.asked and message and (packet.Actor == state.me_id or packet.Target == state.me_id) then
+            local other = windower.ffxi.get_mob_by_id(packet.Actor == state.me_id and packet.Target or packet.Actor)
+            if other and other.is_npc then
+                levels.asked = nil
+                windower.add_to_chat(207, ("SortieLog: that /check's reply was message %d on %s, which isn't one a level is read from (params %s / %s)")
+                    :format(packet.Message, other.name, tostring(packet['Param 1']), tostring(packet['Param 2'])))
+            end
+        end
+        return
+    end
+    levels.asked = nil
     local mob
     for _, id in ipairs({ packet.Target or 0, packet.Actor or 0 }) do
         local found = id ~= 0 and windower.ffxi.get_mob_by_id(id)
@@ -1820,6 +1938,7 @@ function levels.check(mob)
     local current = windower.ffxi.get_mob_by_target('t')
     if not current or current.id ~= mob.id then return end
     state.level_checked[mob.id] = true
+    levels.ask()
     windower.send_command('input /check <t>')
 end
 
@@ -2400,6 +2519,11 @@ windower.register_event('outgoing chunk', function(id, data, modified, injected,
         end
         return
     end
+    if id == 0x0DD then          -- a /check
+        local ok, err = pcall(levels.sent, data)
+        if not ok then report_error(err) end
+        return
+    end
     if id ~= 0x01A then return end
     local ok, packet = pcall(packets.parse, 'outgoing', data)
     if not ok or not packet or packet.Category ~= 7 then return end
@@ -2467,6 +2591,7 @@ windower.register_event('prerender', function()
         report_error(err)
     end
     pcall(tally_flush)
+    pcall(levels.tick)
     ok, err = pcall(advice_tick)
     if not ok and not tick_error_reported then
         tick_error_reported = true
@@ -2541,6 +2666,14 @@ windower.register_event('addon command', function(command, ...)
         config.save(settings)
         resolve_host()
         show_status()
+    elseif command == 'update' then
+        if http.request and http.request.kind == 'addon' then
+            say('already downloading the newest addon')
+        else
+            http.update_wanted, http.update_force = true, (args[1] or ''):lower() == 'force'
+            if not http.target then http_resolve() end
+            say(('asking %s for the newest addon (this is %s)'):format(settings.http.url, _addon.version))
+        end
     elseif command == 'http' then
         settings.http.enabled = (args[1] or ''):lower() == 'on'
         config.save(settings)

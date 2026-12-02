@@ -73,3 +73,39 @@ def test_the_server_takes_compact_uploads_and_serves_the_ruleset(tmp_path):
         mine = next(r for r in stored if r["is_me"])
         assert (mine["ws"], mine["damage"], mine["tp"], mine["attack"], mine["main_weapon"], mine["zone"]) == (
             "Rudra's Storm", 48211, 1840, 2100, "Mandau", "Outer Ra'Kaznar [U2]")
+
+
+def test_the_server_passes_on_the_newest_addon_for_slog_update(tmp_path, monkeypatch):
+    import sortielog.app as app_module
+    replies = [b"_addon.name = 'SortieLog'\n_addon.version = '0.9.6'\n", OSError("no network"), b"<html>rate limited</html>"]
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        reply = replies[min(len(calls), len(replies)) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    clock = [1000.0]
+    monkeypatch.setattr(app_module.time, "time", lambda: clock[0])
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "a.db"), udp_port=0, keys={}, tp_bonus={},
+                                          addon_fetch=fetch)) as client:
+        first = client.get("/api/addon.lua")
+        assert first.status_code == 200 and first.headers["x-addon-version"] == "0.9.6"
+        assert client.get("/api/addon.lua").content == first.content and len(calls) == 1   # kept a while
+        clock[0] += app_module.ADDON_SECONDS + 1
+        assert client.get("/api/addon.lua").content == first.content and len(calls) == 2   # GitHub down: last good copy
+        clock[0] += app_module.ADDON_SECONDS + 1
+        assert client.get("/api/addon.lua").content == first.content and len(calls) == 3   # not the addon: last good copy
+
+
+def test_no_addon_to_pass_on_says_so(tmp_path):
+    import sortielog.app as app_module
+
+    def fetch():
+        raise OSError("no network")
+
+    with TestClient(app_module.create_app(db_path=str(tmp_path / "b.db"), udp_port=0, keys={}, tp_bonus={},
+                                          addon_fetch=fetch)) as client:
+        assert client.get("/api/addon.lua").status_code == 502

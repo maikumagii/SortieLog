@@ -43,10 +43,14 @@ R_LO, R_HI = 1.0, 1.05
 DEF_PATTERNS = [r"^Dia", r"^Box Step", r"Frailty", r"Defense Down", r"Armor Break", r"Angon",
                 r"Swooping", r"Light Shot", r"Shell Crusher", r"Corrosive", r"Acid Mist"]
 EVA_PATTERNS = [r"^Distract", r"^Quick Step", r"Torpor", r"Evasion Down", r"Feint"]
+# A monster's own buffs that raise its DEF or EVA (an Apollyon Crawler's Cocoon gives it Defense
+# Boost; addon 0.9.6 logs them). Hits and swings while one is up are left out of that fit, as the
+# base would be read as the boosted value.
+DEF_RAISERS = [r"^Defense Boost", r"^Protect"]
+EVA_RAISERS = [r"^Evasion Boost"]
 # Distract and Quick Step stack with each other and with these; Torpor and the rest don't stack
 # among themselves: only the strongest one up counts.
 EVA_EXCLUSIVE = [r"Torpor", r"Evasion Down", r"Feint"]
-EVA_RULES = 2   # stored Evasion fits from before EVA_EXCLUSIVE are fitted again
 
 
 def eva_exclusive(tag):
@@ -724,14 +728,181 @@ def current_state(fit, samples, level_diff, weapon_class):
     return state
 
 
-# ---------------------------------------------------------------- fit cache and locking
+# ---------------------------------------------------------------- when fits run
+#
+# A fit is made once there's enough data for a good estimate, then checked rather than refined.
+# Each stored fit is in one of these states:
+#   collecting  fewer than FIRST_FIT samples: not fitted at all, as a smaller fit is too unreliable.
+#   verifying   fitted, and waiting for as many samples again from runs that weren't in it. Then
+#               the fit is checked against them, held as it is (verify_defense, verify_evasion):
+#               it passes when the new data agrees with its estimate within TOLERANCE, and is
+#               verified. If it fails, it's fitted again on everything and checked the same way.
+#   waiting     the fit gave no estimate (only a bound, or nothing identifiable): it's tried
+#               again once there are twice the samples.
+#   verified    locked: reused as it is from then on (`admin unlock` reopens it).
+# A fit stored under older formulas (MODEL) is checked against its own data as the current
+# formulas read it, the same way, and fitted again only if that shows it wrong. Those refits run
+# one per analysis pass, the fit with the most data first (plan_refits).
 
-FIT_MAX_HITS = 1500        # a DEF fit locks from 300 hits; five times that is plenty, and fit time grows with hits
-LOCK_MIN_HITS = 300        # DEF: a fit anchored on weapon DMG, 90%+ confident within +/-5%
-LOCK_MIN_SWINGS = 400      # EVA: an estimate within +/-2%, or a hit-capped bound from 600+ swings
-LOCK_CONFIDENCE = 90.0
-REFRESH_SHARE = 0.25
-UNLOCKED_MIN = 50          # a fit that isn't locked yet is redone after 50 new samples or 25% more
+FIRST_FIT = {"DEF": 150, "EVA": 400}
+# DEF: in simulated fights, about 90% of fits from 150 hits land within 5% of the true DEF, and
+# more hits barely improve that: the misses are fits that settled on a wrong answer, which the
+# check against other runs catches. EVA: from 400 swings a fit is within 20 Evasion most of the
+# time where Accuracy varies around the monster's, and about 70% of the time near the hit cap,
+# where it more often gives only a bound and waits for twice the swings.
+UNITS = {"DEF": "hits", "EVA": "swings"}
+TOLERANCE = {"DEF": math.log(1.05), "EVA": 20.0}   # a good estimate: within 5% DEF, 20 Evasion
+VERIFY_P, VERIFY_Z = 0.01, 2.576
+MODEL = {"DEF": 4, "EVA": 4}
+# Bump a kind's MODEL when a change to how its samples are read or fitted could make a stored fit
+# wrong. Fits stored before it was kept count as older. 4: Temenos and Apollyon's Damage Taken,
+# variable debuffs kept out of the base, Evasion debuffs that don't stack, and hits under a
+# monster's own DEF or Evasion boost left out.
+FIT_MAX_HITS = 1500        # a DEF fit uses at most this many hits, the earliest; fit time grows with hits
+
+
+def _src(sample):
+    """The run a sample came from: a session, split where it changed zone."""
+    return str(sample.get("src"))
+
+
+def _pieces(items, size):
+    """items (each with "t") in time order, cut into pieces of `size`; a short last piece joins the one before."""
+    ordered = sorted(items, key=lambda item: item[0]["t"])
+    pieces = [ordered[i:i + size] for i in range(0, len(ordered), size)]
+    if len(pieces) > 1 and len(pieces[-1]) < size:
+        short = pieces.pop()
+        pieces[-1] = pieces[-1] + short
+    return pieces
+
+
+def _check(items, size, passes):
+    """Most pieces must pass. A test of a thousand hits at once would fail a fit over any small
+    misfit of shape; in pieces the size of a first fit, it fails only a fit that's wrong."""
+    pieces = _pieces(items, size)
+    if not pieces:
+        return None
+    passed = sum(1 for piece in pieces if passes(piece))
+    return {"pieces": len(pieces), "passed": passed, "samples": len(items), "ok": passed * 2 > len(pieces)}
+
+
+def verify_defense(fit, samples, level_diff=0):
+    """Whether hits agree with a stored DEF fit, held as it is (its base damage, double damage
+    and debuff effects) except for DEF, which may be anywhere within TOLERANCE of its estimate.
+    Each piece passes if some DEF there leaves its hits' place in their pDIF range uniform (KS).
+    Hits under a debuff the fit has no number for are left out. None if it has no DEF to check."""
+    if not fit.get("base_def") or fit.get("status") != "estimate":
+        return None
+    effects = {e["tag"]: e["pct"] for e in fit.get("effects") or []}
+    folded = set(fit.get("folded") or [])
+    double, triple = (fit.get("double_damage_pct") or 0) / 100, (fit.get("triple_damage_pct") or 0) / 100
+    mix = (1 - double - triple, double, triple)
+    correction = 0.05 * level_diff
+    items = []
+    for s in samples:
+        tags = set(s["tags"]) - folded
+        if any(t not in effects for t in tags):
+            continue
+        base = s["dmg"] + fit["fstr"] if fit.get("fstr") is not None and s.get("dmg") else fit.get("base_damage")
+        if base:
+            items.append((s, base, math.prod(1 + effects[t] / 100 for t in tags)))
+    steps = [TOLERANCE["DEF"] * k / 5 for k in range(-5, 6)]
+
+    def passes(piece):
+        for step in steps:
+            defense = fit["base_def"] * math.exp(step)
+            pits = []
+            for s, base, effect in piece:
+                lower, upper = _bounds(s["attack"] / (defense * effect) - correction)
+                pits.append(sum(q * _pdif_cdf(s["damage"] / (m * base), lower, upper) for q, m in zip(mix, MULTIPLIERS)))
+            p = ks_p(pits)
+            if p is None or p >= VERIFY_P:
+                return True
+        return False
+    return _check(items, FIRST_FIT["DEF"], passes)
+
+
+def verify_evasion(fit, samples, level_diff=0):
+    """verify_defense for Evasion: each piece passes if, with Evasion somewhere within TOLERANCE
+    of the estimate, the hits it counts are within VERIFY_Z standard deviations of expected."""
+    if fit.get("base_eva") is None or fit.get("status") != "estimate":
+        return None
+    effects = {e["tag"]: e["offset"] for e in fit.get("effects") or []}
+    folded = set(fit.get("folded") or [])
+    shift = 2 * level_diff
+    items = []
+    for s in samples:
+        tags = set(s["tags"]) - folded
+        if all(t in effects for t in tags):
+            items.append((s, eva_offset([(t, effects[t]) for t in tags])))
+
+    def passes(piece):
+        observed = sum(1 for s, _ in piece if s["hit"])
+        for step in range(-int(TOLERANCE["EVA"]), int(TOLERANCE["EVA"]) + 1, 5):
+            rates = [min(max(75 + (s["acc"] - (fit["base_eva"] + step + offset)) / 2 - shift, HIT_FLOOR), s["cap"]) / 100
+                     for s, offset in piece]
+            variance = sum(r * (1 - r) for r in rates)
+            if variance <= 0 or abs(observed - sum(rates)) / math.sqrt(variance) < VERIFY_Z:
+                return True
+        return False
+    return _check(items, FIRST_FIT["EVA"], passes)
+
+
+class RefitPlan:
+    """Fits shown wrong under the current formulas, most data first: one is fitted again per pass."""
+
+    def __init__(self, queue=()):
+        self.queue = sorted(queue, reverse=True)   # [(samples, key)]
+        self.taken = None
+
+    def take(self, key):
+        if self.taken is None and self.queue and self.queue[0][1] == key:
+            self.taken = key
+            return True
+        return False
+
+    def position(self, key):
+        keys = [k for _, k in self.queue if k != self.taken]
+        return keys.index(key) + 1 if key in keys else None
+
+    def waiting(self):
+        return sum(1 for _, k in self.queue if k != self.taken)
+
+
+def _outdated(cache, key, kind, entry, samples, verify):
+    """Whether a stored fit made under older formulas is shown wrong by its data as the current
+    formulas read it. One that isn't is stamped current and kept (locked or not); the verdict on
+    one that is is kept on it, so it isn't checked again every pass."""
+    fit = entry["fit"]
+    if fit.get("model") == MODEL[kind]:
+        return False
+    found = fit.get("model_check")
+    if not found or found.get("model") != MODEL[kind]:
+        check = verify(fit, samples)
+        if check is None or check["ok"]:
+            fit["model"] = MODEL[kind]
+            fit.pop("model_check", None)
+        else:
+            fit["model_check"] = dict(check, model=MODEL[kind])
+        if not getattr(cache, "read_only", False):
+            cache.fit_put(key, "", entry["n"], entry["locked"], entry["locked_n"], fit)
+        found = fit.get("model_check")
+    return bool(found) and fit.get("model") != MODEL[kind]
+
+
+def plan_refits(cache, def_groups, eva_groups, level_diff=0):
+    """Checks every stored fit made under older formulas (_outdated) and lists those shown wrong,
+    so they're fitted again one per pass, the one with the most data first."""
+    if cache is None or getattr(cache, "read_only", False):
+        return RefitPlan()
+    queue = []
+    for kind, inputs, verify in (("DEF", _def_inputs(def_groups, level_diff), verify_defense),
+                                 ("EVA", _eva_inputs(eva_groups, level_diff), verify_evasion)):
+        for key, _, _, _, samples in inputs:
+            entry = cache.fit_get(key)
+            if entry and _outdated(cache, key, kind, entry, samples, lambda f, s, v=verify: v(f, s, level_diff)):
+                queue.append((len(samples), key))
+    return RefitPlan(queue)
 
 
 def _hash_samples(key, samples):
@@ -787,41 +958,79 @@ def _is_pinned(pins, kind, target, player):
 _USABLE = ("estimate", "near cap", "hit-capped", "pDIF-capped", "at hit floor")
 
 
-def _cached_fit(cache, key, samples, compute, lockable, pinned=0):
-    """Reuses a stored fit instead of fitting again (a fit of a few thousand hits takes minutes
-    on a small server), and stops fitting altogether once there's nothing left to learn.
-    `pinned` is _is_pinned's answer for this player and monster. A stored fit is reused when:
-      - it's locked: that player has measured the monster and is done with it, or
-      - the monster is verified (pinned 2), or measured by this player (pinned 1) and this fit
-        has reached an estimate, or
-      - its data is unchanged, or fewer than UNLOCKED_MIN / REFRESH_SHARE new samples have arrived.
-    A verified monster isn't fitted for a player with no stored fit either. Locked fits reopen
-    only with `admin unlock`. Otherwise it fits and stores the result."""
-    n = len(samples)
+def _cached_fit(cache, key, kind, samples, compute, verify, pinned=0, plan=None):
+    """The fit for one player and monster, run only when it's due (see "when fits run" above).
+    `samples` is everything there is; `compute()` fits (on at most FIT_MAX_HITS of them);
+    `verify(fit, samples)` checks a stored fit; `pinned` is _is_pinned's answer for this player
+    and monster; `plan` the pass's RefitPlan. A cache marked read_only (a filtered analysis) is
+    only read: its fits are served as they are, and one it lacks is fitted but not stored."""
+    n, unit, first = len(samples), UNITS[kind], FIRST_FIT[kind]
     if cache is None:
         return compute(), {"cached": False, "locked": False}
+    read_only = getattr(cache, "read_only", False)
     entry = cache.fit_get(key)
-    if entry:
-        limit = max(UNLOCKED_MIN, REFRESH_SHARE * entry["n"])
-        frozen = bool(not entry["locked"] and (pinned == 2 or (
-            pinned and entry["fit"].get("status", "").startswith(_USABLE))))
-        # (the fingerprint is only worked out when the cheaper tests don't settle it)
-        if (entry["locked"] or frozen or 0 < n - entry["n"] < limit
-                or (n == entry["n"] and entry["hash"] == _hash_samples(key, samples))):
-            done = entry["locked"] or frozen
-            info = {"cached": True, "locked": entry["locked"], "locked_n": entry["locked_n"],
-                    "frozen": frozen, "fitted_n": entry["n"],
-                    "new_since_lock": n - entry["locked_n"] if entry["locked"] else 0,
-                    "refresh_after": None if done else int(limit)}
-            return json.loads(json.dumps(entry["fit"])), info
-    elif pinned == 2:
-        return ({"status": "not fitted: this monster is already verified", "n": n, "swings": n},
-                {"cached": True, "locked": False, "frozen": True, "fitted_n": 0, "refresh_after": None})
-    fit = compute()
-    locked = bool(lockable(fit, n))
-    cache.fit_put(key, _hash_samples(key, samples), n, locked, n if locked else None, fit)
-    return fit, {"cached": False, "locked": locked, "locked_n": n if locked else None, "new_since_lock": 0,
-                 "refresh_after": None if locked else max(UNLOCKED_MIN, int(REFRESH_SHARE * n))}
+    if entry and not entry["locked"] and entry["n"] < first:
+        entry = None   # made by an older version from too few to rely on: as if there were none
+
+    def fresh(why):
+        fit = compute()
+        fit.update(model=MODEL[kind], sources=sorted({_src(s) for s in samples}))
+        if not read_only:
+            cache.fit_put(key, "", n, False, None, fit)
+        state = "verifying" if fit.get("status") == "estimate" else "waiting"
+        return fit, {"cached": False, "locked": False, "state": state, "why": why, "fitted_n": n,
+                     **({"have": 0, "need": min(n, FIT_MAX_HITS)} if state == "verifying" else {"need": 2 * n})}
+
+    def served(fit, state, **more):
+        return fit, {"cached": True, "locked": entry["locked"], "state": state, "fitted_n": entry["n"],
+                     "locked_n": entry["locked_n"], **more}
+
+    if entry is None:
+        if pinned == 2:
+            return ({"status": "not fitted: this monster is already verified", "n": n, "swings": n},
+                    {"cached": True, "locked": False, "state": "settled by others", "fitted_n": 0})
+        if n < first:
+            return ({"status": f"need more {unit}: {n} of {first} for a first fit", "n": n, "swings": n},
+                    {"cached": False, "locked": False, "state": "collecting", "have": n, "need": first})
+        return fresh("first fit")
+    if _outdated(cache, key, kind, entry, samples, verify):
+        if plan is not None and plan.take(key) and not read_only:
+            return fresh("fitted again: the current formulas show the old fit wrong")
+        entry = cache.fit_get(key) or entry
+        return served(entry["fit"], "refit queued", position=plan.position(key) if plan else None,
+                      check=entry["fit"].get("model_check"))
+    fit = entry["fit"]
+    if entry["locked"]:
+        return served(fit, "verified", check=fit.get("verified"))
+    if pinned == 2 or (pinned and fit.get("status", "").startswith(_USABLE)):
+        return served(fit, "settled by others" if pinned == 2 else "settled by your other fit")
+    if fit.get("status") != "estimate":
+        again = max(2 * entry["n"], first)
+        if n >= again and not read_only:
+            return fresh(f"fitted again: twice the {unit} since a fit that gave no estimate")
+        return served(fit, "waiting", have=n, need=again)
+    if not fit.get("sources"):
+        # Stored before runs were kept with it: everything there is now counts as its own data.
+        fit["sources"] = sorted({_src(s) for s in samples})
+        if not read_only:
+            cache.fit_put(key, "", entry["n"], False, None, fit)
+    own = set(fit["sources"])
+    new = [s for s in samples if _src(s) not in own]
+    need = min(entry["n"], FIT_MAX_HITS) if kind == "DEF" else entry["n"]
+    if len(new) < need or read_only:
+        return served(fit, "verifying", have=len(new), need=need)
+    check = verify(fit, new)
+    if check is None or check["samples"] < need:
+        # Not enough of them can be checked yet (under a debuff the fit has no number for).
+        return served(fit, "verifying", have=check["samples"] if check else 0, need=need)
+    if check["ok"]:
+        fit["verified"] = check
+        cache.fit_put(key, "", entry["n"], True, n, fit)
+        entry = dict(entry, locked=True, locked_n=n)
+        return served(fit, "verified", check=check)
+    result = fresh("fitted again: other runs didn't agree with it")
+    result[1]["failed_check"] = check
+    return result
 
 
 def _cached_variable(cache, key, fit, varied, level_diff, measure=None):
@@ -847,19 +1056,6 @@ def _with_findings(fit, casts, grid, to_size):
     return fit
 
 
-def _def_lockable(fit, n, has_dmg):
-    return (has_dmg and fit.get("status") == "estimate" and not fit.get("alternatives")
-            and (fit.get("confidence") or 0) >= LOCK_CONFIDENCE and n >= LOCK_MIN_HITS)
-
-
-def _eva_lockable(fit, n):
-    if fit.get("accuracy_check") == "doesn't track":
-        return False
-    if fit.get("status") == "estimate" and n >= LOCK_MIN_SWINGS and fit.get("low") is not None:
-        return (fit["high"] - fit["low"]) / 2 <= 0.02 * abs(fit["base_eva"])
-    return fit.get("status", "").startswith("hit-capped") and n >= 1.5 * LOCK_MIN_SWINGS
-
-
 def defense_samples(rows):
     """Own non-critical main-hand hits, grouped for the DEF fits:
     {(player, target, weapon, has weapon DMG): [sample, ...]}. Damage is as dealt, before the
@@ -871,61 +1067,64 @@ def defense_samples(rows):
             continue
         weapon = row.get("weapon") or "?"
         hand = row.get("hand") or 0
-        if not (hand == 0 or (weapon == "Hand-to-Hand" and hand == 1)):
+        if not (hand == 0 or (weapon == "Hand-to-Hand" and hand == 1)) or relevant_tags(row, DEF_RAISERS):
             continue
         dmg = row.get("main_dmg")
         key = (row.get("actor") or row.get("uploader") or "?", row.get("target") or "?", weapon, bool(dmg))
         groups[key].append({"damage": float(row["damage"]) / damage_taken(row.get("zone")), "attack": float(row["attack"]),
                             "tags": relevant_tags(row, DEF_PATTERNS), "t": row.get("t") or 0,
                             "dmg": float(dmg) if dmg else None, "mob": row.get("target_id"),
-                            "hpp": row.get("target_hpp")})
+                            "hpp": row.get("target_hpp"), "src": row_source(row)})
     return groups
 
 
-def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None, groups=None):
-    """One fit per player, target and weapon type. Hits with and without weapon DMG on the row
-    are fitted separately (the DMG ones as DMG + fSTR, the others within the type's range).
-    With a cache, unchanged or locked targets aren't refit. `groups` (from defense_samples)
-    can be passed instead of rows."""
-    casts = cast_timelines(rows) if casts is None else casts
-    groups = defense_samples(rows) if groups is None else groups
-    out = []
-    keys = sorted(groups)
-    taken = {k: min((s.get("taken", 1.0) for s in groups[k]), default=1.0) for k in keys}
-    if cache is not None:
-        for player, target, weapon, has_dmg in keys:
-            # Fitted before the zone's Damage Taken was allowed for (locked ones too): fit again.
-            stored = cache.fit_get(f"DEF|{player}|{target}|{weapon}|{int(has_dmg)}|{level_diff}")
-            if stored and taken[(player, target, weapon, has_dmg)] != 1.0 and stored["fit"].get("damage_taken") is None:
-                cache.fit_delete(f"DEF|{player}|{target}|{weapon}|{int(has_dmg)}|{level_diff}")
-    pinned = _pinned_targets(cache, "DEF", level_diff)
-    for number, (player, target, weapon, has_dmg) in enumerate(keys, 1):
+def row_source(row):
+    """A row's run, near enough from the row alone: its session and zone. (The all-data analysis
+    splits sessions at every zone change, a 'zone' row included; see analysis.py.)"""
+    return f"{row.get('uploader') or row.get('actor')}\n{row.get('session')}\n{row.get('zone')}"
+
+
+def _def_inputs(groups, level_diff=0):
+    """(key, group key, every hit, hits under a variable debuff, the hits a base fit may use) per group."""
+    for (player, target, weapon, has_dmg) in sorted(groups):
         everything = groups[(player, target, weapon, has_dmg)]
         varied = [s for s in everything if variable_tags(s["tags"])]
         samples = [s for s in everything if not variable_tags(s["tags"])] if varied else everything
+        yield (f"DEF|{player}|{target}|{weapon}|{int(has_dmg)}|{level_diff}", (player, target, weapon, has_dmg),
+               everything, varied, samples)
+
+
+def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None, groups=None, plan=None):
+    """One fit per player, target and weapon type. Hits with and without weapon DMG on the row
+    are fitted separately (the DMG ones as DMG + fSTR, the others within the type's range).
+    With a cache, a fit runs only when it's due (_cached_fit). `groups` (from defense_samples)
+    can be passed instead of rows; `plan` is the pass's RefitPlan."""
+    casts = cast_timelines(rows) if casts is None else casts
+    groups = defense_samples(rows) if groups is None else groups
+    out = []
+    inputs = list(_def_inputs(groups, level_diff))
+    pinned = _pinned_targets(cache, "DEF", level_diff)
+    for number, (key, (player, target, weapon, has_dmg), everything, varied, samples) in enumerate(inputs, 1):
+        taken = min((s.get("taken", 1.0) for s in samples), default=1.0)
         report = None
         if progress:
-            label = f"DEF fit {number}/{len(keys)}: {target} ({player}, {len(samples)} hits)"
+            label = f"DEF fit {number}/{len(inputs)}: {target} ({player}, {len(samples)} hits)"
             report = lambda text, fraction, label=label, number=number: progress(
-                f"{label}: {text}", (number - 1 + fraction) / len(keys))
-        key = f"DEF|{player}|{target}|{weapon}|{int(has_dmg)}|{level_diff}"
-        if len(samples) > FIT_MAX_HITS:   # the earliest ones, so later hits don't change what's fitted
-            samples = sorted(samples, key=lambda s: s["t"])[:FIT_MAX_HITS]
-        stored = cache.fit_get(key) if cache is not None else None
-        if stored and any(variable_tags({e["tag"]}) for e in stored["fit"].get("effects") or []) or (
-                stored and variable_tags(set(stored["fit"].get("folded") or []))):
-            cache.fit_delete(key)   # fitted before variable debuffs were kept out of the base: redo it
+                f"{label}: {text}", (number - 1 + fraction) / len(inputs))
+        # At most FIT_MAX_HITS, the earliest, so later hits don't change what's fitted.
+        fitted = sorted(samples, key=lambda s: s["t"])[:FIT_MAX_HITS] if len(samples) > FIT_MAX_HITS else samples
         fit, cache_info = _cached_fit(
-            cache, key, samples,
-            lambda: dict(_with_findings(fit_defense_one(samples, level_diff, weapon, report) or {}, casts, DEF_GRID,
-                                        lambda g: (math.exp(g) - 1) * 100),
-                         **({"damage_taken": taken[(player, target, weapon, has_dmg)]}
-                            if taken[(player, target, weapon, has_dmg)] != 1.0 else {})),
-            lambda f, n: _def_lockable(f, n, has_dmg), pinned=_is_pinned(pinned, "DEF", target, player))
+            cache, key, "DEF", samples,
+            lambda fitted=fitted, weapon=weapon, report=report, taken=taken: dict(
+                _with_findings(fit_defense_one(fitted, level_diff, weapon, report) or {}, casts, DEF_GRID,
+                               lambda g: (math.exp(g) - 1) * 100),
+                **({"damage_taken": taken} if taken != 1.0 else {})),
+            lambda f, found: verify_defense(f, found, level_diff),
+            pinned=_is_pinned(pinned, "DEF", target, player), plan=plan)
         fit.update(player=player, target=target, weapon=weapon, dmg_known=has_dmg, cache=cache_info)
         if varied:
             fit["variable_hits"] = len(varied)
-            if fit.get("status") == "need more hits":
+            if fit.get("status", "").startswith("need more hits"):
                 fit["status"] = "need more hits without Frailty: its strength varies, so it can't set the base DEF"
             elif fit.get("status") == "estimate":
                 fit["variable"] = _cached_variable(cache, key, fit, varied, level_diff)
@@ -1167,7 +1366,7 @@ def fit_evasion_one(samples, level_diff=0):
         hit_curves.append(curves[key])
 
     result = {"swings": len(kept), "dropped": dropped, "folded": folded, "effects": effects,
-              "accuracy_check": _accuracy_check(data, point, shift, offset), "eva_rules": EVA_RULES,
+              "accuracy_check": _accuracy_check(data, point, shift, offset),
               "contexts": contexts, "hit_rate": sum(1 for d in data if d[0]) / len(data) * 100,
               "_kept": kept, "_hit_curves": hit_curves}
     if open_low and open_high:
@@ -1188,7 +1387,7 @@ def evasion_samples(rows):
     groups = defaultdict(list)
     for row in rows:
         kind = row.get("kind")
-        if kind not in ("melee", "melee_miss") or not row.get("is_me"):
+        if kind not in ("melee", "melee_miss") or not row.get("is_me") or relevant_tags(row, EVA_RAISERS):
             continue
         weapon = row.get("weapon") or "?"
         hand = row.get("hand") or 0
@@ -1205,42 +1404,41 @@ def evasion_samples(rows):
         key = (row.get("actor") or row.get("uploader") or "?", row.get("target") or "?")
         groups[key].append({"hit": kind == "melee", "acc": float(acc), "cap": cap, "hand": hand,
                             "tags": relevant_tags(row, EVA_PATTERNS), "t": row.get("t") or 0,
-                            "mob": row.get("target_id"), "hpp": row.get("target_hpp")})
+                            "mob": row.get("target_id"), "hpp": row.get("target_hpp"), "src": row_source(row)})
     return groups
 
 
-def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None, groups=None):
+def _eva_inputs(groups, level_diff=0):
+    """_def_inputs for Evasion: Distract III's strength varies, so swings under it set no base."""
+    is_variable = lambda tags: variable_tags(tags, EVA_VARIABLE_PATTERNS)
+    for (player, target) in sorted(groups):
+        everything = groups[(player, target)]
+        varied = [s for s in everything if is_variable(s["tags"])]
+        samples = [s for s in everything if not is_variable(s["tags"])] if varied else everything
+        yield f"EVA|{player}|{target}|{level_diff}", (player, target), everything, varied, samples
+
+
+def fit_evasion(rows, level_diff=0, progress=None, cache=None, casts=None, groups=None, plan=None):
     casts = cast_timelines(rows) if casts is None else casts
     groups = evasion_samples(rows) if groups is None else groups
     out = []
+    inputs = list(_eva_inputs(groups, level_diff))
     pinned = _pinned_targets(cache, "EVA", level_diff)
-    for number, ((player, target), samples) in enumerate(sorted(groups.items()), 1):
+    for number, (key, (player, target), everything, varied, samples) in enumerate(inputs, 1):
         if progress:
-            progress(f"EVA fit {number}/{len(groups)}: {target} ({player}, {len(samples)} swings)",
-                     (number - 1) / len(groups))
-        key = f"EVA|{player}|{target}|{level_diff}"
-        is_variable = lambda tags: variable_tags(tags, EVA_VARIABLE_PATTERNS)
-        everything = samples
-        varied = [s for s in everything if is_variable(s["tags"])]
-        if varied:
-            samples = [s for s in everything if not is_variable(s["tags"])]
-        stored = cache.fit_get(key) if cache is not None else None
-        if stored and (any(is_variable({e["tag"]}) for e in stored["fit"].get("effects") or [])
-                       or is_variable(set(stored["fit"].get("folded") or []))):
-            cache.fit_delete(key)   # fitted before variable debuffs were kept out of the base: redo it
-        elif stored and stored["fit"].get("eva_rules") != EVA_RULES \
-                and sum(1 for e in stored["fit"].get("effects") or [] if eva_exclusive(e["tag"])) > 1:
-            cache.fit_delete(key)   # fitted adding up debuffs that don't stack: redo it
+            progress(f"EVA fit {number}/{len(inputs)}: {target} ({player}, {len(samples)} swings)",
+                     (number - 1) / len(inputs))
         fit, cache_info = _cached_fit(
-            cache, key, samples,
-            lambda: _with_findings(fit_evasion_one(samples, level_diff), casts, EVA_GRID, lambda g: g),
-            _eva_lockable, pinned=_is_pinned(pinned, "EVA", target, player))
+            cache, key, "EVA", samples,
+            lambda samples=samples: _with_findings(fit_evasion_one(samples, level_diff), casts, EVA_GRID, lambda g: g),
+            lambda f, found: verify_evasion(f, found, level_diff),
+            pinned=_is_pinned(pinned, "EVA", target, player), plan=plan)
         fit.update(player=player, target=target, cache=cache_info,
                    hands={"main": sum(1 for s in everything if s["hand"] == 0),
                           "off": sum(1 for s in everything if s["hand"] == 1)})
         if varied:
             fit["variable_swings"] = len(varied)
-            if fit.get("status") == "need more swings":
+            if fit.get("status", "").startswith("need more swings"):
                 fit["status"] = "need more swings without Distract III: its strength varies, so it can't set the base Evasion"
             elif fit.get("status") == "estimate":
                 fit["variable"] = _cached_variable(cache, key, fit, varied, level_diff, measure_variable_evasion)

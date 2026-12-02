@@ -351,15 +351,11 @@ def test_a_temenos_monster_taking_half_damage_still_fits_its_real_def():
     assert abs(elsewhere["base_def"] - fit["base_def"]) < 1
 
 
-def test_a_fit_made_before_damage_taken_was_allowed_for_is_redone(tmp_path):
-    from sortielog.model import defense_samples
-    from sortielog.store import Store
-    store = Store(str(tmp_path / "f.db"))
-    groups = defense_samples([dict(r, damage=r["damage"] // 2, zone="Temenos") for r in hits(250, 1120, [1650, 1760], seed=12)])
-    groups = {k: [dict(s, taken=0.5) for s in v] for k, v in groups.items()}
-    ((player, target, weapon, has_dmg),) = groups
-    key = f"DEF|{player}|{target}|{weapon}|{int(has_dmg)}|0"
-    store.fit_put(key, "old", 250, True, 250, {"status": "estimate", "base_def": 2400})   # locked, from before
-    (fit,) = fit_defense(None, cache=store, casts={}, groups=groups)
-    assert abs(fit["base_def"] - 1120) / 1120 < 0.05 and fit["damage_taken"] == 0.5
-    store.close()
+def test_hits_while_a_monster_has_raised_its_own_def_are_left_out():
+    """An Apollyon Crawler's Cocoon gives it Defense Boost: hits under it would pull its base DEF up."""
+    rows = [dict(r, zone="Apollyon") for r in hits(250, 1120, [1650, 1700, 1760], seed=13)]
+    rows += [dict(r, zone="Apollyon") for r in hits(150, 1120, [1650, 1700, 1760], tags="Defense Boost", effect=1.5,
+                                                    seed=14, t0=1000)]
+    (fit,) = fit_defense(rows)
+    assert fit["status"] == "estimate" and abs(fit["base_def"] - 1120) / 1120 < 0.05
+    assert not fit["effects"]

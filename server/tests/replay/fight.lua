@@ -8,7 +8,7 @@ local buffs = { 33 }                  -- Haste
 local luopan = nil                    -- mob table for the GEO's luopan
 local function check(cond, msg) if not cond then error('FAILED: ' .. msg, 2) end print('ok  ' .. msg) end
 
-hud_text, profiles_reply = '', ''
+hud_text, profiles_reply, addon_reply, commands = '', '', '', {}
 package.preload['texts'] = function() return { new = function() return { text = function(_, t) hud_text = t end, show = function() end, hide = function() end } end } end
 package.preload['config'] = function()
     return { load = function(d) d.http.enabled = true; d.http.url = 'http://sortie.example.test:18085'; d.token = 'goodkey'; return d end, save = function() end }
@@ -60,6 +60,7 @@ package.preload['socket'] = function()
                      conn.reads = conn.reads + 1
                      if conn.reads < 2 then return nil, 'timeout', '' end
                      if conn.wire:find('^GET [^ ]*/api/rules.txt') then return nil, 'closed', 'HTTP/1.1 200 OK\r\n\r\n' .. rules_reply end
+                     if conn.wire:find('^GET [^ ]*/api/addon.lua') then return nil, 'closed', 'HTTP/1.1 200 OK\r\n\r\n' .. addon_reply end
                      if conn.wire:find('^GET [^ ]*/api/profiles.txt') then return nil, 'closed', 'HTTP/1.1 200 OK\r\n\r\n' .. profiles_reply end
                      return nil, 'closed', 'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{}'
                  end
@@ -82,6 +83,7 @@ windower = {
     addon_path = out_dir .. '/',
     register_event = function(...) local a = { ... }; for i = 1, #a - 1 do handlers[a[i]] = a[#a] end end,
     add_to_chat = function(_, text) chat[#chat + 1] = text end,
+    send_command = function(text) commands[#commands + 1] = text end,
     dir_exists = function(p) local f = io.open(p .. '.probe', 'w'); if f then f:close(); os.remove(p .. '.probe'); return true end; return false end,
     create_dir = function(p) os.execute('mkdir -p "' .. p .. '"') end,
     chat = { input = function(text) inputs[#inputs + 1] = text; handlers['outgoing text'](text) end },
@@ -429,6 +431,27 @@ check(said:find('rules updated to version 99', 1, true), 'a newer ruleset from t
 check(said:find('SortieLog 9.0.0 is available', 1, true), 'and it says when a newer addon is out')
 local saved = io.open(out_dir .. '/data/rules.txt')
 check(saved and saved:read('*l') == 'rules\t99', 'the ruleset is kept for next time')
+-- //slog update: nothing is replaced unless the download is a newer SortieLog that compiles
+local installed = out_dir .. '/SortieLog.lua'
+local function slurp(path) local f = io.open(path, 'rb'); if not f then return nil end; local b = f:read('*a'); f:close(); return b end
+local f = io.open(installed, 'wb'); f:write("-- the version in use\n"); f:close()
+local function update(reply, ...) addon_reply = reply; handlers['addon command']('update', ...); frames(5) end
+update("_addon.name = 'SortieLog'\n_addon.version = '9.0.0'\nlocal x = = 1\n")
+check(slurp(installed) == "-- the version in use\n" and #commands == 0 and chat[#chat]:find("doesn't compile", 1, true),
+      "a download that doesn't compile changes nothing")
+update("<html>busy</html>")
+check(slurp(installed) == "-- the version in use\n" and chat[#chat]:find("didn't send SortieLog.lua", 1, true),
+      "something that isn't the addon changes nothing")
+update("_addon.name = 'SortieLog'\n_addon.version = '0.0.1'\n")
+check(slurp(installed) == "-- the version in use\n" and chat[#chat]:find('nothing to install', 1, true),
+      'an older addon is not installed')
+local newest = "_addon.name = 'SortieLog'\n_addon.version = '9.0.0'\nreturn 1\n"
+update(newest)
+check(slurp(installed) == newest and slurp(installed .. '.bak') == "-- the version in use\n"
+      and commands[#commands] == 'lua reload sortielog' and chat[#chat]:find('installed 9.0.0', 1, true),
+      'a newer addon is installed, the old one kept as .bak, and the addon reloaded')
+update("_addon.name = 'SortieLog'\n_addon.version = '0.0.1'\nreturn 2\n", 'force')
+check(slurp(installed):find('0.0.1', 1, true) and #commands == 2, '"force" installs it whatever its version')
 handlers['addon command']('status')
 for _, line in ipairs(chat) do print('[chat] ' .. line) end
 print('ALL CHECKS PASSED')

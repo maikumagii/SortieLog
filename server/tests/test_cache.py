@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 import sortielog.engine as engine_module
 
-from sortielog.model import fit_defense
+from sortielog.model import FIRST_FIT, MODEL, fit_defense, fit_evasion, plan_refits
 from sortielog.rates import debuff_rates
 from sortielog.store import Store
 from sortielog.variants import apply_variants
@@ -28,25 +28,6 @@ def test_debuff_rates_classify_messages():
     rates = {r["action"]: r for r in debuff_rates(rows)}
     assert rates["Sleep"]["land_rate"] == 75.0 and rates["Sleep"]["resisted"] == 1
     assert rates["Provoke"]["land_rate"] is None and rates["Provoke"]["other"] == 3
-
-
-def test_fit_cache_reuses_unchanged_and_locked_fits(tmp_path):
-    store = Store(str(tmp_path / "c.db"))
-    rows = hits(320, 1320, [1650, 1760], seed=5)
-    for i, r in enumerate(rows):
-        r.update(main_dmg=130, target_id=1, t=i)
-    (first,) = fit_defense(rows, cache=store)
-    assert first["cache"]["cached"] is False and first["cache"]["locked"] is True
-    (again,) = fit_defense(rows, cache=store)
-    assert again["cache"]["cached"] is True and again["base_def"] == first["base_def"]
-    more = rows + [dict(r, t=r["t"] + 1000) for r in rows[:50]]
-    (locked,) = fit_defense(more, cache=store)
-    assert locked["cache"]["cached"] is True and locked["cache"]["new_since_lock"] == 50
-    lots = rows + [dict(r, t=r["t"] + 1000 + i) for i, r in enumerate(rows[:250])]
-    (final,) = fit_defense(lots, cache=store)                   # locked is final: more hits change nothing
-    assert final["cache"]["cached"] is True and final["base_def"] == first["base_def"]
-    assert store.forget_fits("Locus Dire Bat") >= 1
-    store.close()
 
 
 def test_restart_serves_saved_analysis_without_refitting(tmp_path, monkeypatch):
@@ -104,26 +85,6 @@ def test_the_engine_can_run_in_its_own_process(tmp_path):
             engine.wait(10)
 
 
-def test_a_locked_def_fit_closes_the_monster_for_everyone(tmp_path):
-    store = Store(str(tmp_path / "pin.db"))
-    pinned = hits(320, 1320, [1650, 1760], seed=5)
-    for i, r in enumerate(pinned):
-        r.update(main_dmg=130, target_id=1, t=i)
-    me = pinned[0]["actor"]
-    # Someone else on the same monster with no weapon DMG logged: that fit can never lock.
-    other = [dict(r, actor="Friend", main_dmg=None, t=5000 + i) for i, r in enumerate(hits(120, 1320, [1650, 1760], seed=9))]
-    by = lambda fits: {f["player"]: f for f in fits}
-    first = by(fit_defense(pinned + other, cache=store))
-    assert first[me]["cache"]["locked"] is True and first["Friend"]["cache"]["cached"] is False
-    # More hits from all three: mine is final, the friend's stays as it is, and a newcomer isn't fitted.
-    more = [dict(r, t=r["t"] + 9000) for r in pinned + other] + [dict(r, actor="Late", t=r["t"] + 20000) for r in other]
-    again = by(fit_defense(pinned + other + more, cache=store))
-    assert again[me]["cache"]["cached"] is True and again[me]["cache"]["refresh_after"] is None
-    assert again["Friend"]["cache"]["frozen"] is True
-    assert again["Late"]["status"].startswith("not fitted") and store.fit_get("DEF|Late|Locus Dire Bat|Dagger|0|0") is None
-    store.close()
-
-
 def test_evasion_needs_two_players_who_agree_before_it_closes():
     from sortielog.model import _is_pinned
     pins = {"Bat": {"Kalali": [1200.0]}}
@@ -133,18 +94,6 @@ def test_evasion_needs_two_players_who_agree_before_it_closes():
     pins["Bat"]["Erin"] = [1210.0]
     assert _is_pinned(pins, "EVA", "Bat", "Friend") == 2
     assert _is_pinned({"Bat": {"Kalali": [1320.0]}}, "DEF", "Bat", "Friend") == 2   # Attack is read from a packet
-
-
-def test_an_unlocked_fit_waits_for_enough_new_data(tmp_path):
-    store = Store(str(tmp_path / "u.db"))
-    rows = [dict(r, main_dmg=None, t=i) for i, r in enumerate(hits(200, 1320, [1650, 1760], seed=3))]
-    (first,) = fit_defense(rows, cache=store)
-    assert first["cache"]["locked"] is False
-    (few,) = fit_defense(rows + [dict(r, t=r["t"] + 5000) for r in rows[:20]], cache=store)      # +20: reuse
-    assert few["cache"]["cached"] is True and few["cache"]["frozen"] is False
-    (many,) = fit_defense(rows + [dict(r, t=r["t"] + 5000) for r in rows[:80]], cache=store)     # +80 (over 25%): refit
-    assert many["cache"]["cached"] is False
-    store.close()
 
 
 def test_timings_endpoint_lists_slow_requests_and_fits(tmp_path, monkeypatch):
@@ -220,3 +169,145 @@ def test_while_rows_only_arrive_the_all_data_fit_waits_its_gap(tmp_path):
         saved_at(700)                              # its result looks old, but it only just started
         client.get("/api/analysis")
         assert asked()["state"] == "done"           # not asked for again
+
+
+def run(n, session, def_=1320, seed=5, actor="Kalali", start=0.0, dmg=130):
+    """n hits on one monster in one run (a session), at true DEF def_."""
+    return [dict(r, main_dmg=dmg, target_id=1, t=start + i, session=session, actor=actor, uploader=actor.lower())
+            for i, r in enumerate(hits(n, def_, [1650, 1760], seed=seed))]
+
+
+def test_no_fit_before_enough_hits_then_checked_against_other_runs_not_refined(tmp_path):
+    store = Store(str(tmp_path / "c.db"))
+    first = run(FIRST_FIT["DEF"] - 1, "a")
+    (fit,) = fit_defense(first, cache=store)
+    assert fit["status"].startswith("need more hits") and fit["cache"]["state"] == "collecting"
+    assert store.fit_get("DEF|Kalali|Locus Dire Bat|Dagger|1|0") is None           # too few to fit at all
+    a = run(160, "a")
+    (fit,) = fit_defense(a, cache=store)
+    assert fit["cache"]["cached"] is False and fit["cache"]["state"] == "verifying" and fit["cache"]["need"] == 160
+    base = fit["base_def"]
+    more_of_a = a + run(400, "a", seed=6, start=1000)                                 # the same run carries on
+    (fit,) = fit_defense(more_of_a, cache=store)
+    assert fit["cache"]["cached"] is True and fit["cache"]["have"] == 0 and fit["base_def"] == base
+    some_of_b = more_of_a + run(100, "b", seed=7, start=5000)                         # another run, not enough yet
+    (fit,) = fit_defense(some_of_b, cache=store)
+    assert fit["cache"]["state"] == "verifying" and fit["cache"]["have"] == 100
+    b = more_of_a + run(160, "b", seed=7, start=5000)
+    (fit,) = fit_defense(b, cache=store)
+    assert fit["cache"]["state"] == "verified" and fit["cache"]["locked"] is True and fit["base_def"] == base
+    (fit,) = fit_defense(b + run(900, "c", def_=1700, seed=8, start=9000), cache=store)   # verified is final
+    assert fit["cache"]["cached"] is True and fit["base_def"] == base
+    store.close()
+
+
+def test_a_fit_other_runs_disagree_with_is_fitted_again_on_everything(tmp_path):
+    store = Store(str(tmp_path / "d.db"))
+    a = run(160, "a")
+    (first,) = fit_defense(a, cache=store)
+    rows = a + run(160, "b", def_=1600, seed=9, start=5000)                           # 20% off: not the same DEF
+    (again,) = fit_defense(rows, cache=store)
+    assert again["cache"]["cached"] is False and again["cache"]["failed_check"]["ok"] is False
+    assert again["cache"]["state"] == "verifying" and again["n"] == 320
+    assert store.fit_get("DEF|Kalali|Locus Dire Bat|Dagger|1|0")["fit"]["sources"] == sorted(
+        {f"kalali\na\nNone", f"kalali\nb\nNone"})                                     # the next check needs a third run
+    store.close()
+
+
+def test_a_fit_with_no_estimate_is_tried_again_at_twice_the_data(tmp_path):
+    store = Store(str(tmp_path / "e.db"))
+    key = "EVA|Kalali|Bat|0"
+    store.fit_put(key, "", 400, False, None, {"status": "hit-capped: upper bound only", "base_eva": None, "eva_max": 1100,
+                                              "swings": 400, "model": MODEL["EVA"]})
+    swings = lambda n: {("Kalali", "Bat"): [{"hit": True, "acc": 1400.0, "cap": 95.0, "hand": 0, "tags": frozenset(),
+                                             "t": i, "src": "a"} for i in range(n)]}
+    (fit,) = fit_evasion(None, cache=store, casts={}, groups=swings(700))
+    assert fit["cache"]["state"] == "waiting" and fit["cache"]["need"] == 800 and fit["eva_max"] == 1100
+    (fit,) = fit_evasion(None, cache=store, casts={}, groups=swings(800))
+    assert fit["cache"]["cached"] is False
+    store.close()
+
+
+def test_old_fits_are_fitted_again_only_if_the_current_formulas_show_them_wrong_largest_first(tmp_path):
+    store = Store(str(tmp_path / "f.db"))
+    from sortielog.model import defense_samples
+    groups = {}
+    for target, n, seed in (("Small", 200, 1), ("Large", 400, 2), ("Right", 300, 3)):
+        found = defense_samples([dict(r, target=target) for r in run(n, "a", seed=seed)])
+        groups.update(found)
+    key = lambda target: f"DEF|Kalali|{target}|Dagger|1|0"
+    # Stored by an older version (no MODEL on them): two far off what their hits now say, one right.
+    for target, base, n in (("Small", 2400, 200), ("Large", 2400, 400), ("Right", 1320, 300)):
+        right, = [f for f in fit_defense(None, casts={}, groups={k: v for k, v in groups.items() if k[1] == target})]
+        old = dict(right, base_def=base)
+        old.pop("model", None)
+        store.fit_put(key(target), "", n, True, n, old)
+    plan = plan_refits(store, groups, {})
+    assert [k for _, k in plan.queue] == [key("Large"), key("Small")] and plan.waiting() == 2
+    assert store.fit_get(key("Right"))["fit"]["model"] == MODEL["DEF"] and store.fit_get(key("Right"))["locked"]
+    fits = {f["target"]: f for f in fit_defense(None, cache=store, casts={}, groups=groups, plan=plan)}
+    assert fits["Large"]["cache"]["cached"] is False and abs(fits["Large"]["base_def"] - 1320) / 1320 < 0.05
+    assert fits["Small"]["cache"]["state"] == "refit queued" and fits["Small"]["cache"]["position"] == 1
+    assert fits["Right"]["cache"]["state"] == "verified" and plan.waiting() == 1      # kept, lock and all
+    plan = plan_refits(store, groups, {})                                             # the next pass: the other one
+    fits = {f["target"]: f for f in fit_defense(None, cache=store, casts={}, groups=groups, plan=plan)}
+    assert fits["Small"]["cache"]["cached"] is False and plan.waiting() == 0
+    assert plan_refits(store, groups, {}).waiting() == 0
+    store.close()
+
+
+def test_a_verified_def_fit_closes_the_monster_for_everyone(tmp_path):
+    store = Store(str(tmp_path / "pin.db"))
+    mine = run(160, "a") + run(160, "b", seed=6, start=5000)
+    other = run(160, "f", actor="Friend", seed=9, start=7000, dmg=None)
+    by = lambda fits: {f["player"]: f for f in fit_defense(fits, cache=store)}
+    by(mine + other)                                                                  # first fits
+    second = by(mine + other)
+    assert second["Kalali"]["cache"]["state"] == "verifying"                         # runs a and b were both in my first fit
+    later = mine + run(320, "c", seed=7, start=9000) + other                         # as many as the fit had
+    third = by(later)
+    assert third["Kalali"]["cache"]["state"] == "verified"
+    fourth = by(later + run(200, "l", actor="Late", seed=10, start=12000))
+    assert fourth["Friend"]["cache"]["state"] == "settled by others"
+    assert fourth["Late"]["status"].startswith("not fitted") and store.fit_get("DEF|Late|Locus Dire Bat|Dagger|1|0") is None
+    store.close()
+
+
+def test_in_the_all_data_pass_a_zone_change_starts_another_run_to_check_against(tmp_path):
+    """One session (the addon stayed loaded) holding two Temenos runs: a 'zone' row between them
+    makes the second a different run, so it can verify a fit made from the first."""
+    from sortielog.analysis import analyze, collect_digests
+    store = Store(str(tmp_path / "z.db"))
+    first = [dict(r, session="evening", seq=i, zone="Tomb", main_dmg=130, target_id=1)
+             for i, r in enumerate(hits(160, 1320, [1650, 1760], seed=2))]
+    store.insert(first, "kalali")
+    (fit,) = analyze(None, cache=store, digests=collect_digests(store)[0])["def_fits"]
+    assert fit["cache"]["state"] == "verifying"
+    zoned = {"kind": "zone", "t": 5000.0, "session": "evening", "seq": 500, "zone": "Tomb", "is_me": 1, "actor": "Kalali"}
+    second = [dict(r, session="evening", seq=600 + i, zone="Tomb", main_dmg=130, target_id=2, t=r["t"] + 6000)
+              for i, r in enumerate(hits(160, 1320, [1650, 1760], seed=3))]
+    store.insert([zoned] + second, "kalali")
+    result = analyze(None, cache=store, digests=collect_digests(store)[0])
+    (fit,) = result["def_fits"]
+    assert fit["cache"]["state"] == "verified" and result["refits_waiting"] == 0
+    store.close()
+
+
+def test_only_hits_the_fit_can_judge_count_toward_its_check(tmp_path):
+    store = Store(str(tmp_path / "g.db"))
+    a = run(160, "a")
+    fit_defense(a, cache=store)
+    unknown = [dict(r, mob_status="Angon") for r in run(200, "b", seed=4, start=5000)]   # a debuff it has no number for
+    (fit,) = fit_defense(a + unknown, cache=store)
+    assert fit["cache"]["state"] == "verifying" and fit["cache"]["have"] == 0 and fit["cache"]["locked"] is False
+    store.close()
+
+
+def test_an_older_fit_from_too_few_hits_is_set_aside(tmp_path):
+    store = Store(str(tmp_path / "h.db"))
+    store.fit_put("DEF|Kalali|Locus Dire Bat|Dagger|1|0", "", 60, False, None, {"status": "estimate", "base_def": 900.0})
+    (fit,) = fit_defense(run(100, "a"), cache=store)
+    assert fit["cache"]["state"] == "collecting" and fit["status"].startswith("need more hits")
+    (fit,) = fit_defense(run(160, "a"), cache=store)
+    assert fit["cache"]["cached"] is False and abs(fit["base_def"] - 1320) / 1320 < 0.05
+    store.close()

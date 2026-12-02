@@ -304,6 +304,28 @@ class Within:
 
 # ---------------------------------------------------------------- the work
 
+class ReadingOnly:
+    """The store as a filtered analysis (one run, one monster, the last few minutes) sees it: it
+    reads the stored fits but never changes them, so a slice of the data can't refit, verify or
+    replace what the all-data analysis keeps."""
+    read_only = True
+
+    def __init__(self, store):
+        self._store = store
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+    def fit_put(self, *args):
+        pass
+
+    def fit_delete(self, *args):
+        pass
+
+    def saved_put(self, *args):
+        pass
+
+
 def run_fit(store, args, tp_bonus, level_diff, report, on_rows):
     """One analysis over the stored rows: the slow part, minutes on a small server."""
     target, session, uploader, minutes = args
@@ -319,7 +341,7 @@ def run_fit(store, args, tp_bonus, level_diff, report, on_rows):
     else:
         rows = store.query(ANALYSIS_KINDS, target, session, since, uploader=uploader)
         on_rows(len(rows))
-        result = analyze(rows, tp_bonus, level_diff, report, cache=store)
+        result = analyze(rows, tp_bonus, level_diff, report, cache=ReadingOnly(store))
     result.update(rows=len(rows), computed_at=time.time(), fit_seconds=time.time() - started, version=RESULT_VERSION)
     return result
 
@@ -396,6 +418,9 @@ class Engine:
         store.save_result(job["key"], sig, result)
         if job["key"] == FULL:
             store.job_request("prebuild", "latest", lane="background")
+            if result.get("refits_waiting"):
+                # Fits the current formulas show wrong are fitted again one per pass: ask for the next.
+                store.job_request("fit", FULL, list(args), lane="background", sig=f"refits:{time.time()}")
 
     # -- run reports
 

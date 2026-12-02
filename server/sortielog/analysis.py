@@ -6,6 +6,7 @@ the lower/upper bounds sit apart and the spread is visibly wider. A second signa
 is attack sensitivity: if damage rises with more attack buffs, you are not capped.
 """
 
+from bisect import bisect_right
 from collections import defaultdict
 from statistics import median
 
@@ -15,7 +16,7 @@ from .rates import debuff_rates
 from .variants import variant_of, with_levels
 from .estimate import damage_taken
 from .model import (batch_anomalies, cast_timelines, defense_samples, evasion_samples, fill_accuracy, fit_defense,
-                    fit_evasion, infer_cast_debuffs, summarize)
+                    fit_evasion, infer_cast_debuffs, plan_refits, summarize)
 from .schema import split_list
 
 DAMAGE_CAP = 99999
@@ -244,6 +245,13 @@ def analyze(rows, tp_bonus=None, level_diff=0, progress=None, cache=None, digest
     ws_groups = defaultdict(lambda: {"values": [], "samples": [], "capped_hits": 0})
     melee_groups = defaultdict(list)
     def_groups, eva_groups, casts, actions, hp = defaultdict(list), defaultdict(list), defaultdict(set), [], []
+    # The run each hit came from: its session, split at every zone change (as store.runs does),
+    # so a fit can be checked against runs it didn't see.
+    marks = cache.zone_marks() if not from_rows and hasattr(cache, "zone_marks") else {}
+
+    def run_of(digest, t):
+        source = digest.get("source")
+        return f"{source}\n{bisect_right(marks.get(source, ()), t or 0)}" if source else None
     seen = defaultdict(lambda: {"zones": set(), "last": 0, "hits": 0, "swings": 0})   # for the bestiary
 
     def note(code, found, field):
@@ -270,11 +278,12 @@ def analyze(rows, tp_bonus=None, level_diff=0, progress=None, cache=None, digest
             share = damage_taken((code.split(SEP) + ["", ""])[2])   # already allowed for in the damage
             def_groups[(player, label(code), weapon, has_dmg)] += [
                 {"t": t, "damage": damage, "attack": attack, "dmg": dmg, "tags": _frozen(tags), "mob": mob, "hpp": hpp,
-                 **({"taken": share} if share != 1.0 else {})}
+                 "src": run_of(digest, t), **({"taken": share} if share != 1.0 else {})}
                 for t, damage, attack, dmg, tags, mob, hpp in found]
         for player, code, found in digest["eva"]:
             eva_groups[(player, label(code))] += [
-                {"t": t, "hit": bool(hit), "acc": acc, "cap": cap, "hand": hand, "tags": _frozen(tags), "mob": mob, "hpp": hpp}
+                {"t": t, "hit": bool(hit), "acc": acc, "cap": cap, "hand": hand, "tags": _frozen(tags), "mob": mob, "hpp": hpp,
+                 "src": run_of(digest, t)}
                 for t, hit, acc, cap, hand, tags, mob, hpp in found]
         for mob, history in digest["casts"]:
             casts[mob].update((t, name) for t, name in history)
@@ -296,8 +305,10 @@ def analyze(rows, tp_bonus=None, level_diff=0, progress=None, cache=None, digest
         entry.update(spread_stats(values))
         melee_out.append(entry)
 
-    def_fits = fit_defense(None, level_diff, stage(0.05, 0.85), cache, casts, groups=def_groups)
-    eva_fits = fit_evasion(None, level_diff, stage(0.85, 1.0), cache, casts, groups=eva_groups)
+    # Fits made under older formulas that their data now shows wrong: one is fitted again per pass.
+    plan = plan_refits(cache, def_groups, eva_groups, level_diff)
+    def_fits = fit_defense(None, level_diff, stage(0.05, 0.85), cache, casts, groups=def_groups, plan=plan)
+    eva_fits = fit_evasion(None, level_diff, stage(0.85, 1.0), cache, casts, groups=eva_groups, plan=plan)
     anomalies = batch_anomalies(def_fits, eva_fits)
     result = {
         "ws": ws_out,
@@ -310,6 +321,7 @@ def analyze(rows, tp_bonus=None, level_diff=0, progress=None, cache=None, digest
         "accuracy_filled": sum(d["filled"] for d in digests),
         "dia_inferred": sum(d["dia"] for d in digests),
         "level_diff": level_diff,
+        "refits_waiting": plan.waiting(),
         "seen": {name: dict(info, zones=sorted(info["zones"])) for name, info in seen.items()},
     }
     if not from_rows:
@@ -339,5 +351,5 @@ def collect_digests(store, tp_bonus=None, progress=None):
             # Kept on its own, small, so the benchmark page can find its sessions without the digests.
             store.saved_put("bench", key, wanted, entry[1]["bench"])
             redone += 1
-        digests.append(entry[1])
+        digests.append(dict(entry[1], source=f"{uploader}\n{session}"))   # whose: each hit's run is worked out from it
     return digests, redone

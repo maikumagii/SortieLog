@@ -7,3 +7,4 @@ server/.env
 /data/
 /forwarder/forwarder.json
 /forwarder/forwarder-state.json
+SortieLog.lua.bak
