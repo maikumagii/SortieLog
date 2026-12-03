@@ -163,6 +163,70 @@ def standard_errors(f, point, steps):
     return [math.sqrt(inverse[i][i]) if inverse[i][i] > 0 else None for i in range(n)]
 
 
+def profile_range(f, point, value, index, steps, drop, first, limit, slide=None, iters=150, evals=7, tol=0.1):
+    """Profile-likelihood interval for point[index]: how far it can move each way before f, with
+    every other parameter refitted, rises `drop` above `value` (f's minimum, at point).
+    Returns [low, high], with None for a side still inside at `limit` from the point.
+
+    Each side starts `first` out and steps toward the crossing, solving on sqrt(rise), which is
+    close to linear in the offset. Each refit starts from the better of the path so far carried
+    on in a straight line and slide(theta, x): the nearest refit moved to x the way the other
+    parameters are expected to follow (by default, they stay put)."""
+    others = [i for i in range(len(point)) if i != index]
+    sub_steps = [steps[i] for i in others]
+    target = math.sqrt(drop)
+    slide = slide or (lambda theta, x: theta[:index] + [x] + theta[index + 1:])
+
+    def refit(x, starts):
+        def g(sub):
+            theta = list(point)
+            theta[index] = x
+            for i, v in zip(others, sub):
+                theta[i] = v
+            return f(theta)
+        start = min(([theta[i] for i in others] for theta in starts), key=g)
+        sub, v = nelder_mead(g, start, sub_steps, iters=iters)
+        sub, v = nelder_mead(g, sub, sub_steps, iters=iters // 2)   # a fresh simplex: one can stall on the ridge
+        theta = list(point)
+        theta[index] = x
+        for i, w in zip(others, sub):
+            theta[i] = w
+        return theta, max(v - value, 0.0)
+
+    ends = []
+    for sign in (-1, 1):
+        path = [(0.0, 0.0, list(point))]   # (offset, rise, refitted parameters), by offset
+        offset, end = first, None
+        for _ in range(evals):
+            x = point[index] + sign * offset
+            near = sorted(path, key=lambda p: abs(p[0] - offset))[:2]
+            starts = [slide(list(near[0][2]), x)]
+            if len(near) == 2 and near[0][0] != near[1][0]:
+                (o1, _, t1), (o2, _, t2) = near
+                starts.append([a + (b - a) * (offset - o1) / (o2 - o1) for a, b in zip(t1, t2)])
+            theta, r = refit(x, starts)
+            path = sorted(path + [(offset, r, theta)], key=lambda p: p[0])
+            if abs(r - drop) < tol:
+                end = offset
+                break
+            inside = max((p for p in path if p[1] < drop), key=lambda p: p[0])
+            outside = [p for p in path if p[1] >= drop]
+            if outside:
+                out = min(outside, key=lambda p: p[0])
+                a, b = math.sqrt(inside[1]), math.sqrt(out[1])
+                offset = inside[0] + (target - a) * (out[0] - inside[0]) / (b - a)
+                end = offset
+                if out[0] - inside[0] < 1e-3:
+                    break
+            else:
+                if inside[0] >= limit:
+                    break
+                grow = target / math.sqrt(inside[1]) if inside[1] > 0 else 4.0
+                offset = min(inside[0] * min(max(grow, 1.25), 4.0), limit)
+        ends.append(None if end is None else point[index] + sign * end)
+    return ends
+
+
 def ks_p(values):
     """p-value that values look uniform on [0, 1] (Kolmogorov-Smirnov, asymptotic)."""
     n = len(values)
@@ -256,6 +320,12 @@ SEARCH_DOUBLE_STARTS = (-1.4,)
 SEARCH_ITERS = (160, 400, 250)
 SEARCH_POLISH = 2
 SEARCH_SAMPLE = 300   # the broad search runs on this many hits; refinement uses all of them
+# Rise in -log-likelihood at the ends of the stated 90% DEF range. Textbook is 1.35, but the pDIF
+# range's hard edges make small fits' likelihood ratio heavier-tailed than that assumes: in
+# simulated fights 1.35 held the true DEF 83% of the time at 150 hits, and 1.7 does 88-95%
+# from 150 hits on.
+DEF_RANGE_DROP = 1.7
+PROFILE_LIMIT = math.log(1.5)   # a DEF range end further than this from the fit is left open
 
 
 def fit_defense_one(samples, level_diff=0, weapon=None, report=None):
@@ -470,7 +540,7 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
     nll = make_nll(data)
     sample = random.Random(1).sample(data, SEARCH_SAMPLE) if len(data) > SEARCH_SAMPLE else data
     search_nll = make_nll(sample) if sample is not data else nll
-    steps_total = len(SEARCH_RATIOS) * len(SEARCH_DOUBLE_STARTS) + SEARCH_POLISH + 3 + 2
+    steps_total = len(SEARCH_RATIOS) * len(SEARCH_DOUBLE_STARTS) + SEARCH_POLISH + 3 + 3
     steps_done = [0]
 
     def tick():
@@ -531,14 +601,30 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
                 alternatives.append({"def": math.exp(other[1]), "base_damage": base_of(other, typical_dmg),
                                      "nll_gap": other_value - value})
     mix = _mix(point[2 + n_tags], point[3 + n_tags])
-    # Uncertainties with the x2/x3 frequencies held at their fit (a share fitted to ~0 sits on
-    # a boundary and would make the full Hessian singular).
+    # Debuff effects' uncertainties, with the x2/x3 frequencies held at their fit (a share fitted
+    # to ~0 sits on a boundary and would make the full Hessian singular).
     fixed_tail = point[2 + n_tags:]
     ses = standard_errors(lambda core: nll(list(core) + fixed_tail), point[:2 + n_tags],
                           [0.5 if use_dmg else 2e-2] + [2e-2] * (1 + n_tags))
     tick()
+    # The DEF range comes from the profile likelihood, not that Hessian. Base damage and DEF
+    # trade off almost exactly (more base and more DEF give the same average hit, only the
+    # spread's width tells them apart), and along that ridge the likelihood is kinked by the
+    # pDIF range's hard edges. A finite-difference Hessian misjudges the ridge: in simulated
+    # fights it stated about +/-0.7% where the real error was +/-3-5% (the 90% range held the
+    # true DEF about a quarter of the time), or came out unusable. The profile follows the ridge.
+    def slide(theta, log_def):
+        # Along the ridge an average hit stays put: base damage changes as DEF does.
+        scale = math.exp(log_def - theta[1])
+        moved = (typical_dmg + theta[0]) * scale - typical_dmg if use_dmg else theta[0] + log_def - theta[1]
+        return [moved, log_def] + theta[2:]
 
-    log_def, se = point[1], ses[1]
+    low_def, high_def = profile_range(nll, point, value, 1, [step0[2], 0.02] + [0.02] * n_tags + [0.3, 0.3],
+                                      DEF_RANGE_DROP, 0.02, PROFILE_LIMIT, slide)
+    tick()
+
+    log_def = point[1]
+    se = (high_def - low_def) / (2 * Z90) if low_def is not None and high_def is not None else None
     base_def = math.exp(log_def)
     ratios = sorted(d[1] / math.exp(log_def + sum(point[2 + k] for k in d[2])) - correction for d in data)
     median_ratio = ratios[len(ratios) // 2]
@@ -586,8 +672,8 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
         "status": "estimate", "n": len(kept), "dropped": dropped, "folded": folded,
         "_kept": kept, "_hit_curves": hit_curves,
         "base_def": base_def,
-        "low": math.exp(log_def - Z90 * se) if se else None,
-        "high": math.exp(log_def + Z90 * se) if se else None,
+        "low": math.exp(low_def) if se else None,
+        "high": math.exp(high_def) if se else None,
         "se_log": se, "confidence": _within_5pct(se),
         "base_damage": base_of(point, typical_dmg), "median_ratio": median_ratio,
         "weapon_dmg": typical_dmg if use_dmg else None, "fstr": point[0] if use_dmg else None,
@@ -753,11 +839,12 @@ FIRST_FIT = {"DEF": 150, "EVA": 400}
 UNITS = {"DEF": "hits", "EVA": "swings"}
 TOLERANCE = {"DEF": math.log(1.05), "EVA": 20.0}   # a good estimate: within 5% DEF, 20 Evasion
 VERIFY_P, VERIFY_Z = 0.01, 2.576
-MODEL = {"DEF": 4, "EVA": 4}
+MODEL = {"DEF": 5, "EVA": 4}
 # Bump a kind's MODEL when a change to how its samples are read or fitted could make a stored fit
 # wrong. Fits stored before it was kept count as older. 4: Temenos and Apollyon's Damage Taken,
 # variable debuffs kept out of the base, Evasion debuffs that don't stack, and hits under a
-# monster's own DEF or Evasion boost left out.
+# monster's own DEF or Evasion boost left out. DEF 5: the stated 90% range from the profile
+# likelihood (a fit the check passes keeps its estimate; its range is new once it's refitted).
 FIT_MAX_HITS = 1500        # a DEF fit uses at most this many hits, the earliest; fit time grows with hits
 
 

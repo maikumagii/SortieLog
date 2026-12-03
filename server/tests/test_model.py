@@ -359,3 +359,21 @@ def test_hits_while_a_monster_has_raised_its_own_def_are_left_out():
     (fit,) = fit_defense(rows)
     assert fit["status"] == "estimate" and abs(fit["base_def"] - 1120) / 1120 < 0.05
     assert not fit["effects"]
+
+
+def test_stated_def_range_holds_the_true_def_about_90_percent_of_the_time():
+    # Simulated first fits: 150 hits, Dia III on 40% of them, 20% double damage, weapon DMG known.
+    # The range used to come from a Hessian that missed how base damage and DEF trade off: it
+    # stated about +/-0.7% and held the true DEF about a quarter of the time.
+    held, widths = 0, []
+    for seed in range(10):
+        rows = hits(90, 1300, [3400, 3600, 3800], double=0.2, seed=200 + seed)
+        rows += hits(60, 1300, [3500, 3700, 3900], tags="Dia III", effect=0.85, double=0.2, seed=300 + seed, t0=90)
+        for r in rows:
+            r["main_dmg"] = 130
+        (fit,) = fit_defense(rows)
+        assert fit["low"] < fit["base_def"] < fit["high"]
+        held += fit["low"] <= 1300 <= fit["high"]
+        widths.append((fit["high"] - fit["low"]) / 2 / fit["base_def"])
+    assert held >= 8
+    assert 0.02 < sorted(widths)[5] < 0.08     # about +/-4%, as the real error is at 150 hits
