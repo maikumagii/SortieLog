@@ -30,7 +30,7 @@ from collections import defaultdict
 from datetime import datetime
 
 from .families import base_name
-from .store import Store
+from .store import RUNS_SAVED, Store, fought
 from .variants import LEVEL_ZONES
 
 # Rows that name the monster they were about, for finding a run's monsters.
@@ -136,10 +136,9 @@ def paused_runs(store, least=SUSPECT_GAP, since=None, progress=None):
         if not pauses:
             continue
         entry = saved.get(f"{uploader}\n{session}")   # as engine.runs_list saves it
-        runs = entry[1] if entry and entry[0] == f"party:{rows}:{revision}" else store.runs(uploader, session)
+        runs = entry[1] if entry and entry[0] == f"{RUNS_SAVED}:{rows}:{revision}" else store.runs(uploader, session)
         for run in runs:
-            if run["session"] in pauses and (run.get("swings") or run.get("weapon_skills") or run.get("heals")
-                                             or run.get("party")) and (since is None or (run.get("last") or 0) >= since):
+            if run["session"] in pauses and fought(run) and (since is None or (run.get("last") or 0) >= since):
                 found.append((run, pauses[run["session"]][:3]))
     found.sort(key=lambda f: -(f[0].get("last") or 0))
     return found
@@ -290,8 +289,7 @@ def main(argv=None):
                 new, after = store.split_run(uploader, run_id, at + 1, dry_run=True)
                 print(f"would split {uploader}'s run {run_id} after {args.at}; the session's runs would be:")
                 for run in after:
-                    if run["session"] in (run_id, new) or run.get("swings") or run.get("weapon_skills") \
-                            or run.get("heals") or run.get("party"):
+                    if run["session"] in (run_id, new) or fought(run):
                         print(f'  {run["session"]:24} {"/".join(run["zones"]) or "?":24} {fmt(run["start"])} to '
                               f'{fmt(run["last"])[-8:]}  {run.get("swings") or 0} swings, {run.get("weapon_skills") or 0} '
                               f'weapon skills, {len(run["targets"])} monster{"" if len(run["targets"]) == 1 else "s"}{"  (new)" if run["session"] == new else ""}')

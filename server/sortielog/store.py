@@ -20,6 +20,17 @@ def _sql_type(column):
 
 # The addon's running totals: each is one row sent up to 30 s after its last hit (see _PARTS).
 TALLY_KINDS = frozenset({"party_melee", "party_damage", "party_taken", "party_heal"})
+# How a session's runs are saved (engine.runs_list): bumped when what store.runs counts changes.
+RUNS_SAVED = "fought"
+RENUMBERING = "renumbering:"   # a run id's mark while a session's runs are numbered again
+
+
+def fought(run):
+    """Whether a run (as store.runs gives it) had a fight in it: your swings or weapon skills, the
+    party's damage on a monster or damage taken from one, or your healing with a monster about
+    (one you cast on, say). Healing alone isn't a fight: a Cure in Mhaura after a Sortie would
+    list Mhaura as a run."""
+    return bool(run.get("swings") or run.get("weapon_skills") or run.get("party") or (run.get("heals") and run.get("monsters")))
 
 
 class Store:
@@ -103,6 +114,11 @@ class Store:
             self.fix_tally_zones()
             with self._writing():
                 self._conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('tally_zones', 1)")
+        # Totals that fix put back in the zone before you zoned, though the addon said where you were.
+        if self._conn.execute("SELECT 1 FROM meta WHERE key = 'logged_zones'").fetchone() is None:
+            self.refix_logged_zones()
+            with self._writing():
+                self._conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('logged_zones', 1)")
         self.rejected = 0
         self._foods = self._items = None
         self._foods_read = self._items_read = 0.0
@@ -173,6 +189,10 @@ class Store:
         that of the session's last other row at or before it. Each session changed counts as
         edited, so only its digest, run and report pieces are worked out again.
 
+        A 'zone' row the addon sent (0.9.4 on) counts as the zone from its time on: a total from
+        healing in Mhaura after a Sortie stays in Mhaura, not the Sortie before it. One this puts
+        in (no seq) doesn't: it's where a total was sent from, not where you were.
+
         The zone it was sent with isn't thrown away: it's the only sign you left. Temenos, a minute
         in Mhaura with nothing else logged, and Temenos again would otherwise be one run. So where
         totals sent from another zone are moved, a 'zone' row (as addon 0.9.4 logs) goes in where
@@ -182,7 +202,7 @@ class Store:
         moved = self._conn.execute(
             f"SELECT id, uploader, session, seq, zone, fixed FROM (SELECT id, uploader, session, seq, zone, "
             f"(SELECT e2.zone FROM events e2 WHERE e2.uploader IS events.uploader AND e2.session IS events.session "
-            f"AND e2.kind NOT IN ({tally}, 'zone') AND e2.zone IS NOT NULL AND e2.t <= events.t "
+            f"AND e2.kind NOT IN ({tally}) AND NOT (e2.kind = 'zone' AND e2.seq IS NULL) AND e2.zone IS NOT NULL AND e2.t <= events.t "
             f"ORDER BY e2.t DESC, e2.id DESC LIMIT 1) AS fixed "
             f"FROM events WHERE id > ? AND kind IN ({tally}) AND t IS NOT NULL) WHERE fixed IS NOT NULL AND fixed IS NOT zone",
             [after_id]).fetchall()
@@ -194,6 +214,71 @@ class Store:
             for uploader, session in {(row[1], row[2]) for row in moved}:
                 self._session_edited(uploader, session)
         return len(moved)
+
+    def refix_logged_zones(self):
+        """Undoes what fix_tally_zones got wrong in sessions from addon 0.9.4 on, which log every
+        zone change ('zone' rows with a seq). It read the zone from the rows before a total but
+        skipped 'zone' rows, so healing done in Mhaura after a Sortie was moved into the Sortie,
+        and a 'zone' row put in where it was sent from, starting a run that was nothing but that.
+        In those sessions each total is put in the zone the addon said you were in at its time,
+        the rows fix_tally_zones put in (no seq) are taken out, and the session's later runs keep
+        their links and answers. Returns how many sessions changed."""
+        changed = 0
+        for uploader, session in self._conn.execute(
+                "SELECT DISTINCT uploader, session FROM events WHERE kind = 'zone' AND seq IS NOT NULL").fetchall():
+            where, key = "uploader IS ? AND session IS ?", [uploader, session]
+            rows = self._conn.execute(f"SELECT id, kind, zone, seq FROM events WHERE {where} ORDER BY t, id", key).fetchall()
+            current, moves, markers = None, [], []
+            for id_, kind, zone, seq in rows:
+                if kind in TALLY_KINDS:
+                    if current is not None and zone != current:
+                        moves.append((current, id_))
+                elif kind == "zone" and seq is None:
+                    markers.append(id_)
+                elif zone is not None:
+                    current = zone
+            if not moves and not markers:
+                continue
+            with self._writing():
+                first = self._first_rows(where, key, markers)   # {run part: its first row}, before
+                self._conn.executemany("UPDATE events SET zone = ? WHERE id = ?", moves)
+                self._conn.executemany("DELETE FROM events WHERE id = ?", [(m,) for m in markers])
+                part_of = dict(self._conn.execute(self._numbered_parts(where, "SELECT id, part FROM numbered"), key).fetchall())
+                self._renumber_runs(uploader, session, {old: part_of[row] for old, row in first.items()})
+                self._session_edited(uploader, session)
+            changed += 1
+        return changed
+
+    def _numbered_parts(self, where, select):
+        """SQL numbering a session's rows by run (`part`), as runs() does; select reads `numbered`."""
+        numbered = self._PARTS[:self._PARTS.index(", parts AS")] + " "
+        return numbered.format(where="WHERE " + where, columns="id, t, zone, uploader, session, kind") + select
+
+    def _first_rows(self, where, key, leaving):
+        """{part: id of its first row not in `leaving`} for one session's runs."""
+        first = {}
+        for id_, part in self._conn.execute(self._numbered_parts(where, "SELECT id, part FROM numbered ORDER BY t, id"), key):
+            if id_ not in leaving:
+                first.setdefault(part, id_)
+        return first
+
+    def _renumber_runs(self, uploader, session, moved):
+        """Gives a session's run links and answers their runs' new numbers. moved: {old part: new
+        part}; a run not in it is gone (nothing but a row taken out), and so are its link and
+        answers. Two runs that became one keep the first's. Call inside _writing()."""
+        for table in ("run_slugs", "answers"):
+            runs = [old for (old,) in self._conn.execute(f"SELECT DISTINCT run FROM {table} WHERE uploader = ?", [uploader])
+                    if old.partition("~")[0] == session and old.partition("~")[2].isdigit()]
+            for old in runs:
+                new = moved.get(int(old.partition("~")[2]))
+                if new is None:
+                    self._conn.execute(f"DELETE FROM {table} WHERE uploader = ? AND run = ?", [uploader, old])
+                else:   # a mark first, so no two runs ever share a number on the way
+                    self._conn.execute(f"UPDATE OR IGNORE {table} SET run = ? WHERE uploader = ? AND run = ?",
+                                       [f"{RENUMBERING}{session}~{new}", uploader, old])
+            self._conn.execute(f"DELETE FROM {table} WHERE uploader = ? AND run LIKE ?", [uploader, f"{session}~%"])
+            self._conn.execute(f"UPDATE {table} SET run = substr(run, ?) WHERE uploader = ? AND run LIKE ?",
+                               [len(RENUMBERING) + 1, uploader, f"{RENUMBERING}{session}~%"])
 
     def _zoned_markers(self, moved, tally):
         """The 'zone' rows fix_tally_zones puts in, one where each batch of moved totals was sent.
@@ -353,13 +438,13 @@ class Store:
                 clauses.append(f"{column} = ?")
                 params.append(value)
         sql = (self._PARTS.format(where="WHERE " + " AND ".join(clauses) if clauses else "",
-                                  columns="id, t, session, uploader, zone, is_me, kind, actor, job, target") +
+                                  columns="id, t, session, uploader, zone, is_me, kind, actor, job, target, target_id") +
                "SELECT session || '~' || part AS session, uploader, MAX(CASE WHEN is_me = 1 THEN actor END) AS player, "
                "MIN(t) AS start, MAX(t) AS last, SUM(CASE WHEN is_me = 1 AND kind = 'ws' THEN 1 ELSE 0 END) AS weapon_skills, "
                "SUM(CASE WHEN is_me = 1 AND kind IN ('melee', 'melee_miss') THEN 1 ELSE 0 END) AS swings, "
                "SUM(CASE WHEN is_me = 1 AND kind = 'party_heal' THEN 1 ELSE 0 END) AS heals, "
-               "SUM(CASE WHEN kind IN ('ws', 'party_melee', 'party_damage', 'party_taken', 'party_heal') THEN 1 ELSE 0 END) AS party, "
-               "GROUP_CONCAT(DISTINCT part_zone) AS zones, GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 THEN job END) AS jobs, "
+               "SUM(CASE WHEN kind IN ('ws', 'party_melee', 'party_damage', 'party_taken') THEN 1 ELSE 0 END) AS party, "
+               "COUNT(DISTINCT target_id) AS monsters, GROUP_CONCAT(DISTINCT part_zone) AS zones, GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 THEN job END) AS jobs, "
                "GROUP_CONCAT(DISTINCT CASE WHEN (is_me = 1 AND kind IN ('ws', 'melee', 'melee_miss', 'state')) "
                "OR kind IN ('ws', 'party_melee', 'party_damage') THEN target END) AS targets FROM parts GROUP BY parts.session, uploader, part "
                "HAVING MAX(is_me) = 1 ORDER BY MAX(t) DESC")

@@ -32,7 +32,7 @@ from .gearsets import gear_pdl
 from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy
 from .report import REPORT_KINDS, build_target, extend_run, prepare_run, run_overview, zone_split
-from .store import Store
+from .store import RUNS_SAVED, Store, fought
 from .variants import target_label, with_levels
 
 log = logging.getLogger("sortielog")
@@ -141,9 +141,9 @@ REPORT_TTL = 20   # seconds the run list is reused while rows keep arriving
 
 
 def runs_list(store):
-    """Every run with something to show: your swings, weapon skills or heals, or the party's damage,
-    healing or damage taken (a healer who never swings still logs the group's), newest first.
-    A run where nothing was fought isn't listed, though its link still opens it. A session's
+    """Every run with a fight in it (store.fought: your swings or weapon skills, or the party's
+    damage or damage taken, so a healer who never swings still logs the group's), newest first.
+    A run where nothing was fought (healing in town) isn't listed, though its link still opens it. A session's
     runs are saved with its row count and only worked out again when that session gets new rows.
     This is one SQL query per changed session, so the web app does it itself: SQLite does the
     work, not Python."""
@@ -155,13 +155,13 @@ def runs_list(store):
     for uploader, session, rows in store.session_sizes():
         if uploader is None or session is None:
             continue
-        key, wanted = f"{uploader}\n{session}", f"party:{rows}:{sig[1]}"   # "party": saved before runs counted the party's rows
+        key, wanted = f"{uploader}\n{session}", f"{RUNS_SAVED}:{rows}:{sig[1]}"
         entry = saved.get(key)
         if entry is None or entry[0] != wanted:
             entry = (wanted, store.runs(uploader, session))
             store.saved_put("runs", key, *entry)
             rebuilt += 1
-        found.extend(run for run in entry[1] if run.get("swings") or run.get("weapon_skills") or run.get("heals") or run.get("party"))
+        found.extend(run for run in entry[1] if fought(run))
     found.sort(key=lambda r: -(r["last"] or 0))
     if rebuilt:
         log.info("runs: worked out %d session(s) again, %d run(s) in all", rebuilt, len(found))

@@ -135,7 +135,8 @@ def test_a_run_where_you_only_healed_is_listed(tmp_path):
     heal = dict(swing(0, t=now), kind="party_heal", damage=900, crit=0, target=None, target_id=None,
                 detail="source=magic;swings=1;hits=1;best=900;seconds=0;name=Cure IV;to=Xismal")
     with TestClient(app_module.create_app(db_path=str(tmp_path / "h.db"), udp_port=0, keys={"k1": "kalali"}, tp_bonus={})) as client:
-        client.post("/ingest", json=[heal], headers={"X-Token": "k1"})
+        debuff = dict(swing(1, t=now + 1), kind="status_on", damage=None, detail="Dia III")   # a monster about
+        client.post("/ingest", json=[heal, debuff], headers={"X-Token": "k1"})
         (run,) = client.get("/api/runs").json()
         assert run["heals"] == 1 and run["swings"] == 0
 
@@ -508,6 +509,61 @@ def test_an_older_addon_zoning_out_and_back_still_makes_two_runs(tmp_path):
     # A total sent from the zone it happened in (addon 0.9.3) doesn't split anything.
     store.insert([_taken(22, 1105.5, "Temenos")], "kalali")
     assert [r["swings"] for r in _temenos_runs(store)] == [10, 10]
+    store.close()
+
+
+def _heal(seq, t, zone, session="s"):
+    return {"kind": "party_heal", "t": t, "session": session, "seq": seq, "zone": zone, "is_me": 1, "actor": "Kalali",
+            "damage": 300, "detail": "source=spell;swings=1;hits=1;best=300;seconds=0;name=Cure IV;to=Kalali"}
+
+
+def _zoned(seq, t, zone, session="s"):
+    return {"kind": "zone", "t": t, "session": session, "seq": seq, "zone": zone, "is_me": 1, "actor": "Kalali"}
+
+
+def test_healing_in_town_after_a_run_stays_in_town_and_isnt_a_run(tmp_path):
+    """Addon 0.9.4 logs each zone change. A Cure in Mhaura after Temenos is Mhaura's: it isn't
+    moved into Temenos (no zone row put in for it), and a run with only healing isn't listed."""
+    store = Store(str(tmp_path / "town.db"))
+    store.insert(_temenos(range(10), 1000.0) + [_zoned(10, 1050.0, "Mhaura")], "kalali")
+    store.insert([_heal(11, 1070.0, "Mhaura")], "kalali")
+    assert [r["zone"] for r in store.session_rows("kalali", "s") if r["kind"] == "party_heal"] == ["Mhaura"]
+    assert len(store.query(["zone"])) == 1
+    runs = sorted(store.runs(), key=lambda r: r["start"])
+    assert [(r["zones"], r["heals"]) for r in runs] == [(["Temenos"], 0), (["Mhaura"], 1)]
+    assert [r["zones"] for r in engine_module.runs_list(store)] == [["Temenos"]]
+    store.close()
+
+
+def test_town_healing_an_older_server_moved_is_put_back_once(tmp_path):
+    """What the server did before: the Cure in Mhaura went into Temenos and a zone row was put in
+    where it was sent, making Mhaura two runs. Opening the store puts it right once, and the
+    Temenos run after keeps its link and answers under its new number."""
+    path = str(tmp_path / "moved.db")
+    store = Store(path)
+    store.insert(_temenos(range(10), 1000.0) + [_zoned(10, 1050.0, "Mhaura"), _heal(11, 1070.0, "Mhaura"),
+                                                 _zoned(12, 1100.0, "Temenos")] + _temenos(range(13, 23), 1110.0), "kalali")
+    with store._writing():   # as the older server left it
+        store._conn.execute("UPDATE events SET zone = 'Temenos' WHERE kind = 'party_heal'")
+        store._conn.execute("INSERT INTO events (received, uploader, session, t, zone, kind, is_me) "
+                            "VALUES (0, 'kalali', 's', 1070.001, 'Mhaura', 'zone', 0)")
+        store._conn.execute("DELETE FROM meta WHERE key = 'logged_zones'")
+    # s~3 is the zone row alone (not yours, so not one of runs()); the Temenos after it is s~4.
+    assert [r["session"] for r in sorted(store.runs(), key=lambda r: r["start"])] == ["s~1", "s~2", "s~4"]
+    store.run_slugs("kalali", ["s~1", "s~3", "s~4"], iter(["one", "gone", "four"]).__next__)
+    store.answer_put("kalali", "s~4", "run_level", "", None, "135")
+    store.close()
+
+    store = Store(path)
+    assert [r["zone"] for r in store.session_rows("kalali", "s") if r["kind"] == "party_heal"] == ["Mhaura"]
+    runs = sorted(store.runs(), key=lambda r: r["start"])
+    assert [(r["session"], r["zones"], r["swings"]) for r in runs] == [
+        ("s~1", ["Temenos"], 10), ("s~2", ["Mhaura"], 0), ("s~3", ["Temenos"], 10)]
+    assert store.run_for_slug("one") == ("kalali", "s~1")
+    assert store.run_for_slug("four") == ("kalali", "s~3")
+    assert store.run_for_slug("gone") is None
+    assert [a["run"] for a in store.answers("kalali", "s~3")] == ["s~3"]
+    assert store.session_edits() == {("kalali", "s"): 1}
     store.close()
 
 
