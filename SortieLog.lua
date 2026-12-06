@@ -35,7 +35,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.9.6'
+_addon.version = '0.9.7'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -1029,10 +1029,14 @@ local function player_context()
     return { job = job, buffs = table.concat(buffs, ';') }
 end
 
-local function zone_name()
-    local info = windower.ffxi.get_info()
-    local zone = info and res.zones[info.zone]
-    return zone and zone.en or (info and tostring(info.zone)) or ''
+-- A zone's name. Sortie's Outer Ra'Kaznar shards ([U1], [U2], [U3]) are one place, named as
+-- one, "Outer Ra'Kaznar [U]", as the server stores them, so a monster isn't split by its shard.
+-- id: a zone's id (the current zone if nil). (Not a local of its own: the main chunk is at Lua's limit.)
+local function zone_name(id)
+    local info = not id and windower.ffxi.get_info()
+    id = id or (info and info.zone)
+    local zone = id and res.zones[id]
+    return zone and (zone.en:gsub(' %[U%d%]$', ' [U]')) or (id and tostring(id)) or ''
 end
 
 -------------------------------------------------------------------------------
@@ -2564,8 +2568,7 @@ windower.register_event('zone change', function(new_id)
     pcall(function()
         local player = windower.ffxi.get_player()
         local row = base_row('zone', state.me_id, player and player.name or '', nil)
-        local zone = new_id and res.zones[new_id]
-        if zone then row.zone = zone.en end
+        if new_id and res.zones[new_id] then row.zone = zone_name(new_id) end
         emit(row)
     end)
     state.mob_tags, state.auras, state.geo, state.recent_ja = {}, {}, {}, {}

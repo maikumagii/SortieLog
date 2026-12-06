@@ -567,6 +567,42 @@ def test_town_healing_an_older_server_moved_is_put_back_once(tmp_path):
     store.close()
 
 
+def _sortie(seqs, start, zone, session="s"):
+    return [dict(swing(i, t=start + n), session=session, zone=zone, target="Ghatjot", target_id=9)
+            for n, i in enumerate(seqs)]
+
+
+def test_sortie_shards_are_one_zone(tmp_path):
+    """Outer Ra'Kaznar [U2] and [U3] are the same place: a monster fought in both is one monster,
+    not "Ghatjot @ Outer Ra'Kaznar [U2]" and "@ [U3]". The open field keeps its own name."""
+    store = Store(str(tmp_path / "shards.db"))
+    store.insert(_sortie(range(5), 1000.0, "Outer Ra'Kaznar [U2]") + [_zoned(5, 1100.0, "Outer Ra'Kaznar [U3]")]
+                 + _sortie(range(6, 11), 1110.0, "Outer Ra'Kaznar [U3]")
+                 + [dict(swing(20, t=3000.0), session="f", zone="Outer Ra'Kaznar")], "kalali")
+    assert {r["zone"] for r in store.session_rows("kalali", "s")} == {"Outer Ra'Kaznar [U]"}
+    assert {r["zone"] for r in store.session_rows("kalali", "f")} == {"Outer Ra'Kaznar"}
+    assert [r["swings"] for r in sorted(store.runs(session="s"), key=lambda r: r["start"])] == [5, 5]
+    store.close()
+
+
+def test_shards_stored_before_are_joined_once_and_still_split_runs(tmp_path):
+    """Rows stored with their shard become the one zone when the store opens. An older addon
+    logged no zone change, so where it went from [U2] to [U3] a zone row goes in: still two runs."""
+    path = str(tmp_path / "joined.db")
+    store = Store(path)
+    store.insert(_sortie(range(5), 1000.0, "Outer Ra'Kaznar [U2]") + _sortie(range(5, 10), 1100.0, "Outer Ra'Kaznar [U3]"), "kalali")
+    with store._writing():   # as an older server stored them
+        store._conn.execute("UPDATE events SET zone = 'Outer Ra''Kaznar [U3]' WHERE t >= 1100")
+        store._conn.execute("UPDATE events SET zone = 'Outer Ra''Kaznar [U2]' WHERE t < 1100")
+        store._conn.execute("DELETE FROM meta WHERE key = 'whole_zones'")
+    store.close()
+    store = Store(path)
+    assert {r["zone"] for r in store.session_rows("kalali", "s")} == {"Outer Ra'Kaznar [U]"}
+    assert [r["swings"] for r in sorted(store.runs(session="s"), key=lambda r: r["start"])] == [5, 5]
+    assert len(store.query(["zone"])) == 1
+    store.close()
+
+
 def test_an_admin_can_split_a_run_that_is_really_two(tmp_path):
     """A run stored with nothing to say you zoned out and back (addon 0.9.3, or before this was
     fixed) is split at its pause. Later runs keep their links and answers."""

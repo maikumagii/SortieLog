@@ -72,7 +72,7 @@ def test_the_server_takes_compact_uploads_and_serves_the_ruleset(tmp_path):
         stored = client.get("/api/events", params={"session": "20261129-010203", "kind": "ws"}).json()
         mine = next(r for r in stored if r["is_me"])
         assert (mine["ws"], mine["damage"], mine["tp"], mine["attack"], mine["main_weapon"], mine["zone"]) == (
-            "Rudra's Storm", 48211, 1840, 2100, "Mandau", "Outer Ra'Kaznar [U2]")
+            "Rudra's Storm", 48211, 1840, 2100, "Mandau", "Outer Ra'Kaznar [U]")   # its shard taken off
 
 
 def test_the_server_passes_on_the_newest_addon_for_slog_update(tmp_path, monkeypatch):

@@ -577,6 +577,10 @@ to fill up.
   Defense Boost from an Apollyon Crawler's Cocoon. Hits made while its DEF was raised (Defense
   Boost, Protect) are left out of its DEF fit, and swings under Evasion Boost out of its Evasion
   fit; otherwise the base reads as the boosted value.
+- **Sortie's shards are one zone:** Outer Ra'Kaznar [U1], [U2] and [U3] are copies of the same
+  place, so their rows are stored as "Outer Ra'Kaznar [U]" (the addon names it so from 0.9.7) and
+  a monster isn't split by the shard you fought it in. Going from one shard to another still
+  starts a new run. Plain "Outer Ra'Kaznar", the open field, stays a zone of its own.
 - **Debuff land rates:** for each target and party action, how often it landed, was resisted,
   had no effect or missed, from the game's result message for each cast.
 - **When a fit runs.** A fit is made once there's enough for a good estimate, then checked

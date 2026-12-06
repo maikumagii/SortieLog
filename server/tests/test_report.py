@@ -203,7 +203,7 @@ def test_a_zone_change_starts_a_new_run(tmp_path):
         client.post("/ingest", json=rows, headers={"X-Token": "k1"})
         runs = client.get("/api/runs", params={"uploader": "kalali"}).json()
         assert [(r["session"], r["swings"], r["zones"]) for r in runs] == [
-            ("s~3", 5, ["Outer Ra'Kaznar [U2]"]), ("s~2", 4, ["Kamihr Drifts"]), ("s~1", 6, ["Outer Ra'Kaznar [U2]"])]
+            ("s~3", 5, ["Outer Ra'Kaznar [U]"]), ("s~2", 4, ["Kamihr Drifts"]), ("s~1", 6, ["Outer Ra'Kaznar [U]"])]
         assert client.get("/api/players").json()[0]["runs"] == 3
         middle = client.get("/api/report", params={"uploader": "kalali", "session": "s~2"}).json()
         assert middle["zones"] == ["Kamihr Drifts"] and [t["target"] for t in middle["targets"]] == ["Snowpelt Rabbit"]

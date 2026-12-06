@@ -28,7 +28,7 @@ EVENTS = [
                 r"^Disjoined (Mithra|Elvaan|Galka|Tarutaru|Hume)$", r"^Aurix$"]},
     # Sortie: eight sectors, each with its own name prefix, one minor NM that roams and one major
     # NM behind a gate. The mini-Naakuals of the basement carry no prefix and go by time.
-    {"name": "Sortie", "zone": r"^Outer Ra'Kaznar \[U\d\]$",
+    {"name": "Sortie", "zone": r"^Outer Ra'Kaznar \[U\d?\]$",
      "sections": [("Sector A", [r"^Abject\b", r"^Ghatjot$"]), ("Sector B", [r"^Biune\b", r"^Leshonn$"]),
                   ("Sector C", [r"^Cachaemic\b", r"^Skomora$"]), ("Sector D", [r"^Demisang\b", r"^Degei$"]),
                   ("Sector E", [r"^Esurient\b", r"^Dhartok$"]), ("Sector F", [r"^Fetid\b", r"^Gartell$"]),

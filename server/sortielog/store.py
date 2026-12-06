@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -20,6 +21,17 @@ def _sql_type(column):
 
 # The addon's running totals: each is one row sent up to 30 s after its last hit (see _PARTS).
 TALLY_KINDS = frozenset({"party_melee", "party_damage", "party_taken", "party_heal"})
+# Sortie's Outer Ra'Kaznar comes in shards, [U1], [U2], [U3]: the same place and monsters, a
+# copy opened when it's busy. Stored as one zone, "Outer Ra'Kaznar [U]", so a monster isn't split
+# by the shard it was fought in. (Plain "Outer Ra'Kaznar" is the open field: another zone.)
+SHARD = re.compile(r" \[U\d\]$")
+
+
+def whole_zone(zone):
+    """A zone's name with its shard taken off: "Outer Ra'Kaznar [U2]" -> "Outer Ra'Kaznar [U]"."""
+    return SHARD.sub(" [U]", zone) if isinstance(zone, str) else zone
+
+
 # How a session's runs are saved (engine.runs_list): bumped when what store.runs counts changes.
 RUNS_SAVED = "fought"
 RENUMBERING = "renumbering:"   # a run id's mark while a session's runs are numbered again
@@ -119,6 +131,11 @@ class Store:
             self.refix_logged_zones()
             with self._writing():
                 self._conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('logged_zones', 1)")
+        # Rows stored with their shard ("Outer Ra'Kaznar [U2]"): one zone, once.
+        if self._conn.execute("SELECT 1 FROM meta WHERE key = 'whole_zones'").fetchone() is None:
+            self.join_shards()
+            with self._writing():
+                self._conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('whole_zones', 1)")
         self.rejected = 0
         self._foods = self._items = None
         self._foods_read = self._items_read = 0.0
@@ -159,7 +176,8 @@ class Store:
                 raise
 
     def insert(self, rows, uploader):
-        rows = [r for r in rows if r.get("kind")]
+        rows = [dict(r, zone=whole_zone(r["zone"])) if SHARD.search(str(r.get("zone") or "")) else r
+                for r in rows if r.get("kind")]
         if not rows:
             return 0
         names = ", ".join(["received", "uploader"] + [f'"{c}"' for c in COLUMNS])
@@ -247,6 +265,34 @@ class Store:
                 self._renumber_runs(uploader, session, {old: part_of[row] for old, row in first.items()})
                 self._session_edited(uploader, session)
             changed += 1
+        return changed
+
+    def join_shards(self):
+        """Stores every shard's rows under the one zone (see whole_zone). Going from one shard to
+        another was a zone change, and so a new run: an addon from 0.9.4 on logged it ('zone'
+        rows), and for older ones a 'zone' row is put in where it happened, so those stay two runs.
+        Returns how many sessions changed."""
+        sessions = self._conn.execute("SELECT DISTINCT uploader, session FROM events WHERE zone LIKE '% [U_]'").fetchall()
+        changed = 0
+        with self._writing():
+            for uploader, session in sessions:
+                rows = self._conn.execute("SELECT id, t, kind, zone FROM events WHERE uploader IS ? AND session IS ? "
+                                          "ORDER BY t, id", [uploader, session]).fetchall()
+                last, marks = None, []
+                for _, t, kind, zone in rows:
+                    if kind in TALLY_KINDS or zone is None:
+                        continue
+                    if kind != "zone" and last is not None and t is not None and SHARD.search(zone) \
+                            and SHARD.search(last) and zone != last:
+                        marks.append((time.time(), uploader, session, t - 0.001, whole_zone(zone)))
+                    last = zone
+                self._conn.executemany("INSERT INTO events (received, uploader, session, t, zone, kind, is_me) "
+                                       "VALUES (?, ?, ?, ?, ?, 'zone', 0)", marks)
+                for zone in {z for *_, z in rows if z and SHARD.search(z)}:
+                    self._conn.execute("UPDATE events SET zone = ? WHERE uploader IS ? AND session IS ? AND zone = ?",
+                                       [whole_zone(zone), uploader, session, zone])
+                self._session_edited(uploader, session)
+                changed += 1
         return changed
 
     def _numbered_parts(self, where, select):
