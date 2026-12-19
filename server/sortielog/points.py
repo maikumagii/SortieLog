@@ -1,6 +1,6 @@
 """Points earned in a run (experience, capacity, exemplar, limit) and how fast they came.
 
-The addon (0.9.8) logs a 'points' row each time you gain some: the amount in 'damage', the kind
+The addon (0.9.9) logs a 'points' row each time you gain some: the amount in 'damage', the kind
 ('xp', 'lp', 'cp' or 'ep', from the ruleset's 'map points') in 'detail'. Only one kind matters at
 a time: whoever is earning EP doesn't care about the CP or XP that comes with it, and CP beats
 XP. So a run shows the best kind it earned and nothing else.

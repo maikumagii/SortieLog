@@ -35,7 +35,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.9.8'
+_addon.version = '0.9.9'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -1947,26 +1947,32 @@ function levels.check(mob)
 end
 
 -- Points you earn from a kill (experience, limit, capacity, exemplar), by message id. The ruleset
--- ('map points') says which ids are which, so a missing or wrong id needs no new addon. One
--- 'points' row per gain, with the amount in 'damage' and the kind in 'detail'; the site works
--- out the rates.
+-- ('map points') says which ids are which, so a missing or wrong id needs no new addon. They
+-- come in their own packet (0x02D, read where incoming packets are handled), not as action
+-- messages. One 'points' row per gain, with the amount in 'damage' and the kind in 'detail';
+-- the site works out the rates.
 -- (Kept on the rules table: this file is at Lua's limit of 200 top-level locals.)
 rules.points = bind_rule('maps:points', { [8] = 'xp', [105] = 'xp', [253] = 'xp', [371] = 'lp', [372] = 'lp',
                                           [718] = 'cp', [735] = 'cp', [809] = 'ep', [810] = 'ep' })
 
+-- 0x02D: who (bytes 5-8), the other party (9-12), the amount (Param 1, 17-20), the message (25-26).
+rules.points_packet = function(data)
+    if #data < 26 then return end
+    local function u32(at) return data:byte(at) + data:byte(at + 1) * 0x100 + data:byte(at + 2) * 0x10000 + data:byte(at + 3) * 0x1000000 end
+    local message_id = (data:byte(25) + data:byte(26) * 0x100) % 1024
+    local points = rules.points[message_id]
+    if not points then return end
+    local player = windower.ffxi.get_player()
+    local amount = u32(17)
+    if not player or (u32(5) ~= player.id and u32(9) ~= player.id) or amount <= 0 then return end   -- only your own
+    state.me_id = player.id
+    local row = base_row('points', player.id, player.name, nil)
+    row.damage, row.msg, row.detail = amount, message_id, points
+    emit(row)
+end
+
 local function handle_action_message(actor_id, target_id, message_id, param_1)
     message_id = message_id % 0x8000   -- the top bit is a flag, not part of the number
-    local points = rules.points[message_id]
-    if points then
-        local player = windower.ffxi.get_player()
-        if player and target_id == player.id and param_1 and param_1 > 0 then   -- only your own
-            state.me_id = player.id
-            local row = base_row('points', player.id, player.name, nil)
-            row.damage, row.msg, row.detail = param_1, message_id, points
-            emit(row)
-        end
-        return
-    end
     if MSG_DEFEAT[message_id] then
         state.mob_tags[target_id] = nil
         state.ws_history[target_id] = nil
@@ -2560,6 +2566,9 @@ end)
 windower.register_event('incoming chunk', function(id, data)
     if id == 0x061 then
         local ok, err = pcall(handle_char_stats, data)
+        if not ok then report_error(err) end
+    elseif id == 0x02D then      -- experience, capacity, exemplar or limit points
+        local ok, err = pcall(rules.points_packet, data)
         if not ok then report_error(err) end
     elseif id == 0x029 then
         local read, err = pcall(levels.packet, data)
