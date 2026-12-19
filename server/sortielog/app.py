@@ -36,6 +36,7 @@ from .engine import (FULL, REPORT_TTL, Inline, Results, Settings, bench_sig, mon
 from .families import DAMAGE_TYPES, damage_type
 from .gearsets import gear_sets
 from .model import infer_cast_debuffs
+from .points import summarize as summarize_points
 from .admin import set_level
 from .answers import SAID_BY_UPLOADER, level_readings, run_answers, stated_roll
 from .variants import target_label
@@ -815,7 +816,8 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         result = full_result(store)
         overview, wait = overview_answer(store, uploader, session)
         overview = with_damage_types(store, overview) if overview else {"monsters": [], "rows": None}
-        return dict(overview, building=wait, status="fitting" if result is None else "ok", fitting=fit_status(store))
+        points = summarize_points(store.run_rows(["points"], uploader, session))   # read fresh: cheap, and live runs move
+        return dict(overview, points=points, building=wait, status="fitting" if result is None else "ok", fitting=fit_status(store))
 
     def run_entries(store, uploader, session):
         """(overview, every monster card, still building) for a run, from its saved pieces."""

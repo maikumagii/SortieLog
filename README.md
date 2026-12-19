@@ -581,6 +581,12 @@ to fill up.
   place, so their rows are stored as "Outer Ra'Kaznar [U]" (the addon names it so from 0.9.7) and
   a monster isn't split by the shard you fought it in. Going from one shard to another still
   starts a new run. Plain "Outer Ra'Kaznar", the open field, stays a zone of its own.
+- **Points per hour:** with addon 0.9.8, each experience, capacity, exemplar or limit point gain
+  is logged, and a run shows the best kind it earned (EP, then CP, then XP): the run's total, the
+  rate over the last hour (or the whole run, if shorter) and the rate of the newest kill. Rates
+  count the time between kills, downtime included: a 20 s fight 30 s after the last kill counts
+  as 30 s. Which game messages count is in the ruleset (`map points`), so a missed one is a rules
+  fix, not a new addon.
 - **Debuff land rates:** for each target and party action, how often it landed, was resisted,
   had no effect or missed, from the game's result message for each cast.
 - **When a fit runs.** A fit is made once there's enough for a good estimate, then checked

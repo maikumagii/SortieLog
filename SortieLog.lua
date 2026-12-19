@@ -35,7 +35,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.9.7'
+_addon.version = '0.9.8'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -1946,8 +1946,27 @@ function levels.check(mob)
     windower.send_command('input /check <t>')
 end
 
+-- Points you earn from a kill (experience, limit, capacity, exemplar), by message id. The ruleset
+-- ('map points') says which ids are which, so a missing or wrong id needs no new addon. One
+-- 'points' row per gain, with the amount in 'damage' and the kind in 'detail'; the site works
+-- out the rates.
+-- (Kept on the rules table: this file is at Lua's limit of 200 top-level locals.)
+rules.points = bind_rule('maps:points', { [8] = 'xp', [105] = 'xp', [253] = 'xp', [371] = 'lp', [372] = 'lp',
+                                          [718] = 'cp', [735] = 'cp', [809] = 'ep', [810] = 'ep' })
+
 local function handle_action_message(actor_id, target_id, message_id, param_1)
     message_id = message_id % 0x8000   -- the top bit is a flag, not part of the number
+    local points = rules.points[message_id]
+    if points then
+        local player = windower.ffxi.get_player()
+        if player and target_id == player.id and param_1 and param_1 > 0 then   -- only your own
+            state.me_id = player.id
+            local row = base_row('points', player.id, player.name, nil)
+            row.damage, row.msg, row.detail = param_1, message_id, points
+            emit(row)
+        end
+        return
+    end
     if MSG_DEFEAT[message_id] then
         state.mob_tags[target_id] = nil
         state.ws_history[target_id] = nil

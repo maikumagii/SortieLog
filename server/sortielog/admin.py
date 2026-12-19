@@ -109,7 +109,7 @@ def find_run(store, run):
 
 SPLIT_GAP = 60      # pauses shorter than this aren't listed as places a run might split
 SUSPECT_GAP = 120   # a run with a pause this long is listed as maybe two (see --min-pause)
-GAP_KINDS = TARGET_KINDS + ["food", "gearset", "item", "mob_level", "note", "flag"]
+GAP_KINDS = TARGET_KINDS + ["food", "gearset", "item", "mob_level", "note", "flag", "points"]
 
 
 def run_gaps(store, uploader, run_id, count=8, least=SPLIT_GAP):

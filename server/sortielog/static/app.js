@@ -839,6 +839,24 @@ function foodLine(foods) {
   }).join("")}</div>`;
 }
 
+// Points earned in the run (the best kind it earned: EP, then CP, then XP), with rates that
+// count the time between kills, not just the fights.
+function pointsCard(p) {
+  if (!p) return "";
+  const short = { ep: "EP", cp: "CP", xp: "XP", lp: "LP" }[p.kind] || p.kind.toUpperCase();
+  const stat = (value, label) => `<div class="stat"><span class="v num">${value}</span><span class="muted small">${label}</span></div>`;
+  const rate = (r) => (r ? `${compact(r.per_hour)}/hr` : "?");
+  const span = p.stable && p.stable.seconds >= 3599 ? "last hour" : "whole run";
+  const secs = (v) => (v < 90 ? `${num(v)} s` : duration(v));
+  const current = p.current ? `now · ${num(p.current.points)} ${short}, ${secs(p.current.seconds)} after the kill before` : "now · needs a second kill";
+  return `<div class="card"><h3>${esc(p.name)}</h3><div class="stats">
+      ${stat(num(p.total), `${short} this run · ${num(p.kills)} kill${p.kills === 1 ? "" : "s"}`)}
+      ${stat(rate(p.stable), `${short}/hr over the ${span}`)}
+      ${stat(rate(p.current), current)}
+      ${p.kill_seconds != null ? stat(secs(p.kill_seconds), "typical time between kills") : ""}</div>
+    <p class="muted small" style="margin:0">Rates count the time between kills, downtime included, not just time spent fighting.</p></div>`;
+}
+
 // The questions a run couldn't answer from its logs. Answers are the uploader's word: each says
 // whether the logs have borne it out since (by results, or by that player's own logged gear).
 const ANSWER_STATES = { verified_gear: ["good", "Verified by Gear"], verified_results: ["good", "Verified by Results"],
@@ -875,7 +893,7 @@ async function runPage(token, slug) {
   view.innerHTML = `<p class="row"><a class="link" href="#/">‹ Runs</a><span class="spacer"></span>
       <button class="button small" data-copy="${esc(location.href)}" title="Anyone with this link can open the run">Copy Link</button></p>
     <h1 id="r-title">Run</h1><div class="muted" id="r-sub">${progressLine({ state: "loading" }, "Loading the run")}</div><div id="r-food"></div>
-    <div class="list" style="margin-top:1rem"><div id="r-group"></div><div id="r-ask"></div><div id="r-top"></div>
+    <div class="list" style="margin-top:1rem"><div id="r-points"></div><div id="r-group"></div><div id="r-ask"></div><div id="r-top"></div>
       <div class="row" id="r-order-row" hidden><span class="muted small" id="r-order-text"></span><span class="spacer"></span>
         <button class="button small icon" id="r-order" aria-label="Reverse the order of the monsters" title="Reverse the order">⇅</button></div>
       <div class="list" id="r-monsters"></div></div>
@@ -1085,6 +1103,8 @@ async function runPage(token, slug) {
     head(overview.zones, overview.player, overview.job, overview.start, overview.end);
     const food = foodLine(overview.food);
     if ($("r-food").innerHTML !== food) $("r-food").innerHTML = food;
+    const points = pointsCard(overview.points);
+    if ($("r-points").innerHTML !== points) $("r-points").innerHTML = points;
     fightData = { group: overview.group, fights: overview.fights || {} };
     loadAnswers();
     drawGroupCard(overview.group, overview.support, overview.sets);

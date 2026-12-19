@@ -1,5 +1,5 @@
-rules	8
-addon	0.9.7	0.7.0
+rules	9
+addon	0.9.8	0.7.0
 num	tally_seconds	30
 set	damage	1,2,67,77,110,157,185,187,197,227,252,264,265,274,281,317,352,353,379,413,522,576,577,648,650,736,747,748,749,802,803
 set	added_damage	161,163,229
@@ -14,6 +14,7 @@ map	ja_seconds	Saboteur=60;Bolster=180;Blaze of Glory=60;Entrust=60;Ecliptic Att
 map	dot_seconds	Dia=60;Dia II=120;Dia III=180;Diaga=60
 map	def_down	Dia=-10.15625;Dia II=-15.234375;Dia III=-20.3125;Diaga=-10.15625;Light Shot=-2.734375;Box Step lv1=-5;Box Step lv2=-7;Box Step lv3=-9;Box Step lv4=-11;Box Step lv5=-13;Box Step lv6=-15;Box Step lv7=-17;Box Step lv8=-19;Box Step lv9=-21;Box Step lv10=-23
 map	gear_text	pdl=Physical damage limit ?%+(%d+)%%
+map	points	8=xp;105=xp;253=xp;371=lp;372=lp;718=cp;735=cp;809=ep;810=ep
 names	gear_conditions	Aftermath;Domain Invasion;Besieged;Pet;Automaton;Avatar;Wyvern;Luopan;Latent effect;Campaign;Dynamis;Reives
 context	zone	flags	job	buffs	attack	accuracy	acc_sub	weapon	main_weapon	main_dmg	sub_weapon	sub_dmg	gear
 record	1	melee	t	seq	actor_id	target_id	target_hpp	damage	crit	hand	msg	tp	mob_status
@@ -36,3 +37,4 @@ record	17	gearset	t	seq	actor_id	detail
 record	18	item	t	seq	actor_id	detail
 record	19	mob_level	t	seq	actor_id	target_id	target_hpp	detail
 record	20	zone	t	seq	actor_id
+record	21	points	t	seq	actor_id	damage	msg	detail
