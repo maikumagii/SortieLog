@@ -504,12 +504,17 @@ to fill up.
 - **DEF:** each non-crit main-hand hit is modeled as *base damage × pDIF(Attack ÷ DEF) ×
   randomizer*, using BG-Wiki's pDIF bounds, each hit's own Attack, and DEF = base DEF × the
   effect of each DEF-relevant debuff up at that hit. The fit also learns how often hits did
-  ×2 or ×3 damage (relic-style "occasionally deals double damage"). It reports:
+  ×2 or ×3 damage (relic-style "occasionally deals double damage"), up to half of them. It reports:
   - **Base DEF** with a 90% range and the chance it's within ±5%.
-  - **Each debuff's measured effect**, for example "Box Step lv6: −14%". Until Dia or Light
-    Shot has been measured on a monster, the advice uses their fixed DEF Down from bg-wiki
-    (Dia and Diaga 104/1024, Dia II 156/1024, Dia III 208/1024; Light Shot adds 28/1024 to a
-    Dia that's up) and says so. These are the `def_down` map in the ruleset, so the HUD uses the same numbers.
+  - **Each debuff's measured effect**, for example "Box Step lv6: −14%". Dia and Light Shot
+    aren't measured: they're held at their fixed DEF Down from bg-wiki (Dia and Diaga 104/1024,
+    Dia II 156/1024, Dia III 208/1024; Light Shot adds 28/1024 to a Dia that's up), so base DEF
+    is always the DEF without Dia. These are the `def_down` map in the ruleset, so the HUD uses
+    the same numbers.
+  - **Whether the fit can be trusted.** One that doesn't match its own hits, takes about half of
+    them as multiplied, or needs a base damage at the edge of what the weapon allows is never
+    marked verified, and isn't used while another weapon's fit is sound. It's tried again once
+    there are twice the hits.
   - **Right now:** DEF under the debuffs at your latest hit, your Attack, the Attack ÷ DEF
     ratio, its pDIF range, and the Attack you'd need for the pDIF cap.
 - **Weapon DMG:** some damage spreads fit two different ratios equally well, and knowing the
@@ -526,8 +531,8 @@ to fill up.
   similar are ignored), within 10 minutes. The dashboard shows how many were filled.
 - **Only relevant debuffs count:** for DEF, Dia, Box Step, Frailty, Defense Down, Angon,
   Armor Break, Swooping Frenzy, Light Shot and similar; for EVA, Distract, Quick Step, Torpor,
-  Evasion Down and Feint. Sleep, Malaise and the like are ignored. A debuff up for 95% or
-  more of hits is folded into the base (shown under Notes). One seen on fewer than 10 hits is
+  Evasion Down and Feint. Sleep, Malaise and the like are ignored. A debuff other than Dia
+  up for 95% or more of hits is folded into the base (shown under Notes). One seen on fewer than 10 hits is
   left out, along with its hits, until there's more data.
 - **Fight segments:** each combination of debuffs is checked against the fit. *Fits* means
   the data agrees. *Doesn't fit* points to something the addon didn't see: an unlogged

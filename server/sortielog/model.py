@@ -13,8 +13,10 @@ EVA: each main- or off-hand swing hits with probability
     clamp(75 + (ACC - EVA) / 2 - 2 x levels, 20, cap)
 with ACC the hand's measured Accuracy and EVA = baseEVA + each EVA-relevant debuff's offset.
 
-Debuffs that can't change DEF (or EVA) are ignored by that fit; debuffs up for nearly every
-hit are folded into the base; rare ones are left out (with their hits) until there's data.
+Dia's DEF Down is fixed by the game, so it's held at its known rate instead of fitted, and the
+base DEF is always the one without Dia. Debuffs that can't change DEF (or EVA) are ignored by
+that fit; other debuffs up for nearly every hit are folded into the base; rare ones are left
+out (with their hits) until there's data.
 Each fight segment is checked against the fit, so data that doesn't match stands out.
 """
 
@@ -29,6 +31,7 @@ from collections import Counter, defaultdict
 
 from .aggregate import chi2_p
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS, damage_taken, pdif_bounds
+from .rules import RULES
 from .schema import split_list
 
 Z90 = 1.645
@@ -284,10 +287,47 @@ def _bounds(w):
 MULTIPLIERS = (1.0, 2.0, 3.0)
 
 
+# The most hits, x2 and x3 together, a fit may take as multiplied. Nothing in the game doubles
+# most hits, but "nearly every hit was doubled, off half the base damage" looks much like the
+# truth to the likelihood, and it put real Locus Dire Bat fits at 1,700-2,600 DEF instead of 1,320.
+MAX_MULTIPLIED = 0.5
+
+
 def _mix(theta_a2, theta_a3):
-    weights = (1.0, math.exp(theta_a2), math.exp(theta_a3))
-    total = sum(weights)
-    return [w / total for w in weights]
+    """Shares of x1, x2 and x3 hits, x2 and x3 together under MAX_MULTIPLIED."""
+    top = max(theta_a2, theta_a3, 0.0)   # taken out of every term, so no exp can overflow
+    one, two, three = math.exp(-top), math.exp(theta_a2 - top), math.exp(theta_a3 - top)
+    scale = MAX_MULTIPLIED / (one + two + three)
+    return [1 - scale * (two + three), scale * two, scale * three]
+
+
+# Dia's DEF Down, as shares of DEF, from the ruleset the advice and the addon's HUD use too.
+_DEF_DOWN = {tag: -float(pct) / 100 for tag, pct in RULES["maps"]["def_down"].items()}
+DIA_DOWN = {tag: _DEF_DOWN[tag] for tag in ("Dia", "Dia II", "Dia III", "Diaga")}
+LIGHT_SHOT_DOWN = _DEF_DOWN["Light Shot"]
+
+
+def held_dia(tags):
+    """(the tags left to fit, what Dia multiplies DEF by). The strongest Dia counts, and Light
+    Shot adds to it: DEF x (1 - dia - shot). With no Dia up, Light Shot does nothing."""
+    names = {tag: tag.split("+")[0] for tag in tags}
+    dia = max((DIA_DOWN[name] for name in names.values() if name in DIA_DOWN), default=0.0)
+    if dia and "Light Shot" in names.values():
+        dia += LIGHT_SHOT_DOWN
+    return frozenset(tag for tag, name in names.items() if name not in DIA_DOWN and name != "Light Shot"), 1 - dia
+
+
+def _known_effects(fit):
+    """({tag: what it multiplies DEF by}, split) for a DEF fit. split(tags) gives the tags to look
+    up there and the multiplier held for the rest. Fits stored before Dia was held have it among
+    their own effects, or folded into their base."""
+    folded = set(fit.get("folded") or [])
+    effects = {e["tag"]: 1 + e["pct"] / 100 for e in fit.get("effects") or [] if not e.get("held")}
+
+    def split(tags):
+        tags, held = held_dia(tags) if fit.get("dia_held") else (tags, 1.0)
+        return set(tags) - folded, held
+    return effects, split
 
 
 MAX_EXCLUDED_SEGMENTS = 3
@@ -305,6 +345,9 @@ TYPE_BASE_RANGE = {
     "Great Axe": (140, 420), "Polearm": (140, 400), "Scythe": (140, 420), "Staff": (90, 330),
 }
 EFFECT_FLOOR = math.log(0.35)   # no DEF-down combination from one tag cuts more than this
+
+
+FSTR_EDGE = 1.5   # a fitted fSTR this close to the end of its range is held there, not measured
 
 
 def fstr_range(weapon_dmg):
@@ -332,7 +375,7 @@ def fit_defense_one(samples, level_diff=0, weapon=None, report=None):
     """Fits, then refits without the worst segment that doesn't fit (up to 3 times), so one
     segment with an unseen debuff can't drag the base and make good segments look bad.
     report(text, fraction) is called as it goes, for progress display."""
-    excluded = []
+    everything, excluded = samples, []
     say = (lambda text: (lambda f: report(text, f))) if report else (lambda text: None)
     fit = _fit_defense_core(samples, level_diff, weapon, say("fitting"))
     for _ in range(MAX_EXCLUDED_SEGMENTS):
@@ -368,7 +411,30 @@ def fit_defense_one(samples, level_diff=0, weapon=None, report=None):
     if fit.get("status") == "estimate":
         fit["contexts"] = fit["contexts"] + excluded
         fit["excluded_hits"] = sum(c["n"] for c in excluded)
+        fit["own_check"] = verify_defense(fit, everything, level_diff)
+        fit["poor"] = poor_fit(fit)
     return fit
+
+
+def poor_fit(fit):
+    """Why a DEF estimate can't be trusted however well later hits agree with it, or None. Hits
+    from the same weapon share the same mistake, so checking against more of them doesn't show it."""
+    if fit.get("status") != "estimate":
+        return None
+    multiplied = (fit.get("double_damage_pct") or 0) + (fit.get("triple_damage_pct") or 0)
+    if multiplied > 98 * MAX_MULTIPLIED:
+        return "it takes too many hits as doubled or tripled"
+    if fit.get("fstr") is not None and fit.get("fstr_range"):
+        low, high = fit["fstr_range"]
+        if fit["fstr"] > high - FSTR_EDGE or fit["fstr"] < low + FSTR_EDGE:
+            return "its base damage is at the edge of what the weapon allows"
+    elif fit.get("base_range") and fit.get("base_damage"):
+        low, high = fit["base_range"]
+        if not low * 1.01 < fit["base_damage"] < high / 1.01:
+            return "its base damage is at the edge of what the weapon allows"
+    if fit.get("own_check") and not fit["own_check"]["ok"]:
+        return "it doesn't match the hits it was made from"
+    return None
 
 
 ANOMALY_MIN = 20          # hits (or swings) a group needs to be tested
@@ -456,15 +522,16 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
     With every hit's weapon DMG known, base damage per hit is DMG + fSTR (one fitted fSTR), so
     weapon swaps are handled. Otherwise one base damage is fitted, held to the weapon type's
     plausible range."""
-    kept, folded, params, dropped = _select_tags(samples, lambda s: s["tags"])
+    kept, folded, params, dropped = _select_tags(samples, lambda s: held_dia(s["tags"])[0])
     if len(kept) < MIN_DEF_HITS:
         return {"status": "need more hits", "n": len(kept), "dropped": dropped, "folded": folded}
     use_dmg = all(s.get("dmg") for s in kept)
     b_range = None if use_dmg else TYPE_BASE_RANGE.get(weapon)
     correction = 0.05 * level_diff
     index = {t: i for i, t in enumerate(params)}
-    data = [(s["damage"], s["attack"], [index[t] for t in s["tags"] if t in index], s.get("dmg") or 0.0)
-            for s in kept]
+    # Attack over what Dia leaves of DEF: the ratio comes out the same as lowering DEF would make it.
+    data = [(s["damage"], s["attack"] / held_dia(s["tags"])[1], [index[t] for t in s["tags"] if t in index],
+             s.get("dmg") or 0.0) for s in kept]
     uniform = OUTLIER_SHARE / (max(d[0] for d in data) * 1.3)
     min_dmg = min(d[3] for d in data)
     dmgs = sorted(d[3] for d in data)
@@ -491,7 +558,7 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
         total = 0.0
         # Every tag fitted here lowers DEF, so an effect can't raise it (or cut more than ~65%).
         # Without this, a debuff that's up for nearly the whole fight trades off against the base
-        # DEF and the search can settle on nonsense like "Dia II raises DEF 80%".
+        # DEF and the search can settle on nonsense like "Box Step raises DEF 80%".
         for k in range(n_tags):
             effect = theta[2 + k]
             if effect > 0:
@@ -638,13 +705,19 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
             "low": (math.exp(theta - Z90 * se_k) - 1) * 100 if se_k else None,
             "high": (math.exp(theta + Z90 * se_k) - 1) * 100 if se_k else None,
         })
+    # Dia's fixed rates are listed with the rest, marked as held.
+    seen = Counter(t for s in kept for t in s["tags"] - held_dia(s["tags"])[0])
+    for tag, count in sorted(seen.items()):
+        pct = -100 * _DEF_DOWN[tag.split("+")[0]]
+        effects.append({"tag": tag, "hits": count, "pct": pct, "low": pct, "high": pct, "held": True})
 
     contexts = []
     by_context = defaultdict(list)
     for item, s in zip(data, kept):
-        by_context[_label(s["tags"] - set(folded))].append(item)
-    for label, items in sorted(by_context.items(), key=lambda kv: -len(kv[1])):
-        defense = math.exp(log_def + sum(point[2 + k] for k in items[0][2]))
+        by_context[_label(s["tags"] - set(folded))].append((item, s))
+    for label, found in sorted(by_context.items(), key=lambda kv: -len(kv[1])):
+        items, held = [item for item, _ in found], held_dia(found[0][1]["tags"])[1]
+        defense = math.exp(log_def + sum(point[2 + k] for k in items[0][2]))   # with Dia in each hit's Attack
         pits = []
         for damage, attack, _, dmg in items:
             base = base_of(point, dmg)
@@ -652,8 +725,8 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
             pits.append(sum(q * _pdif_cdf(damage / (m * base), lower, upper) for q, m in zip(mix, MULTIPLIERS)))
         p = ks_p(pits)
         contexts.append({
-            "context": label, "n": len(items), "predicted_def": defense,
-            "attack": sorted(d[1] for d in items)[len(items) // 2],
+            "context": label, "n": len(items), "predicted_def": defense * held,
+            "attack": sorted(s["attack"] for _, s in found)[len(items) // 2],
             "fit_p": p, "check": None if p is None else ("fits" if p >= 0.01 else "doesn't fit"),
         })
 
@@ -669,7 +742,7 @@ def _fit_defense_core(samples, level_diff=0, weapon=None, report=None):
     hit_curves = [[-hit_logdensity(item, extra) for extra in DEF_GRID] for item in data]
 
     return {
-        "status": "estimate", "n": len(kept), "dropped": dropped, "folded": folded,
+        "status": "estimate", "n": len(kept), "dropped": dropped, "folded": folded, "dia_held": True,
         "_kept": kept, "_hit_curves": hit_curves,
         "base_def": base_def,
         "low": math.exp(low_def) if se else None,
@@ -754,8 +827,7 @@ def measure_variable(fit, samples, level_diff=0):
     application: {tag, mob, start, end, n, pct, low, high} (pct: change in DEF, 90% range)."""
     if not fit.get("base_def") or not samples:
         return []
-    steady = {e["tag"]: math.log(1 + e["pct"] / 100) for e in fit.get("effects") or []}
-    folded = set(fit.get("folded") or [])
+    steady, split = _known_effects(fit)
     double, triple = (fit.get("double_damage_pct") or 0) / 100, (fit.get("triple_damage_pct") or 0) / 100
     mix = (1 - double - triple, double, triple)
     use_dmg = fit.get("fstr") is not None
@@ -766,18 +838,18 @@ def measure_variable(fit, samples, level_diff=0):
     out = []
     for group in groups:
         tag = group[0][0]
-        usable = [s for _, s in group if (s["tags"] - variable_tags(s["tags"]) - folded) <= steady.keys()
-                  and (s.get("dmg") or not use_dmg)]
+        usable = [(s, held * math.prod(steady[t] for t in tags)) for s, (tags, held) in
+                  ((s, split(s["tags"] - variable_tags(s["tags"]))) for _, s in group)
+                  if tags <= steady.keys() and (s.get("dmg") or not use_dmg)]
         if len(usable) < VARIABLE_MIN:
             continue
-        uniform = OUTLIER_SHARE / (max(s["damage"] for s in usable) * 1.3)
+        uniform = OUTLIER_SHARE / (max(s["damage"] for s, _ in usable) * 1.3)
         curve = []
         for extra in VARIABLE_GRID:
             total = 0.0
-            for s in usable:
+            for s, others in usable:
                 base = s["dmg"] + fit["fstr"] if use_dmg else fit["base_damage"]
-                others = sum(steady[t] for t in s["tags"] if t in steady)
-                lower, upper = _bounds(s["attack"] / math.exp(log_def + extra + others) - correction)
+                lower, upper = _bounds(s["attack"] / (math.exp(log_def + extra) * others) - correction)
                 density = sum(q * _pdif_density(s["damage"] / (m * base), lower, upper) / (m * base)
                               for q, m in zip(mix, MULTIPLIERS) if q > 0)
                 total -= math.log((1 - OUTLIER_SHARE) * density + uniform)
@@ -795,15 +867,13 @@ def current_state(fit, samples, level_diff, weapon_class):
     """DEF under the debuffs up at your most recent hit, with your Attack then, the resulting
     Attack/DEF ratio and pDIF range, and the Attack you'd need to reach the pDIF cap."""
     latest = max(samples, key=lambda s: s["t"])
-    tags = latest["tags"] - set(fit.get("folded", []))
-    effects = {e["tag"]: e["pct"] for e in fit.get("effects", [])}
+    effects, split = _known_effects(fit)
+    tags, held = split(latest["tags"])
     unknown = sorted(t for t in tags if t not in effects)
     state = {"context": _label(latest["tags"]), "attack": latest["attack"], "t": latest["t"], "unknown": unknown}
     if unknown:
         return state   # a debuff with no measured effect yet: DEF unknown
-    defense = fit["base_def"]
-    for tag in tags:
-        defense *= 1 + effects[tag] / 100
+    defense = fit["base_def"] * held * math.prod(effects[tag] for tag in tags)
     correction = 0.05 * level_diff
     ratio = latest["attack"] / defense - correction
     lower, upper = pdif_bounds(max(ratio, 0.05))
@@ -825,10 +895,13 @@ def current_state(fit, samples, level_diff, weapon_class):
 #               verified. If it fails, it's fitted again on everything and checked the same way.
 #   waiting     the fit gave no estimate (only a bound, or nothing identifiable): it's tried
 #               again once there are twice the samples.
+#   poor        a DEF estimate that can't be trusted (poor_fit): it doesn't match its own hits, or
+#               sits at the edge of its limits. Never verified, and tried again like "waiting".
 #   verified    locked: reused as it is from then on (`admin unlock` reopens it).
 # A fit stored under older formulas (MODEL) is checked against its own data as the current
 # formulas read it, the same way, and fitted again only if that shows it wrong. Those refits run
-# one per analysis pass, the fit with the most data first (plan_refits).
+# one per analysis pass, the fit with the most data first (plan_refits). An older DEF fit is also
+# fitted again if it's poor, or if it measured Dia or folded it into its base.
 
 FIRST_FIT = {"DEF": 150, "EVA": 400}
 # DEF: in simulated fights, about 90% of fits from 150 hits land within 5% of the true DEF, and
@@ -839,12 +912,13 @@ FIRST_FIT = {"DEF": 150, "EVA": 400}
 UNITS = {"DEF": "hits", "EVA": "swings"}
 TOLERANCE = {"DEF": math.log(1.05), "EVA": 20.0}   # a good estimate: within 5% DEF, 20 Evasion
 VERIFY_P, VERIFY_Z = 0.01, 2.576
-MODEL = {"DEF": 5, "EVA": 4}
+MODEL = {"DEF": 6, "EVA": 4}
 # Bump a kind's MODEL when a change to how its samples are read or fitted could make a stored fit
 # wrong. Fits stored before it was kept count as older. 4: Temenos and Apollyon's Damage Taken,
 # variable debuffs kept out of the base, Evasion debuffs that don't stack, and hits under a
 # monster's own DEF or Evasion boost left out. DEF 5: the stated 90% range from the profile
 # likelihood (a fit the check passes keeps its estimate; its range is new once it's refitted).
+# DEF 6: Dia held at its known rate, and a limit on how many hits count as doubled or tripled.
 FIT_MAX_HITS = 1500        # a DEF fit uses at most this many hits, the earliest; fit time grows with hits
 
 
@@ -880,19 +954,18 @@ def verify_defense(fit, samples, level_diff=0):
     Hits under a debuff the fit has no number for are left out. None if it has no DEF to check."""
     if not fit.get("base_def") or fit.get("status") != "estimate":
         return None
-    effects = {e["tag"]: e["pct"] for e in fit.get("effects") or []}
-    folded = set(fit.get("folded") or [])
+    effects, split = _known_effects(fit)
     double, triple = (fit.get("double_damage_pct") or 0) / 100, (fit.get("triple_damage_pct") or 0) / 100
     mix = (1 - double - triple, double, triple)
     correction = 0.05 * level_diff
     items = []
     for s in samples:
-        tags = set(s["tags"]) - folded
+        tags, held = split(s["tags"])
         if any(t not in effects for t in tags):
             continue
         base = s["dmg"] + fit["fstr"] if fit.get("fstr") is not None and s.get("dmg") else fit.get("base_damage")
         if base:
-            items.append((s, base, math.prod(1 + effects[t] / 100 for t in tags)))
+            items.append((s, base, held * math.prod(effects[t] for t in tags)))
     steps = [TOLERANCE["DEF"] * k / 5 for k in range(-5, 6)]
 
     def passes(piece):
@@ -956,6 +1029,15 @@ class RefitPlan:
         return sum(1 for _, k in self.queue if k != self.taken)
 
 
+def _superseded(fit):
+    """Why an older DEF fit has to go even if its hits agree with it, or None."""
+    if fit.get("status") != "estimate" or fit.get("dia_held"):
+        return None
+    dia = [t for t in (fit.get("folded") or []) + [e["tag"] for e in fit.get("effects") or []]
+           if t.split("+")[0] in DIA_DOWN]
+    return "Dia is part of its base or was measured, not held at its known rate" if dia else poor_fit(fit)
+
+
 def _outdated(cache, key, kind, entry, samples, verify):
     """Whether a stored fit made under older formulas is shown wrong by its data as the current
     formulas read it. One that isn't is stamped current and kept (locked or not); the verdict on
@@ -966,6 +1048,9 @@ def _outdated(cache, key, kind, entry, samples, verify):
     found = fit.get("model_check")
     if not found or found.get("model") != MODEL[kind]:
         check = verify(fit, samples)
+        why = _superseded(fit) if kind == "DEF" else None
+        if why:
+            check = dict(check or {}, ok=False, why=why)
         if check is None or check["ok"]:
             fit["model"] = MODEL[kind]
             fit.pop("model_check", None)
@@ -975,6 +1060,12 @@ def _outdated(cache, key, kind, entry, samples, verify):
             cache.fit_put(key, "", entry["n"], entry["locked"], entry["locked_n"], fit)
         found = fit.get("model_check")
     return bool(found) and fit.get("model") != MODEL[kind]
+
+
+def _too_small(entry, kind):
+    """A fit made by an older version from too few samples to rely on: treated as if there were
+    none, so it's neither served nor queued to be fitted again."""
+    return not entry["locked"] and entry["n"] < FIRST_FIT[kind]
 
 
 def plan_refits(cache, def_groups, eva_groups, level_diff=0):
@@ -987,7 +1078,7 @@ def plan_refits(cache, def_groups, eva_groups, level_diff=0):
                                  ("EVA", _eva_inputs(eva_groups, level_diff), verify_evasion)):
         for key, _, _, _, samples in inputs:
             entry = cache.fit_get(key)
-            if entry and _outdated(cache, key, kind, entry, samples, lambda f, s, v=verify: v(f, s, level_diff)):
+            if entry and not _too_small(entry, kind) and _outdated(cache, key, kind, entry, samples, lambda f, s, v=verify: v(f, s, level_diff)):
                 queue.append((len(samples), key))
     return RefitPlan(queue)
 
@@ -1056,15 +1147,15 @@ def _cached_fit(cache, key, kind, samples, compute, verify, pinned=0, plan=None)
         return compute(), {"cached": False, "locked": False}
     read_only = getattr(cache, "read_only", False)
     entry = cache.fit_get(key)
-    if entry and not entry["locked"] and entry["n"] < first:
-        entry = None   # made by an older version from too few to rely on: as if there were none
+    if entry and _too_small(entry, kind):
+        entry = None
 
     def fresh(why):
         fit = compute()
         fit.update(model=MODEL[kind], sources=sorted({_src(s) for s in samples}))
         if not read_only:
             cache.fit_put(key, "", n, False, None, fit)
-        state = "verifying" if fit.get("status") == "estimate" else "waiting"
+        state = "poor" if fit.get("poor") else "verifying" if fit.get("status") == "estimate" else "waiting"
         return fit, {"cached": False, "locked": False, "state": state, "why": why, "fitted_n": n,
                      **({"have": 0, "need": min(n, FIT_MAX_HITS)} if state == "verifying" else {"need": 2 * n})}
 
@@ -1091,11 +1182,11 @@ def _cached_fit(cache, key, kind, samples, compute, verify, pinned=0, plan=None)
         return served(fit, "verified", check=fit.get("verified"))
     if pinned == 2 or (pinned and fit.get("status", "").startswith(_USABLE)):
         return served(fit, "settled by others" if pinned == 2 else "settled by your other fit")
-    if fit.get("status") != "estimate":
+    if fit.get("status") != "estimate" or fit.get("poor"):
         again = max(2 * entry["n"], first)
         if n >= again and not read_only:
-            return fresh(f"fitted again: twice the {unit} since a fit that gave no estimate")
-        return served(fit, "waiting", have=n, need=again)
+            return fresh(f"fitted again: twice the {unit} since a fit that gave no {'reliable ' if fit.get('poor') else ''}estimate")
+        return served(fit, "poor" if fit.get("poor") else "waiting", have=n, need=again)
     if not fit.get("sources"):
         # Stored before runs were kept with it: everything there is now counts as its own data.
         fit["sources"] = sorted({_src(s) for s in samples})
@@ -1224,12 +1315,14 @@ def fit_defense(rows, level_diff=0, progress=None, cache=None, casts=None, group
                              "record weapon DMG (sortielog.admin set-weapon) to decide")
         if fit.get("fstr") is not None and fit.get("fstr_range"):
             low, high = fit["fstr_range"]
-            if fit["fstr"] > high - 1.5:
+            if fit["fstr"] > high - FSTR_EDGE:
                 fit["warning"] = ("fSTR is at its plausible maximum: base damage looks higher than the recorded "
                                   "weapon DMG allows (DMG augment, relic upgrade or aftermath?). DEF may read high.")
-            elif fit["fstr"] < low + 1.5:
+            elif fit["fstr"] < low + FSTR_EDGE:
                 fit["warning"] = ("fSTR is at its plausible minimum: base damage looks lower than the recorded "
                                   "weapon DMG allows. Check the DMG entered. DEF may read low.")
+        if fit.get("poor") and not fit.get("warning"):
+            fit["warning"] = f"This DEF isn't reliable: {fit['poor']}. It won't be verified."
         if fit.get("status") == "estimate" or (fit.get("status", "").startswith("ambiguous")):
             fit["now"] = current_state(fit, samples, level_diff, weapon_class)
             if fit["median_ratio"] >= cap:
@@ -1648,8 +1741,14 @@ def summarize(def_fits, eva_fits):
     # Fits anchored on weapon DMG are far more reliable; when a target has any, ignore the rest.
     anchored = {f["target"] for f in def_fits if f.get("dmg_known") and f.get("se_log")
                 and f.get("status", "").startswith(("estimate", "near cap"))}
+    # A poor fit (poor_fit) only counts while a target has nothing sounder.
+    sound = {f["target"] for f in def_fits if not f.get("poor") and f.get("se_log")
+             and (f.get("dmg_known") or f["target"] not in anchored)
+             and f.get("status", "").startswith(("estimate", "near cap"))}
     for fit in def_fits:
         if fit["target"] in anchored and not fit.get("dmg_known"):
+            continue
+        if fit.get("poor") and fit["target"] in sound:
             continue
         t = targets[fit["target"]]
         if set_aside("DEF", fit):

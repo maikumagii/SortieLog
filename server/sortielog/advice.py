@@ -88,7 +88,7 @@ def build_profiles(result):
     """Profiles from an analysis result, keyed by target name."""
     profiles = {}
     level_diff = result.get("level_diff") or 0
-    fits_def = sorted(result.get("def_fits", []), key=lambda f: not f.get("dmg_known"))
+    fits_def = sorted(result.get("def_fits", []), key=lambda f: (bool(f.get("poor")), not f.get("dmg_known")))
     for row in result.get("targets", []):
         name, d, e = row["target"], row["def"], row["eva"]
         def_effects, folded = {}, []
