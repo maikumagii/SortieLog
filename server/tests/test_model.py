@@ -4,6 +4,9 @@ from sortielog.estimate import pdif_bounds
 from sortielog.model import fill_accuracy, fit_defense, fit_evasion, summarize
 
 
+DIA3 = 1 - 208 / 1024   # what Dia III leaves of DEF
+
+
 def hits(n, base_def, attack_values, tags="", effect=1.0, double=0.0, base=150, seed=1, target="Locus Dire Bat",
          hidden_effect=1.0, t0=0):
     rng = random.Random(seed)
@@ -35,8 +38,8 @@ def test_defense_fit_recovers_base_effect_and_double_damage():
 def test_segment_with_unlogged_debuff_does_not_fit():
     rows = hits(200, 1120, [1650, 1760], seed=3)
     rows += hits(150, 1120, [1650, 1760], tags="Box Step lv5", effect=0.88, seed=4)
-    rows += hits(120, 1120, [1650, 1760], tags="Dia III", effect=0.95, hidden_effect=0.7, seed=5)   # unseen DEF down
-    rows += hits(120, 1120, [1650, 1760], tags="Dia III;Box Step lv5", effect=0.95 * 0.88, seed=6)
+    rows += hits(120, 1120, [1650, 1760], tags="Dia III", effect=DIA3, hidden_effect=0.7, seed=5)   # unseen DEF down
+    rows += hits(120, 1120, [1650, 1760], tags="Dia III;Box Step lv5", effect=DIA3 * 0.88, seed=6)
     (fit,) = fit_defense(rows)
     checks = {c["context"]: c["check"] for c in fit["contexts"]}
     assert checks["Dia III"] == "doesn't fit (excluded)"
@@ -174,7 +177,7 @@ def test_dia_rebuilt_from_casts_and_fitted_as_its_own_effect():
     (fit,) = fit_defense([r for r in rebuilt if r["kind"] == "melee"])
     assert abs(fit["base_def"] - 1320) / 1320 < 0.05
     dia = next(e for e in fit["effects"] if e["tag"] == "Dia II")
-    assert abs(dia["pct"] - (-15)) < 4
+    assert dia["held"] and abs(dia["pct"] - (-15.234)) < 0.001      # the game's rate, not a measurement
 
 
 def _fight(dia_effect=0.85, dia_tracked=True, seed=70, kills=12):
@@ -368,7 +371,7 @@ def test_stated_def_range_holds_the_true_def_about_90_percent_of_the_time():
     held, widths = 0, []
     for seed in range(10):
         rows = hits(90, 1300, [3400, 3600, 3800], double=0.2, seed=200 + seed)
-        rows += hits(60, 1300, [3500, 3700, 3900], tags="Dia III", effect=0.85, double=0.2, seed=300 + seed, t0=90)
+        rows += hits(60, 1300, [3500, 3700, 3900], tags="Dia III", effect=DIA3, double=0.2, seed=300 + seed, t0=90)
         for r in rows:
             r["main_dmg"] = 130
         (fit,) = fit_defense(rows)
@@ -377,3 +380,42 @@ def test_stated_def_range_holds_the_true_def_about_90_percent_of_the_time():
         widths.append((fit["high"] - fit["low"]) / 2 / fit["base_def"])
     assert held >= 8
     assert 0.02 < sorted(widths)[5] < 0.08     # about +/-4%, as the real error is at 150 hits
+
+
+def test_dia_is_held_at_its_known_rate_and_never_part_of_the_base():
+    from sortielog.model import held_dia
+    assert held_dia({"Dia III", "Box Step lv5"}) == (frozenset({"Box Step lv5"}), 1 - 208 / 1024)
+    assert held_dia({"Dia II", "Dia III+Saboteur", "Light Shot"}) == (frozenset(), 1 - 236 / 1024)   # the strongest, plus the shot
+    assert held_dia({"Light Shot"}) == (frozenset(), 1.0)                                       # nothing to add to
+    rows = [dict(r, main_dmg=130) for r in hits(300, 1320, [1650, 1760], tags="Dia III", effect=DIA3, seed=21)]
+    (fit,) = fit_defense(rows)                                     # Dia up on every hit, which used to fold it in
+    assert fit["folded"] == [] and abs(fit["base_def"] - 1320) / 1320 < 0.05 and fit["poor"] is None
+    assert abs(fit["now"]["defense"] / fit["base_def"] - DIA3) < 1e-9 and fit["now"]["unknown"] == []
+    assert abs(fit["contexts"][0]["predicted_def"] / fit["base_def"] - DIA3) < 1e-9
+    assert fit["contexts"][0]["attack"] in (1650, 1760)            # as logged, not adjusted for Dia
+
+
+def test_the_share_of_multiplied_hits_is_limited_and_never_overflows():
+    from sortielog.model import MAX_MULTIPLIED, _mix
+    for a, b in ((-1.4, -4.0), (0.0, 0.0), (900.0, 5.0), (-900.0, 2000.0), (-900.0, -900.0)):
+        mix = _mix(a, b)
+        assert abs(sum(mix) - 1) < 1e-9 and all(q >= 0 for q in mix) and mix[1] + mix[2] <= MAX_MULTIPLIED + 1e-9
+
+
+def test_an_estimate_at_the_edge_of_its_limits_or_off_its_own_hits_is_poor():
+    from sortielog.model import poor_fit
+    good = {"status": "estimate", "double_damage_pct": 22, "triple_damage_pct": 3, "fstr": 10, "fstr_range": (-18, 26),
+            "own_check": {"ok": True}}
+    assert poor_fit(good) is None
+    assert "doubled" in poor_fit(dict(good, double_damage_pct=30, triple_damage_pct=19.9))
+    assert "edge" in poor_fit(dict(good, fstr=25.5)) and "edge" in poor_fit(dict(good, fstr=-17))
+    assert "doesn't match" in poor_fit(dict(good, own_check={"ok": False}))
+    assert poor_fit({"status": "need more hits"}) is None
+
+
+def test_a_poor_fit_counts_only_while_there_is_no_sound_one():
+    fit = lambda weapon, base, poor: {"player": "Kalali", "target": "Bat", "weapon": weapon, "dmg_known": True, "n": 300,
+                                      "status": "estimate", "base_def": base, "se_log": 0.01, "folded": [], "poor": poor}
+    sound, poor = fit("Sword", 1320.0, None), fit("Hand-to-Hand", 2268.0, "it takes too many hits as doubled or tripled")
+    assert abs(summarize([sound, poor], [])[0]["def"]["value"] - 1320) < 0.01
+    assert abs(summarize([poor], [])[0]["def"]["value"] - 2268) < 0.01

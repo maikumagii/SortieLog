@@ -208,9 +208,10 @@ def test_a_fit_other_runs_disagree_with_is_fitted_again_on_everything(tmp_path):
     rows = a + run(160, "b", def_=1600, seed=9, start=5000)                           # 20% off: not the same DEF
     (again,) = fit_defense(rows, cache=store)
     assert again["cache"]["cached"] is False and again["cache"]["failed_check"]["ok"] is False
-    assert again["cache"]["state"] == "verifying" and again["n"] == 320
+    # One DEF can't match both runs, so the new fit is poor: no later run verifies it as it is.
+    assert again["cache"]["state"] == "poor" and again["n"] == 320 and "doesn't match" in again["poor"]
     assert store.fit_get("DEF|Kalali|Locus Dire Bat|Dagger|1|0")["fit"]["sources"] == sorted(
-        {f"kalali\na\nNone", f"kalali\nb\nNone"})                                     # the next check needs a third run
+        {f"kalali\na\nNone", f"kalali\nb\nNone"})
     store.close()
 
 
@@ -311,3 +312,73 @@ def test_an_older_fit_from_too_few_hits_is_set_aside(tmp_path):
     (fit,) = fit_defense(run(160, "a"), cache=store)
     assert fit["cache"]["cached"] is False and abs(fit["base_def"] - 1320) / 1320 < 0.05
     store.close()
+
+
+def test_an_older_fit_from_too_few_samples_is_not_queued_for_a_refit(tmp_path):
+    """The plan and the fits must agree on which stored fits count. A fit the plan queues but the
+    fits set aside is never taken, and the engine then asks for another pass forever."""
+    from sortielog.model import defense_samples
+    store = Store(str(tmp_path / "q.db"))
+    swings = lambda n: {("Kalali", "Bat"): [{"t": float(i), "hit": i % 10 != 0, "acc": 1400.0, "cap": 95.0, "hand": 0,
+                                             "tags": frozenset(), "mob": 1, "hpp": 50, "src": "a"} for i in range(n)]}
+
+    def passes(kind, groups):
+        """Two passes over the same data: [(refits left waiting, the fit)]."""
+        out = []
+        for _ in range(2):
+            plan = plan_refits(store, *((groups, {}) if kind == "DEF" else ({}, groups)))
+            fit = fit_defense if kind == "DEF" else fit_evasion
+            (found,) = fit(None, cache=store, casts={}, groups=groups, plan=plan)
+            out.append((plan.waiting(), found))
+        return out
+
+    # Both far from what their data says, so a check under the current formulas fails them.
+    store.fit_put("DEF|Kalali|Locus Dire Bat|Dagger|1|0", "", 60, False, None,
+                  {"status": "estimate", "base_def": 900.0, "base_damage": 100.0})
+    store.fit_put("EVA|Kalali|Bat|0", "", 100, False, None, {"status": "estimate", "base_eva": 1500.0})
+    for kind, few, enough in (("DEF", defense_samples(run(100, "a")), defense_samples(run(160, "a"))),
+                              ("EVA", swings(200), swings(400))):
+        for waiting, fit in passes(kind, few):
+            assert waiting == 0 and fit["cache"]["state"] == "collecting"
+        first, again = passes(kind, enough)          # with enough data it's fitted, once
+        assert first[0] == 0 and first[1]["cache"]["why"] == "first fit"
+        assert again[0] == 0 and again[1]["cache"]["cached"] is True
+    store.close()
+
+
+KEY = "DEF|Kalali|Locus Dire Bat|Dagger|1|0"
+
+
+def test_a_poor_fit_is_never_verified_and_waits_for_twice_the_hits(tmp_path):
+    store = Store(str(tmp_path / "p.db"))
+    a = run(160, "a")
+    fit_defense(a, cache=store)
+    entry = store.fit_get(KEY)
+    store.fit_put(KEY, "", entry["n"], False, None, dict(entry["fit"], poor="its base damage is at the edge"))
+    (fit,) = fit_defense(a + run(159, "b", seed=6, start=5000), cache=store)      # agrees, but that proves nothing
+    assert fit["cache"]["state"] == "poor" and not fit["cache"]["locked"] and "won't be verified" in fit["warning"]
+    (fit,) = fit_defense(a + run(160, "b", seed=6, start=5000), cache=store)
+    assert fit["cache"]["cached"] is False and fit["poor"] is None and fit["cache"]["state"] == "verifying"
+    store.close()
+
+
+def test_older_verified_fits_that_are_poor_or_include_dia_are_fitted_again_once(tmp_path):
+    from sortielog.model import defense_samples
+    dia = 1 - 156 / 1024
+    rows = [dict(r, mob_status="Dia II") for r in run(300, "a", def_=1320 * dia)]
+    groups = defense_samples(rows)
+    (good,) = fit_defense(rows)
+    old = {k: v for k, v in good.items() if k not in ("dia_held", "own_check", "poor", "model")}
+    for name, changes in (("folded", {"base_def": 1320 * dia, "folded": ["Dia II"], "effects": []}),
+                          ("measured", {"effects": [{"tag": "Dia II", "pct": -15.0}]}),
+                          ("poor", {"effects": [], "folded": [], "double_damage_pct": 99.0})):
+        store = Store(str(tmp_path / f"{name}.db"))
+        store.fit_put(KEY, "", 300, True, 300, dict(old, model=5, **changes))
+        waiting = []
+        for _ in range(3):
+            plan = plan_refits(store, groups, {})
+            waiting.append(len(plan.queue))
+            (fit,) = fit_defense(None, cache=store, casts={}, groups=groups, plan=plan)
+        assert waiting == [1, 0, 0]                                             # once, not every pass
+        assert fit["dia_held"] and fit["folded"] == [] and abs(fit["base_def"] - 1320) / 1320 < 0.05
+        store.close()
