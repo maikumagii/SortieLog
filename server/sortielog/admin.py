@@ -6,6 +6,7 @@
     docker compose exec sortielog python -m sortielog.admin unlock --target "Locus Dire Bat"
     docker compose exec sortielog python -m sortielog.admin set-level --run https://.../#/run/xYQtiSegRf2m --level 135
     docker compose exec sortielog python -m sortielog.admin split-run
+    docker compose exec sortielog python -m sortielog.admin merge-accounts --from oldname --into newname
 
 --run takes a run's link, or its player and id as the commands below list them
 ("kalali 20261130-201500~1"): you only see your own runs' links on the dashboard.
@@ -16,6 +17,10 @@ lists every player's runs with a long pause in them, the way a run that is reall
 (a long break inside one run looks the same, so look before you split). With --run it lists
 that run's pauses, and --at splits it at one of them.
 
+merge-accounts moves everything uploaded under one account name to another, for one player who
+ended up with two. It shows what would move and changes nothing unless you add --apply, which
+copies the database first.
+
 set-weapon fills in weapon DMG for rows uploaded by addons that didn't log it. By default it
 only touches rows with no DMG yet; narrow it with --session or --from/--to (local time,
 "2026-11-28 20:15") when you used different weapons at different times. Add --dry-run to
@@ -24,6 +29,7 @@ see how many rows would change first.
 
 import argparse
 import os
+import shutil
 import sys
 import time
 from collections import defaultdict
@@ -155,6 +161,41 @@ def _time(text):
     raise SystemExit(f"can't read time {text!r}; use e.g. '2026-11-28 20:15'")
 
 
+def merge_accounts(store, db, source, into, apply=False):
+    """The merge-accounts command: says what would move and, with apply, backs up and moves it."""
+    day = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M") if t else "?"
+    plan = store.merge_plan(source, into)
+    if plan["problems"]:
+        for problem in plan["problems"]:
+            print(f"can't merge: {problem}", file=sys.stderr)
+        return 1
+    print(f"{source} -> {into}: {len(plan['sessions'])} session(s), {plan['rows']:,} rows, "
+          f"{plan['links']} run link(s), {plan['answers']} answer(s)")
+    for s in plan["sessions"]:
+        print(f"  {s['session'] or '?':16} {day(s['start'])} to {day(s['last'])}  {s['rows']:>7,} rows  {s['players'] or '-'}")
+    if not apply:
+        print("Nothing has changed. Add --apply to move them (the database is copied first).")
+        return 0
+    size = sum(os.path.getsize(db + end) for end in ("", "-wal") if os.path.exists(db + end))
+    free = shutil.disk_usage(os.path.dirname(os.path.abspath(db))).free
+    if free < size * 2:   # the copy, and room for the move itself
+        print(f"can't merge: the copy needs about {size * 2 / 1e6:,.0f} MB free and there's {free / 1e6:,.0f} MB", file=sys.stderr)
+        return 1
+    copy = f"{db}.before-merge-{datetime.now():%Y%m%d-%H%M%S}"
+    print(f"copying the database to {copy}...", flush=True)
+    store.backup(copy)
+    print("moving...", flush=True)
+    try:
+        moved = store.merge_accounts(source, into)
+    except ValueError as err:
+        print(f"can't merge: {err}", file=sys.stderr)
+        return 1
+    print(f"Moved {moved['rows']:,} rows to {into}. Run links still work. The reports are prepared again in the background, "
+          "so a run can be slow to open at first.")
+    print(f"Uploads sent with {source}'s key still go to {source}: check which key the addon uses.")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="SortieLog maintenance commands")
     parser.add_argument("--db", default=os.environ.get("SORTIELOG_DB", "/data/sortielog.db"))
@@ -200,6 +241,10 @@ def main(argv=None):
     split.add_argument("--min-pause", type=float, default=SUSPECT_GAP / 60,
                        help="without --run: list runs with a pause of at least this many minutes (default 2)")
     split.add_argument("--since", help='without --run: only runs that ended at or after this local time, e.g. "2026-11-01"')
+    merge = commands.add_parser("merge-accounts", help="move everything uploaded under one account name to another")
+    merge.add_argument("--from", dest="source", required=True, help="the account name to empty")
+    merge.add_argument("--into", required=True, help="the account name to keep")
+    merge.add_argument("--apply", action="store_true", help="do it (without this, only show what would move)")
     for name, text in (("exclude-account", "leave an account's uploads out of the monster estimates"),
                        ("include-account", "use an account's uploads again"),
                        ("see-all", "let an account see every player's runs on the site, not just its own"),
@@ -235,6 +280,8 @@ def main(argv=None):
             if not rows:
                 print("no locked targets")
             return 0
+        if args.command == "merge-accounts":
+            return merge_accounts(store, args.db, args.source.strip().lower(), args.into.strip().lower(), args.apply)
         if args.command == "set-level":
             count, uploader, run_id = set_level(store, args.run, args.level, args.target)
             if not count:
