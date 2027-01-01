@@ -1117,8 +1117,12 @@ class Store:
             self._conn.execute("UPDATE jobs SET state = 'queued', again = 0 WHERE state = 'running'")
             self._conn.commit()
 
-    def count(self):
-        return self._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    def count(self, kinds=None):
+        """How many rows there are, or only those of these kinds (answered from an index either way)."""
+        if kinds is None:
+            return self._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        marks = ", ".join("?" for _ in kinds)
+        return self._conn.execute(f"SELECT COUNT(*) FROM events WHERE kind IN ({marks})", list(kinds)).fetchone()[0]
 
     def close(self):
         """Closes this thread's connection; other threads close theirs the next time they use the store."""
