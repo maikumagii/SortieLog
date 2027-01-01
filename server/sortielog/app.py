@@ -816,7 +816,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         result = full_result(store)
         overview, wait = overview_answer(store, uploader, session)
         overview = with_damage_types(store, overview) if overview else {"monsters": [], "rows": None}
-        points = summarize_points(store.run_rows(["points"], uploader, session))   # read fresh: cheap, and live runs move
+        points = summarize_points(store.run_rows(["points"], uploader, session))   # read fresh: quick (store._part_ids), and live runs move
         return dict(overview, points=points, building=wait, status="fitting" if result is None else "ok", fitting=fit_status(store))
 
     def run_entries(store, uploader, session):

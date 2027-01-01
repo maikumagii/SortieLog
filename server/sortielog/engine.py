@@ -147,9 +147,9 @@ def runs_list(store):
     runs are saved with its row count and only worked out again when that session gets new rows.
     This is one SQL query per changed session, so the web app does it itself: SQLite does the
     work, not Python."""
-    sig = signature(store)
+    sig, merges = signature(store), store.merges()
     kept = getattr(store, "runs_kept", None)   # kept with the store it was read from
-    if kept is not None and (kept[0] == sig or time.time() - kept[2] < REPORT_TTL):
+    if kept is not None and kept[3] == merges and (kept[0] == sig or time.time() - kept[2] < REPORT_TTL):
         return kept[1]
     saved, found, rebuilt = store.saved_all("runs"), [], 0
     for uploader, session, rows in store.session_sizes():
@@ -165,7 +165,7 @@ def runs_list(store):
     found.sort(key=lambda r: -(r["last"] or 0))
     if rebuilt:
         log.info("runs: worked out %d session(s) again, %d run(s) in all", rebuilt, len(found))
-    store.runs_kept = (sig, found, time.time())
+    store.runs_kept = (sig, found, time.time(), merges)
     return found
 
 

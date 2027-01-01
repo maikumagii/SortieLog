@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 import sortielog.app as app_module
 import sortielog.engine as engine_module
 from sortielog.engine import Engine, Progress, Settings
-from sortielog.store import Store
+from sortielog.store import TALLY_KINDS, Store
 from tests.test_report import swing
 
 
@@ -669,4 +669,37 @@ def test_every_players_paused_runs_are_listed_and_split_without_a_link(tmp_path,
     assert admin.main(["--db", path, "split-run", "--run", "ayla s~1", "--at", when]) == 0
     store = Store(path)
     assert [r["swings"] for r in sorted(store.runs("ayla", "s"), key=lambda r: r["start"])] == [10, 10]
+    store.close()
+
+
+def test_a_runs_rows_found_in_one_pass_are_the_ones_the_sql_numbers(tmp_path):
+    """store._part_ids does in Python what _PARTS does in SQL: same rows, same zone, on messy sessions."""
+    import random
+    store = Store(str(tmp_path / "parts.db"))
+    kinds = ["melee", "ws", "points", "zone", "party_melee", "party_heal"]
+    for seed in range(40):
+        rng, rows, zone = random.Random(seed), [], "A"
+        for i in range(60):
+            if rng.random() < 0.12:
+                zone = rng.choice(["A", "B", "C", None])
+            rows.append({"kind": rng.choices(kinds, [6, 2, 1, 1, 2, 1])[0], "session": f"s{seed}", "seq": i, "is_me": 1, "actor": "K",
+                         "t": None if rng.random() < 0.03 else float(rng.randrange(40)), "zone": zone})
+        store.insert(rows, "kalali")
+        sql = store._PARTS.format(where="WHERE uploader = ? AND session = ?", columns="*") + "SELECT * FROM parts ORDER BY id"
+        wanted = {}
+        for row in store._conn.execute(sql, ["kalali", f"s{seed}"]).fetchall():
+            row = dict(row)
+            del row["changed"]
+            part, part_zone = row.pop("part"), row.pop("part_zone")
+            if part_zone and row["kind"] in TALLY_KINDS:
+                row["zone"] = part_zone
+            wanted.setdefault(part, []).append(row)
+        for part in range(1, max(wanted) + 2):
+            for some in (kinds, ["points"], ["party_melee", "ws"], ["mob_level"]):
+                expected = [r for r in wanted.get(part, []) if r["kind"] in some]
+                assert store.run_rows(some, "kalali", f"s{seed}~{part}") == expected
+                assert store.run_ids(some, "kalali", f"s{seed}~{part}") == [r["id"] for r in expected]
+    plan = " ".join(r[3] for r in store._conn.execute(
+        "EXPLAIN QUERY PLAN SELECT id, zone, kind FROM events WHERE uploader = ? AND session = ? ORDER BY t, id", ["kalali", "s1"]))
+    assert "COVERING INDEX events_run" in plan and "TEMP B-TREE" not in plan      # reads no rows and sorts nothing
     store.close()

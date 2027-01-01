@@ -118,8 +118,10 @@ class Store:
             self._conn.execute("CREATE INDEX IF NOT EXISTS jobs_waiting ON jobs(state, lane, requested)")
             if "sig" not in {r[1] for r in self._conn.execute("PRAGMA table_info(jobs)")}:
                 self._conn.execute("ALTER TABLE jobs ADD COLUMN sig TEXT")
-            # A session's rows by time, for finding the zone a late total belongs to.
-            self._conn.execute("CREATE INDEX IF NOT EXISTS events_session_time ON events(uploader, session, t)")
+            # A session's rows by time, with what tells its runs apart (_part_ids) and its monsters
+            # (target_counts), so neither has to read the rows. Takes the place of events_session_time.
+            self._conn.execute("CREATE INDEX IF NOT EXISTS events_run ON events(uploader, session, t, id, zone, kind, target)")
+            self._conn.execute("DROP INDEX IF EXISTS events_session_time")
             self._conn.commit()
         # Totals stored before this was fixed: put back in the zone they happened in, once.
         if self._conn.execute("SELECT 1 FROM meta WHERE key = 'tally_zones'").fetchone() is None:
@@ -505,29 +507,51 @@ class Store:
         session, _, part = run.partition("~")
         if not part.isdigit():
             return self.query(kinds, session=session, uploader=uploader)
-        sql = (self._PARTS.format(where="WHERE uploader = ? AND session = ?", columns="*") +
-               "SELECT * FROM parts WHERE part = ? AND kind IN (%s) ORDER BY id" % ", ".join("?" for _ in kinds))
-        rows = [dict(r) for r in self._conn.execute(sql, [uploader, session, int(part)] + list(kinds)).fetchall()]
+        ids, part_zone = self._part_ids(kinds, uploader, session, int(part))
+        rows = self.rows_by_id(ids)
         for row in rows:
-            part_zone = row.pop("part_zone")
             if part_zone and row["kind"] in TALLY_KINDS:   # sent after you zoned, with the new zone
                 row["zone"] = part_zone
-            del row["changed"], row["part"]
         return rows
 
     def run_ids(self, kinds, uploader, run):
         """The ids of run_rows(kinds, uploader, run), in the same order, without reading the rows:
         enough to tell which of a run's rows are new since it was last read."""
         session, _, part = run.partition("~")
+        if part.isdigit():
+            return self._part_ids(kinds, uploader, session, int(part))[0]
         marks = ", ".join("?" for _ in kinds)
-        if not part.isdigit():
-            sql = f"SELECT id FROM events WHERE session = ? AND uploader = ? AND kind IN ({marks}) ORDER BY id"
-            params = [session, uploader] + list(kinds)
-        else:
-            sql = (self._PARTS.format(where="WHERE uploader = ? AND session = ?", columns="id, t, zone, uploader, session, kind") +
-                   f"SELECT id FROM parts WHERE part = ? AND kind IN ({marks}) ORDER BY id")
-            params = [uploader, session, int(part)] + list(kinds)
-        return [r[0] for r in self._conn.execute(sql, params).fetchall()]
+        return [r[0] for r in self._conn.execute(
+            f"SELECT id FROM events WHERE session = ? AND uploader = ? AND kind IN ({marks}) ORDER BY id",
+            [session, uploader] + list(kinds)).fetchall()]
+
+    def _part_ids(self, kinds, uploader, session, part):
+        """(ids of these kinds of rows in one run of a session, in id order; the run's zone), by
+        the same rules as _PARTS. That SQL sorts the whole session several times over, which took
+        a Pi 12 s on a 37,000-row session however few rows were wanted. This goes through the
+        session once, in time order, reading only the events_run index."""
+        kinds, ids = frozenset(kinds), []
+        number, before, zone_before = 1, False, None   # the run being read; the last row that isn't a total
+        zone = tally_zone = None
+        plain = False
+        for id_, row_zone, kind in self._conn.execute(
+                "SELECT id, zone, kind FROM events WHERE uploader = ? AND session = ? ORDER BY t, id", [uploader, session]):
+            tally = kind in TALLY_KINDS
+            if not tally:
+                if before and (kind == "zone" or (row_zone is not None and zone_before is not None and row_zone != zone_before)):
+                    number += 1
+                    if number > part:
+                        break
+                before, zone_before = True, row_zone
+            if number != part:
+                continue
+            if tally:
+                tally_zone = row_zone if tally_zone is None else tally_zone
+            else:
+                plain, zone = True, row_zone if zone is None else zone
+            if kind in kinds:
+                ids.append(id_)
+        return sorted(ids), zone if plain else tally_zone
 
     def rows_by_id(self, ids):
         """The rows with these ids, in id order."""
@@ -569,6 +593,75 @@ class Store:
 
     def excluded_accounts(self):
         return {r[0] for r in self._conn.execute("SELECT name FROM accounts WHERE excluded = 1").fetchall()}
+
+    # What's saved under an account's name ("<name>\n..."), all worked out again from its rows when missing.
+    _SAVED_BY_ACCOUNT = ("runs", "digest", "bench", "piece", "benchmarks", "loadouts")
+
+    def merge_plan(self, source, into):
+        """What merge_accounts(source, into) would move, and why it can't ("problems", empty when it can)."""
+        sessions = [dict(r) for r in self._conn.execute(
+            "SELECT session, COUNT(*) AS rows, MIN(t) AS start, MAX(t) AS last, "
+            "GROUP_CONCAT(DISTINCT CASE WHEN is_me = 1 THEN actor END) AS players "
+            "FROM events WHERE uploader = ? GROUP BY session ORDER BY MIN(t)", [source]).fetchall()]
+        count = lambda table: self._conn.execute(f"SELECT COUNT(*) FROM {table} WHERE uploader = ?", [source]).fetchone()[0]
+        runs_of = lambda name: {r[0] for table in ("events", "run_slugs", "answers", "session_edits") for r in self._conn.execute(
+            f"SELECT DISTINCT {'session' if table in ('events', 'session_edits') else 'run'} FROM {table} WHERE uploader = ?", [name])}
+        base = lambda names: {(name or "").partition("~")[0] for name in names}
+        problems = []
+        if source == into:
+            problems.append("both names are the same")
+        if not sessions:
+            problems.append(f"nothing has been uploaded as {source}")
+        target = self.account(into)
+        if target is None and not self.uploader_exists(into):
+            problems.append(f"there is no account or uploads named {into}")
+        both = base(runs_of(source)) & base(runs_of(into)) if source != into else set()
+        if both:
+            problems.append(f"both have a session named {', '.join(sorted(both))}")
+        if bool((self.account(source) or {}).get("excluded")) != bool((target or {}).get("excluded")):
+            problems.append("one of them is left out of the monster estimates and the other isn't (see exclude-account)")
+        return {"sessions": sessions, "rows": sum(s["rows"] for s in sessions), "links": count("run_slugs"),
+                "answers": count("answers"), "problems": problems}
+
+    def merge_accounts(self, source, into):
+        """Moves everything uploaded as `source` to `into`: rows, run links and answers. All of it
+        or nothing. The source account itself (its sign-in and key) stays, with nothing in it.
+        Returns merge_plan's account of what moved; raises ValueError if it can't be done."""
+        with self._writing() as conn:
+            conn.execute("BEGIN IMMEDIATE")   # so nothing arrives between the check and the move
+            plan = self.merge_plan(source, into)
+            if plan["problems"]:
+                raise ValueError("; ".join(plan["problems"]))
+            for table in ("events", "run_slugs", "answers", "session_edits"):
+                conn.execute(f"UPDATE {table} SET uploader = ? WHERE uploader = ?", [into, source])
+            # Stored fits remember the runs they were made from, by account: left as they were, those
+            # runs would look like new ones and a fit would be checked against its own hits.
+            mine = f"{source}\n"
+            for key, text in conn.execute("SELECT key, fit FROM fit_cache").fetchall():
+                fit = json.loads(text)
+                sources = fit.get("sources") or []
+                if any(s.startswith(mine) for s in sources):
+                    fit["sources"] = sorted({f"{into}\n{s[len(mine):]}" if s.startswith(mine) else s for s in sources})
+                    conn.execute("UPDATE fit_cache SET fit = ? WHERE key = ?", [json.dumps(fit), key])
+            conn.execute("DELETE FROM saved WHERE kind IN (%s) AND substr(key, 1, ?) = ?"
+                         % ", ".join("?" for _ in self._SAVED_BY_ACCOUNT), [*self._SAVED_BY_ACCOUNT, len(mine), mine])
+            conn.execute("DELETE FROM jobs WHERE substr(key, 1, ?) = ?", [len(mine), mine])
+            conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'edits'")   # the run list and fits look again
+            conn.execute("INSERT INTO meta (key, value) VALUES ('merges', 1) ON CONFLICT (key) DO UPDATE SET value = value + 1")
+        return plan
+
+    def merges(self):
+        """How many times accounts were merged: a run list kept from before one names the wrong account."""
+        row = self._conn.execute("SELECT value FROM meta WHERE key = 'merges'").fetchone()
+        return row[0] if row else 0
+
+    def backup(self, path):
+        """A complete copy of the database, as it stands, in a new file."""
+        copy = sqlite3.connect(path)
+        try:
+            self._conn.backup(copy)
+        finally:
+            copy.close()
 
     def uploader_exists(self, name):
         return self._conn.execute("SELECT 1 FROM events WHERE uploader = ? LIMIT 1", [name]).fetchone() is not None

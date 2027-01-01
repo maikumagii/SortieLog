@@ -323,6 +323,15 @@ it only changes rows with no DMG yet. Narrow it with `--session <id>` or
 at other times, and add `--main-name Mandau` to record the name too. `--overwrite` replaces
 DMG already present. The dashboard refits on its next refresh.
 
+```bash
+docker compose exec sortielog python -m sortielog.admin merge-accounts --from oldname --into newname
+```
+Moves everything uploaded under one account name to another, for a player who ended up with two.
+This only shows what would move; add `--apply` to do it. It copies the database first, next to the
+original, and the copy stays until you delete it. Run links keep working. Do it while nobody is
+uploading: uploads wait while it works. The emptied account can still sign in, and uploads sent
+with its key still go to it, so check which key the addon uses.
+
 After changing keys, run `docker compose up -d`. The data lives in the
 `sortielog-data` volume. To back it up: `docker compose cp sortielog:/data ./backup`.
 

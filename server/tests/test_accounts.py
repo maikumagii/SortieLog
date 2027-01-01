@@ -165,3 +165,61 @@ def test_an_account_an_admin_lets_see_all_runs_sees_everyones_but_answers_for_no
         assert [p["player"] for p in kalali.get("/api/players").json()] == ["Kalali"]
         assert admin.main(["--db", db, "see-own", "--name", "karari"]) == 0
         assert karari.get("/api/players").json() == [] and karari.get("/api/me").json()["sees_all"] is False
+
+
+def test_merging_accounts_moves_everything_after_showing_it_and_backing_up(tmp_path, capsys):
+    from sortielog import admin
+    from sortielog.store import Store
+    now, db = time.time(), str(tmp_path / "acc.db")
+    with TestClient(make(tmp_path)) as old, TestClient(old.app) as new, TestClient(old.app) as friend:
+        keys = {name: client.post("/api/account/signup", json={"name": name, "password": "correct horse"}).json()["key"]
+                for name, client in (("kalali", old), ("karari", new), ("friend", friend))}
+        def send(name, session, n=8, **row):
+            old.post("/ingest", json=[swing(i, t=now + i, session=session, **row) for i in range(n)], headers={"X-Token": keys[name]})
+        send("kalali", "one")
+        send("karari", "two")
+        send("friend", "one", actor="Valsur")           # the same session name as kalali's, someone else's
+        (run,) = old.get("/api/runs").json()
+        store = old.app.state.store
+        store.fit_put("DEF|Kalali|Bat|Dagger|1|0", "h", 200, True, 200,
+                      {"status": "estimate", "sources": ["friend\none\n0", "kalali\none\n0"]})
+        store.saved_put("piece", "kalali\none~1\n", "x", {})
+        merge = ["--db", db, "merge-accounts", "--from", "Kalali", "--into", "karari"]
+
+        assert admin.main(merge) == 0                   # only shows it
+        shown = capsys.readouterr().out
+        assert "1 session(s), 8 rows, 1 run link(s)" in shown and "Nothing has changed" in shown
+        assert len(old.get("/api/runs").json()) == 1 and not list(tmp_path.glob("*before-merge*"))
+
+        assert admin.main(merge + ["--apply"]) == 0
+        (copy,) = tmp_path.glob("*before-merge*")
+        before = Store(str(copy))
+        assert before.session_count("kalali", "one") == 8    # the copy is as it was
+        before.close()
+        assert old.get("/api/runs").json() == [] and old.get("/api/me").json()["account"] == "kalali"
+        mine = new.get("/api/runs").json()
+        assert sorted(r["session"] for r in mine) == ["one~1", "two~1"] and {r["uploader"] for r in mine} == {"karari"}
+        assert next(r["slug"] for r in mine if r["session"] == "one~1") == run["slug"]       # links still work
+        assert store.fit_get("DEF|Kalali|Bat|Dagger|1|0")["fit"]["sources"] == ["friend\none\n0", "karari\none\n0"]
+        assert store.saved_get("piece", "kalali\none~1\n") is None
+        assert [p["player"] for p in friend.get("/api/players").json()] == ["Valsur"]          # untouched
+
+
+def test_accounts_that_cannot_be_merged_are_left_alone(tmp_path, capsys):
+    from sortielog import admin
+    from sortielog.store import Store
+    db = str(tmp_path / "m.db")
+    store = Store(db)
+    for name in ("a_one", "b_two"):
+        store.account_create(name, "x", name)
+        store.insert([swing(i, session="same") for i in range(3)], name)
+    run = lambda source, into: admin.main(["--db", db, "merge-accounts", "--from", source, "--into", into, "--apply"])
+    for source, into, why in (("a_one", "b_two", "both have a session"), ("a_one", "a_one", "the same"),
+                              ("nobody", "b_two", "nothing has been uploaded"), ("a_one", "typo", "no account")):
+        assert run(source, into) == 1 and why in capsys.readouterr().err
+    store.insert([swing(1, session="other")], "c_three")
+    store.account_create("c_three", "x", "c_three")
+    store.account_update("c_three", excluded=1)
+    assert run("c_three", "b_two") == 1 and "left out" in capsys.readouterr().err
+    assert store.session_count("a_one", "same") == 3 and not list(tmp_path.glob("*before-merge*"))
+    store.close()
