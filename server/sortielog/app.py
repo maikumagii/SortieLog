@@ -31,8 +31,8 @@ from fastapi.staticfiles import StaticFiles
 from .accounts import (COOKIE, MIN_PASSWORD, SESSION_DAYS, check_password, clean_name, digest, hash_password, new_key,
                        new_session, new_slug)
 from .advice import advise, profiles_text
-from .engine import (FULL, REPORT_TTL, Inline, Results, Settings, bench_sig, monster_key, monster_sig, overview_key,
-                     overview_sig, Profiles, runs_list, signature)
+from .engine import (FULL, REPORT_TTL, Inline, Results, Settings, bench_sig, character_runs, deleted_characters, every_run,
+                     monster_key, monster_sig, overview_key, overview_sig, unnamed, Profiles, runs_list, signature)
 from .families import DAMAGE_TYPES, damage_type
 from .gearsets import gear_sets
 from .model import infer_cast_debuffs
@@ -42,12 +42,13 @@ from .answers import SAID_BY_UPLOADER, level_readings, run_answers, stated_roll
 from .variants import target_label
 from .rules import RULES_TEXT, decode
 from .schema import normalize
-from .store import Store
+from .store import Store, fought, removed
 
 log = logging.getLogger("sortielog")
 STATIC = Path(__file__).parent / "static"
 MAX_BODY = 5_000_000
 SLOW_SECONDS = float(os.environ.get("SORTIELOG_SLOW_MS", "500")) / 1000   # requests slower than this are logged
+RUN_SETTLES = 600   # seconds after its last row before a run can be deleted
 ADDON_URL = "https://github.com/maikumagii/SortieLog"
 ADDON_FILE = "https://raw.githubusercontent.com/maikumagii/SortieLog/main/SortieLog.lua"
 ADDON_SECONDS = 300   # a fetched copy of the addon is passed on this long before GitHub is asked again
@@ -312,6 +313,12 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             raise HTTPException(status_code=403 if viewer(request) else 401,
                                 detail="Only the run's uploader can answer that." if say and viewer(request) else "Sign in to see that.")
 
+    def own_data(request, uploader):
+        """Refuses a request to delete what isn't the signed-in account's own, whoever may see it."""
+        if not is_uploader(request, uploader):
+            raise HTTPException(status_code=403 if viewer(request) else 401,
+                                detail="You can only delete your own runs." if viewer(request) else "Sign in first.")
+
     def whose(request, uploader):
         """The uploader a listing is about: with accounts on, your own, or for an account that sees
         every run the one asked for (None: everyone's)."""
@@ -479,7 +486,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         kinds = kind.split(",") if kind else None
         uploader = whose(request, uploader)   # raw rows are only handed to the account that uploaded them
         return request.app.state.store.query(kinds, target, session, after_id=after_id, limit=min(limit, 5000),
-                                             newest_first=after_id is None, uploader=uploader)
+                                             newest_first=after_id is None, uploader=uploader, visible=True)
 
     # Requests never compute. They read what the engine saved and, when it's missing or out of
     # date, ask the engine for it (a job). A request waits up to job_wait for a job it asked for,
@@ -556,7 +563,8 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         args = (target, session, uploader, minutes)
         key = repr(args)
         found, stale = analysis_entry(store, key, args, minutes)
-        now = time.time()
+        now, gone = time.time(), deleted_characters(store)
+        shown = lambda result: unnamed(result, gone) if gone else result
         fits = [j for j in store.jobs_active() if j["kind"] == "fit"]
         job = next((j for j in fits if j["key"] == key), None)
         fitting = None
@@ -570,11 +578,11 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
             # Never fitted for this filter: show the all-data result (marked) until its own fit lands.
             full = results.get(store, FULL)
             if full is not None:
-                return dict(full[2], stale=True, fallback="all data", pending=len(fits), progress=fitting)
+                return dict(shown(full[2]), stale=True, fallback="all data", pending=len(fits), progress=fitting)
         if found is None:
             return {"status": "fitting", "pending": len(fits), "progress": fitting, "targets": [], "def_fits": [],
                     "eva_fits": [], "ws": [], "melee": [], "rows": None}
-        return dict(found[2], stale=stale, pending=len(fits), progress=fitting)
+        return dict(shown(found[2]), stale=stale, pending=len(fits), progress=fitting)
 
     @app.get("/api/profiles")
     def profiles(request: Request):
@@ -715,7 +723,63 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         if not uploader or not session:
             raise HTTPException(status_code=400, detail="Say which run.")
         own(request, uploader)
+        store = request.app.state.store
+        gone = store.removed_runs()
+        if (uploader, session.partition("~")[0]) in gone and any(
+                r["session"] == session and r["uploader"] == uploader and removed(gone, r) for r in every_run(store)):
+            raise HTTPException(status_code=404, detail="That run was deleted.")
         return uploader, session
+
+    def delete_runs(store, uploader, runs):
+        """Deletes runs for their uploader (store.remove_runs); says how many of them were listed."""
+        latest = max((r["last"] or 0 for r in runs), default=0)
+        if latest > time.time() - RUN_SETTLES:   # its later rows would come back as a run of their own
+            raise HTTPException(status_code=409, detail="A run is still going, or only just ended. Nothing was deleted: "
+                                                        f"try again {RUN_SETTLES // 60} minutes after your last hit.")
+        gone = store.removed_runs()
+        runs = [r for r in runs if r["start"] is not None and not removed(gone, r)]
+        if runs:
+            store.remove_runs(uploader, runs)
+        return {"deleted": sum(1 for r in runs if fought(r))}
+
+    @app.post("/api/runs/delete")
+    async def runs_delete(request: Request):
+        """Deletes runs, given by their links, from the signed-in account's own history. Their hits
+        still count in the monster estimates."""
+        data = await body_json(request)
+        slugs = data.get("runs")
+        if not isinstance(slugs, list) or not slugs or not all(isinstance(s, str) for s in slugs):
+            raise HTTPException(status_code=400, detail="Say which runs.")
+
+        def work():
+            store, wanted = request.app.state.store, collections.defaultdict(set)
+            for slug in slugs:
+                found = store.run_for_slug(slug)
+                if not found:
+                    raise HTTPException(status_code=404, detail="No run has that link.")
+                own_data(request, found[0])
+                wanted[found[0]].add(found[1])
+            if len(wanted) > 1:   # only with accounts off
+                raise HTTPException(status_code=400, detail="Delete one player's runs at a time.")
+            ((uploader, names),) = wanted.items()
+            return delete_runs(store, uploader, [r for r in every_run(store) if r["uploader"] == uploader and r["session"] in names])
+        return await asyncio.to_thread(work)
+
+    @app.post("/api/characters/delete")
+    async def character_delete(request: Request):
+        """Deletes one of the signed-in account's characters: every run of theirs so far, as above.
+        The character is back if it uploads again."""
+        data = await body_json(request)
+
+        def work():
+            store = request.app.state.store
+            uploader, player = viewer(request) if accounts else data.get("uploader"), str(data.get("player") or "")
+            own_data(request, uploader)
+            found = character_runs(store, uploader, player) if player else []
+            if not found:
+                raise HTTPException(status_code=404, detail="You have no character of that name.")
+            return delete_runs(store, uploader, found)
+        return await asyncio.to_thread(work)
 
     # A run's report is kept in pieces: an overview (who, when, food, the group's damage) and one
     # piece per monster, each saved with what it was built from. The page asks for them one at a

@@ -22,6 +22,7 @@ import os
 import signal
 import threading
 import time
+from collections import defaultdict
 
 from .advice import build_profiles
 from .analysis import analyze, collect_digests, parse_tp_bonus
@@ -32,7 +33,7 @@ from .gearsets import gear_pdl
 from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy
 from .report import REPORT_KINDS, build_target, extend_run, prepare_run, run_overview, zone_split
-from .store import RUNS_SAVED, Store, fought
+from .store import RUNS_SAVED, Store, fought, removed
 from .variants import target_label, with_levels
 
 log = logging.getLogger("sortielog")
@@ -96,7 +97,9 @@ def bench_sig(store, uploader, player):
     what each was read at."""
     found = {key.split("\n", 1)[1]: (sig, items) for key, (sig, items) in store.saved_all("bench").items()
              if key.startswith(uploader + "\n") and any(not player or item[0] == player for item in items)}
-    return json.dumps(sorted((session, entry[0]) for session, entry in found.items())), found
+    gone = {session: ranges for (name, session), ranges in store.removed_runs().items() if name == uploader and session in found}
+    return json.dumps(sorted([session, entry[0]] + ([sorted(gone[session])] if session in gone else [])
+                             for session, entry in found.items())), found
 
 
 def _hp(store, known):
@@ -137,21 +140,14 @@ def profiles_with_hp(store, result, hp_cache):
     return with_wiki(store, known)
 
 
+DELETED = "(deleted)"   # stands in for a deleted character's name
 REPORT_TTL = 20   # seconds the run list is reused while rows keep arriving
 
 
-def runs_list(store):
-    """Every run with a fight in it (store.fought: your swings or weapon skills, or the party's
-    damage or damage taken, so a healer who never swings still logs the group's), newest first.
-    A run where nothing was fought (healing in town) isn't listed, though its link still opens it. A session's
-    runs are saved with its row count and only worked out again when that session gets new rows.
-    This is one SQL query per changed session, so the web app does it itself: SQLite does the
-    work, not Python."""
-    sig, merges = signature(store), store.merges()
-    kept = getattr(store, "runs_kept", None)   # kept with the store it was read from
-    if kept is not None and kept[3] == merges and (kept[0] == sig or time.time() - kept[2] < REPORT_TTL):
-        return kept[1]
-    saved, found, rebuilt = store.saved_all("runs"), [], 0
+def every_run(store):
+    """Every run stored, fought in or not, deleted or not. A session's runs are saved with its row
+    count and only worked out again when that session gets new rows."""
+    sig, saved, found, rebuilt = signature(store), store.saved_all("runs"), [], 0
     for uploader, session, rows in store.session_sizes():
         if uploader is None or session is None:
             continue
@@ -161,11 +157,55 @@ def runs_list(store):
             entry = (wanted, store.runs(uploader, session))
             store.saved_put("runs", key, *entry)
             rebuilt += 1
-        found.extend(run for run in entry[1] if fought(run))
-    found.sort(key=lambda r: -(r["last"] or 0))
+        found.extend(entry[1])
     if rebuilt:
         log.info("runs: worked out %d session(s) again, %d run(s) in all", rebuilt, len(found))
-    store.runs_kept = (sig, found, time.time(), merges)
+    return found
+
+
+def character_runs(store, uploader, player):
+    """Every run of one character, listed or not (a walk through town isn't). One that names no
+    character goes with the rest of its session when that was all this character's."""
+    sessions = defaultdict(list)
+    for run in every_run(store):
+        if run["uploader"] == uploader:
+            sessions[run["session"].partition("~")[0]].append(run)
+    return [run for runs in sessions.values() for run in runs
+            if run["player"] == player or (not run["player"] and {r["player"] for r in runs if r["player"]} == {player})]
+
+
+def deleted_characters(store):
+    """Names of characters with deleted runs and none left: the estimates count their hits, unnamed."""
+    gone = store.removed_runs()
+    if not gone:
+        return set()
+    return {run["player"] for run in every_run(store) if run["player"] and removed(gone, run)} - {run["player"] for run in runs_list(store)}
+
+
+def unnamed(value, names):
+    """A copy of an analysis with these characters' names, and whose uploads they were, taken out."""
+    if isinstance(value, list):
+        return [unnamed(v, names) for v in value]
+    if not isinstance(value, dict):
+        return value
+    theirs = any(value.get(k) in names for k in ("player", "actor") if isinstance(value.get(k), str))
+    return {k: DELETED if theirs and v is not None and k in ("player", "actor", "uploader") else unnamed(v, names) for k, v in value.items()}
+
+
+def runs_list(store):
+    """Every run with a fight in it (store.fought: your swings or weapon skills, or the party's
+    damage or damage taken, so a healer who never swings still logs the group's), newest first.
+    A run where nothing was fought (healing in town) isn't listed, though its link still opens it, and nor is
+    one its uploader deleted. This is one SQL query per changed session, so the web app does it itself: SQLite does the
+    work, not Python."""
+    sig, changed = signature(store), store.runs_changed()
+    kept = getattr(store, "runs_kept", None)   # kept with the store it was read from
+    if kept is not None and kept[3] == changed and (kept[0] == sig or time.time() - kept[2] < REPORT_TTL):
+        return kept[1]
+    gone = store.removed_runs()
+    found = [run for run in every_run(store) if fought(run) and not removed(gone, run)]
+    found.sort(key=lambda r: -(r["last"] or 0))
+    store.runs_kept = (sig, found, time.time(), changed)
     return found
 
 
@@ -581,7 +621,7 @@ class Engine:
             progress.update(0.8 * i / max(len(sessions), 1), "reading benchmark fights")
             wanted = {item[1] for item in items if not player or item[0] == player}
             names |= wanted
-            rows += [r for r in store.session_rows(uploader, session)
+            rows += [r for r in store.query(session=session, uploader=uploader, visible=True)
                      if r.get("target") in wanted and (not player or r.get("actor") == player)]
         progress.update(0.8, "working out benchmarks")
         store.saved_put("benchmarks", f"{uploader}\n{player or ''}", sig, benchmarks(rows, names))
@@ -591,7 +631,7 @@ class Engine:
         store = self.store
         sig = "%d:%d:%f" % (*signature(store), time.time())   # what it was read at, and when (reused for REPORT_TTL)
         progress.update(0.0, "reading your hits", force=True)
-        rows = store.query(["ws", "melee", "melee_miss", "state"], uploader=uploader)
+        rows = store.query(["ws", "melee", "melee_miss", "state"], uploader=uploader, visible=True)
         progress.set_units(len(rows))
         progress.update(0.5, "filling in Accuracy")
         rows, _ = fill_accuracy(rows)
