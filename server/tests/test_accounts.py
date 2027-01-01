@@ -1,3 +1,4 @@
+import json
 import time
 
 from fastapi.testclient import TestClient
@@ -222,4 +223,98 @@ def test_accounts_that_cannot_be_merged_are_left_alone(tmp_path, capsys):
     store.account_update("c_three", excluded=1)
     assert run("c_three", "b_two") == 1 and "left out" in capsys.readouterr().err
     assert store.session_count("a_one", "same") == 3 and not list(tmp_path.glob("*before-merge*"))
+    store.close()
+
+
+def test_players_delete_their_own_runs_and_characters_and_the_estimates_keep_the_hits(tmp_path):
+    from sortielog.engine import deleted_characters, unnamed
+    long_ago = time.time() - 86400
+    with TestClient(make(tmp_path)) as mine, TestClient(mine.app) as friend, TestClient(mine.app) as watcher:
+        keys = {name: client.post("/api/account/signup", json={"name": name, "password": "correct horse"}).json()["key"]
+                for name, client in (("kalali", mine), ("friend", friend), ("watcher", watcher))}
+        store = mine.app.state.store
+        store.account_update("watcher", sees_all=1)
+        def send(name, session, start, zones=("Tomb",), **row):
+            rows = [swing(n * 10 + i, t=start + n * 100 + i, session=session, zone=zone, gear="g1", **row)
+                    for n, zone in enumerate(zones) for i in range(8)]
+            assert mine.post("/ingest", json=rows, headers={"X-Token": keys[name]}).status_code == 200
+            return rows
+        first = send("kalali", "one", long_ago, zones=("Tomb", "Sky", "Sea"))
+        send("kalali", "two", long_ago + 2000)
+        send("kalali", "alt", long_ago + 4000, actor="Mule")
+        send("friend", "one", long_ago, actor="Valsur")
+        runs = {r["session"]: r["slug"] for r in mine.get("/api/runs").json()}
+        assert sorted(runs) == ["alt~1", "one~1", "one~2", "one~3", "two~1"]
+        rows, edits, links = store._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], store.fit_revision(), dict(runs)
+        delete = lambda client, *slugs: client.post("/api/runs/delete", json={"runs": list(slugs)})
+
+        # Only their uploader's to delete, whoever else may see them.
+        assert delete(watcher, runs["one~2"]).status_code == 403 and delete(friend, runs["one~2"]).status_code == 403
+        assert TestClient(mine.app).post("/api/runs/delete", json={"runs": [runs["one~2"]]}).status_code == 401
+        theirs = friend.get("/api/runs").json()[0]["slug"]
+        assert delete(mine, runs["one~2"], theirs).status_code == 403      # and then none of them go
+        assert delete(mine, "nope").status_code == 404 and delete(mine).status_code == 400
+        assert len(mine.get("/api/runs").json()) == 5
+
+        # The middle run of a session goes; the ones either side keep their links.
+        store.answer_put("kalali", "one~2", "roll_plus", "x", None, "3")
+        assert delete(mine, runs["one~2"]).json() == {"deleted": 1}
+        left = {r["session"]: r["slug"] for r in mine.get("/api/runs").json()}
+        assert left == {k: v for k, v in links.items() if k != "one~2"}
+        assert len(watcher.get("/api/runs").json()) == 5                   # four of these and the friend's
+        for client in (mine, watcher):
+            assert client.get("/api/report/overview", params={"run": links["one~2"]}).status_code == 404
+            assert client.get("/api/report/overview", params={"uploader": "kalali", "session": "one~2"}).status_code == 404
+        assert mine.get("/api/report/overview", params={"run": links["one~3"]}).status_code == 200
+        assert {r["zone"] for r in mine.get("/api/events", params={"session": "one"}).json()} == {"Tomb", "Sea"}
+        assert {s["session"]: s["events"] for s in mine.get("/api/sessions").json()}["one"] == 16
+        assert store.answers("kalali") == [] and sum(u["n"] for u in store.gear_usage("kalali", "Kalali")) == 24
+
+        # Every row is still there for the estimates, nothing is refitted, and the same log sent again changes nothing.
+        mine.post("/ingest", json=first, headers={"X-Token": keys["kalali"]})
+        assert store._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == rows and store.fit_revision() == edits
+        assert sum(n for _, _, n in store.session_sizes()) == rows and len(store.query(["melee"])) == rows
+        assert len(mine.get("/api/runs").json()) == 4
+
+        # A whole character: the other one stays, and so does someone else's.
+        character = lambda client, player: client.post("/api/characters/delete", json={"player": player})
+        assert character(mine, "Valsur").status_code == 404 and character(watcher, "Kalali").status_code == 404
+        assert character(mine, "Kalali").json() == {"deleted": 3}
+        assert mine.get("/api/me").json()["characters"] == ["Mule"]
+        assert [s["session"] for s in mine.get("/api/sessions").json()] == ["alt"]
+        assert [p["player"] for p in friend.get("/api/players").json()] == ["Valsur"]
+        assert character(mine, "Kalali").json() == {"deleted": 0}
+
+        # The public estimates still count its hits, without its name.
+        assert deleted_characters(store) == {"Kalali"}
+        found = {"def_fits": [{"player": "Kalali", "n": 9}, {"player": "Mule", "n": 2}],
+                 "anomalies": [{"actions": [{"actor": "Kalali", "uploader": "kalali", "detail": "x"}]}]}
+        assert unnamed(found, {"Kalali"}) == {
+            "def_fits": [{"player": "(deleted)", "n": 9}, {"player": "Mule", "n": 2}],
+            "anomalies": [{"actions": [{"actor": "(deleted)", "uploader": "(deleted)", "detail": "x"}]}]}
+        text = mine.get("/api/analysis").text
+        assert "Kalali" not in text and "kalali" not in text
+
+        # Playing it again brings it back with the new run only; a run still going isn't deleted.
+        send("kalali", "new", time.time() - 300)
+        store.runs_kept = None                                             # (the list is reused for a few seconds)
+        assert sorted(r["session"] for r in mine.get("/api/runs").json()) == ["alt~1", "new~1"]
+        assert character(mine, "Kalali").status_code == 409
+        assert "new~1" in {r["session"] for r in mine.get("/api/runs").json()}
+
+
+def test_deleting_runs_leaves_them_out_of_benchmarks_but_not_of_the_fit(tmp_path):
+    from sortielog.analysis import collect_digests
+    from sortielog.engine import bench_sig
+    from sortielog.store import Store
+    store = Store(str(tmp_path / "b.db"))
+    store.insert([swing(i, t=5.0 + i) for i in range(9)], "kalali")
+    store.saved_put("bench", "kalali\ns", "9", [["Kalali", "Locus Dire Bat"]])
+    store.saved_put("benchmarks", "kalali\nKalali", "old", [1])
+    before, fitted = bench_sig(store, "kalali", "Kalali")[0], json.dumps(collect_digests(store)[0])
+    store.saved_put("bench", "kalali\ns", "9", [["Kalali", "Locus Dire Bat"]])
+    store.remove_runs("kalali", store.runs("kalali"))
+    assert store.saved_get("benchmarks", "kalali\nKalali") is None and bench_sig(store, "kalali", "Kalali")[0] != before
+    assert store.query(session="s", uploader="kalali", visible=True) == []
+    assert json.dumps(collect_digests(store)[0]) == fitted
     store.close()

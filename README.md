@@ -821,6 +821,10 @@ to fill up.
     its existing key from `SORTIELOG_KEYS`. Those keys keep working.
   - *Leaving bad data out:* `admin exclude-account --name X` drops an account's uploads from
     the monster estimates (`include-account` brings them back); `admin accounts` lists them.
+  - Players delete their own runs (Delete Runs on the run list, or Delete Run on a run) and
+    characters (on the account page). The runs, their links and answers go from the site for
+    everyone; the rows stay in the database under the account's name and still count in the
+    monster estimates, so nothing is fitted again.
   - `SORTIELOG_SIGNUP=closed` stops new accounts; `SORTIELOG_INVITE=<code>` requires a code.
 - **Ranges** assume the model is right, so check the segment table.
 - **Level correction:** off by default (`SORTIELOG_LEVEL_DIFF`).

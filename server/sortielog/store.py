@@ -45,6 +45,18 @@ def fought(run):
     return bool(run.get("swings") or run.get("weapon_skills") or run.get("party") or (run.get("heals") and run.get("monsters")))
 
 
+# Rows that aren't in a run their uploader deleted (store.remove_runs).
+VISIBLE = ("NOT EXISTS (SELECT 1 FROM removed_runs r WHERE r.uploader = events.uploader AND r.session = events.session "
+           "AND events.t BETWEEN r.start AND r.last)")
+
+
+def removed(ranges, run):
+    """Whether a run (as store.runs gives it) was deleted. ranges: store.removed_runs(). A run is
+    told by when it starts, not its number: numbers move when a session's runs are split."""
+    return any(start <= run["start"] < last or run["start"] == start
+               for start, last in ranges.get((run["uploader"], run["session"].partition("~")[0]), ()) if run["start"] is not None)
+
+
 class Store:
     """The database. Each thread reads through a connection of its own, so a long read never
     holds up anyone else (SQLite in WAL mode lets readers run alongside a writer). Writes in one
@@ -109,6 +121,10 @@ class Store:
             self._conn.execute("CREATE TABLE IF NOT EXISTS web_sessions (hash TEXT PRIMARY KEY, account TEXT, expires REAL)")
             self._conn.execute("CREATE TABLE IF NOT EXISTS run_slugs (slug TEXT PRIMARY KEY, uploader TEXT, run TEXT, "
                                "UNIQUE (uploader, run))")
+            # Runs their uploader deleted. Their rows stay, for the monster estimates; the run, its
+            # link and everything that's about the player leave them out.
+            self._conn.execute("CREATE TABLE IF NOT EXISTS removed_runs (uploader TEXT, session TEXT, start REAL, last REAL, "
+                               "removed REAL, PRIMARY KEY (uploader, session, start))")
             # The engine's work: what the web app asked for, and how far along it is. One row per
             # piece of work (kind, key), kept after it's done so asking again is an update.
             self._conn.execute("CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, kind TEXT, key TEXT, args TEXT, "
@@ -394,11 +410,11 @@ class Store:
         return dict(split_gearset(detail) for (detail,) in rows if detail)
 
     def gear_usage(self, uploader, player=None):
-        """How often each set was used for what, and the Attack in it under each set of buffs."""
+        """How often each set was used for what (deleted runs aside), and the Attack in it under each set of buffs."""
         sql = ("SELECT job, gear, CASE WHEN kind = 'ws' THEN 'ws' ELSE 'melee' END AS kind, CASE WHEN kind = 'ws' THEN ws END AS ws, "
                "buffs, COUNT(*) AS n, AVG(attack) AS attack, MAX(t) AS last FROM events "
-               "WHERE uploader = ? AND gear IS NOT NULL AND is_me = 1 AND kind IN ('melee', 'melee_miss', 'ws')"
-               + (" AND actor = ?" if player else "") + " GROUP BY job, gear, 3, 4, buffs")
+               "WHERE uploader = ? AND gear IS NOT NULL AND is_me = 1 AND kind IN ('melee', 'melee_miss', 'ws') AND "
+               + VISIBLE + (" AND actor = ?" if player else "") + " GROUP BY job, gear, 3, 4, buffs")
         return [dict(r) for r in self._conn.execute(sql, [uploader] + ([player] if player else [])).fetchall()]
 
     def foods(self):
@@ -410,8 +426,9 @@ class Store:
         return self._foods
 
     def query(self, kinds=None, target=None, session=None, since=None, after_id=None, limit=None,
-              newest_first=False, uploader=None):
-        clauses, params = [], []
+              newest_first=False, uploader=None, visible=False):
+        """Stored rows. visible: leave out the runs their uploader deleted."""
+        clauses, params = [VISIBLE] if visible else [], []
         if kinds:
             clauses.append("kind IN (%s)" % ", ".join("?" for _ in kinds))
             params.extend(kinds)
@@ -436,10 +453,10 @@ class Store:
 
     def sessions(self, uploader=None):
         sql = ("SELECT session, uploader, COUNT(*) AS events, MIN(t) AS start, MAX(t) AS last, "
-               "GROUP_CONCAT(DISTINCT target) AS targets FROM events")
+               "GROUP_CONCAT(DISTINCT target) AS targets FROM events WHERE " + VISIBLE)
         params = []
         if uploader:
-            sql += " WHERE uploader = ?"
+            sql += " AND uploader = ?"
             params.append(uploader)
         sql += " GROUP BY session, uploader ORDER BY MAX(t) DESC"
         return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
@@ -632,7 +649,7 @@ class Store:
             plan = self.merge_plan(source, into)
             if plan["problems"]:
                 raise ValueError("; ".join(plan["problems"]))
-            for table in ("events", "run_slugs", "answers", "session_edits"):
+            for table in ("events", "run_slugs", "answers", "session_edits", "removed_runs"):
                 conn.execute(f"UPDATE {table} SET uploader = ? WHERE uploader = ?", [into, source])
             # Stored fits remember the runs they were made from, by account: left as they were, those
             # runs would look like new ones and a fit would be checked against its own hits.
@@ -647,13 +664,41 @@ class Store:
                          % ", ".join("?" for _ in self._SAVED_BY_ACCOUNT), [*self._SAVED_BY_ACCOUNT, len(mine), mine])
             conn.execute("DELETE FROM jobs WHERE substr(key, 1, ?) = ?", [len(mine), mine])
             conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'edits'")   # the run list and fits look again
-            conn.execute("INSERT INTO meta (key, value) VALUES ('merges', 1) ON CONFLICT (key) DO UPDATE SET value = value + 1")
+            self._runs_changed()
         return plan
 
-    def merges(self):
-        """How many times accounts were merged: a run list kept from before one names the wrong account."""
-        row = self._conn.execute("SELECT value FROM meta WHERE key = 'merges'").fetchone()
+    def _runs_changed(self):
+        """Notes that a run list kept from before is wrong, not just old. Call inside _writing()."""
+        self._conn.execute("INSERT INTO meta (key, value) VALUES ('runs_changed', 1) ON CONFLICT (key) DO UPDATE SET value = value + 1")
+
+    def runs_changed(self):
+        """How many times accounts were merged or runs deleted."""
+        row = self._conn.execute("SELECT value FROM meta WHERE key = 'runs_changed'").fetchone()
         return row[0] if row else 0
+
+    def removed_runs(self):
+        """{(uploader, session): [(start, last), ...]} of the runs their uploader deleted."""
+        found = defaultdict(list)
+        for uploader, session, start, last in self._conn.execute("SELECT uploader, session, start, last FROM removed_runs"):
+            found[(uploader, session)].append((start, last))
+        return found
+
+    def remove_runs(self, uploader, runs):
+        """Deletes runs (as runs() gives them) from their uploader's history: the runs, their links
+        and answers, and what's saved about them. Their rows stay and the estimates still count
+        them, so nothing is fitted again, and uploading the same log again doesn't bring them back."""
+        with self._writing() as conn:
+            for run in runs:
+                session, name = run["session"].partition("~")[0], run["session"]
+                conn.execute("INSERT OR REPLACE INTO removed_runs VALUES (?, ?, ?, ?, ?)",
+                             [uploader, session, run["start"], run["last"], time.time()])
+                for table in ("run_slugs", "answers"):
+                    conn.execute(f"DELETE FROM {table} WHERE uploader = ? AND run = ?", [uploader, name])
+                pieces = f"{uploader}\n{name}\n"
+                conn.execute("DELETE FROM saved WHERE kind = 'piece' AND substr(key, 1, ?) = ?", [len(pieces), pieces])
+            mine = f"{uploader}\n"
+            conn.execute("DELETE FROM saved WHERE kind IN ('benchmarks', 'loadouts') AND substr(key, 1, ?) = ?", [len(mine), mine])
+            self._runs_changed()
 
     def backup(self, path):
         """A complete copy of the database, as it stands, in a new file."""

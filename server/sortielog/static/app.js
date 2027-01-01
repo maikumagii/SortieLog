@@ -78,7 +78,7 @@ function drawMenu(players) {
       ${current(p) ? '<span class="tick-mark" aria-hidden="true">✓</span>' : ""}</button>`).join("")}
     <a class="menu-item" role="menuitem" href="#/setup"><span class="avatar small plus">+</span><span class="grow">Add a Character</span></a>
     ${account.account ? `<div class="menu-sep"></div>
-    <a class="menu-item" role="menuitem" href="#/account"><span class="grow">Upload Key &amp; Password</span></a>
+    <a class="menu-item" role="menuitem" href="#/account"><span class="grow">Account, Key &amp; Characters</span></a>
     <button class="menu-item" role="menuitem" data-out><span class="grow">Sign Out</span></button>` : ""}`;
   menu.querySelectorAll("button[data-i]").forEach((b) => (b.onclick = () => { closeMenu(); location.hash = "#/"; pick(players[Number(b.dataset.i)]); }));
   menu.querySelectorAll("a.menu-item").forEach((a) => (a.onclick = closeMenu));
@@ -230,16 +230,56 @@ async function home(token) {
   if (!me && players.length === 1) pick(players[0], false);
   if (!me) return chooser(players);
   showWho();
-  view.innerHTML = `<div id="live"></div><div class="row"><h1>${esc(me.player)}'s Runs</h1></div>
+  view.innerHTML = `<div id="live"></div><div class="row"><h1>${esc(me.player)}'s Runs</h1><span class="spacer"></span><span class="row" id="runs-tools"></span></div>
     <p class="muted">Each run is checked against what's known about the monsters you fought.</p>
     <div class="list rise" id="runs"><div class="empty">Loading…</div></div>`;
   let runs = (await api(`api/runs?uploader=${encodeURIComponent(me.uploader)}`)).filter((r) => r.player === me.player);
   if (token !== renderToken) return;
   runs.forEach((r) => (seenRuns[r.slug] = r));
-  $("runs").innerHTML = runs.map(runCard).join("") || `<div class="empty">No runs yet. Load the addon and fight something.</div>`;
-  if (runs.length) headline(runs[0], token);
+  const list = () => {
+    $("runs").innerHTML = runs.map((run, i) => runCard(run, i)).join("") || `<div class="empty">No runs yet. Load the addon and fight something.</div>`;
+    $("runs-tools").innerHTML = runs.length && ownRuns(me.uploader) ? `<button class="button small" id="runs-pick">Delete Runs…</button>` : "";
+    if ($("runs-pick")) $("runs-pick").onclick = () => pickRuns(runs, list);
+    if (runs.length) headline(runs[0], token);
+  };
+  list();
   live(token);
   every(6000, () => live(token));
+}
+
+// Deleting runs is for whoever uploaded them. The hits stay in the monster estimates, which don't
+// say whose they were to anyone but the server; the runs, their links and answers go.
+const ownRuns = (uploader) => !account.accounts || (!!account.account && account.account === uploader);
+const DELETE_NOTE = "Links to deleted runs stop working, and this can't be undone here. The hits still count in the monster estimates.";
+
+// The run list with a checkbox on each run. done() puts the ordinary list back.
+function pickRuns(runs, done) {
+  const many = (n) => `${num(n)} Run${n === 1 ? "" : "s"}`;
+  $("runs-tools").innerHTML = `<label class="small row pick-all"><input type="checkbox" id="pick-all"> Select All</label>
+    <button class="button small danger" id="pick-go" disabled>Delete</button><button class="button small" id="pick-stop">Cancel</button>`;
+  $("runs").innerHTML = `<div class="err small" id="pick-error" role="alert"></div>` + runs.map((run, i) => runCard(run, i, true)).join("");
+  const boxes = [...$("runs").querySelectorAll("input[data-slug]")], all = $("pick-all"), go = $("pick-go");
+  const chosen = () => boxes.filter((b) => b.checked).map((b) => b.dataset.slug);
+  const count = () => {
+    const n = chosen().length;
+    go.disabled = !n;
+    go.textContent = n ? `Delete ${many(n)}` : "Delete";
+    all.checked = n === boxes.length;
+    all.indeterminate = n > 0 && n < boxes.length;
+  };
+  boxes.forEach((b) => (b.onchange = count));
+  all.onchange = () => { boxes.forEach((b) => (b.checked = all.checked)); count(); };
+  $("pick-stop").onclick = done;
+  go.onclick = async () => {
+    const slugs = chosen();
+    if (!confirm(`Delete ${many(slugs.length)}? ${DELETE_NOTE}`)) return;
+    go.disabled = true;
+    go.innerHTML = `<span class="spin" aria-hidden="true"></span>Deleting…`;
+    try { await post("api/runs/delete", { runs: slugs }); }
+    catch (problem) { $("pick-error").textContent = problem.detail || "That didn't work. Try again."; count(); return; }
+    await loadAccount();
+    route();
+  };
 }
 
 function pick(player, go = true) {
@@ -276,18 +316,21 @@ function chooser(players) {
   view.querySelectorAll("button.tile").forEach((b) => (b.onclick = () => pick(players[Number(b.dataset.i)])));
 }
 
-function runCard(run, index) {
+// choose: a card to tick rather than open (see pickRuns).
+function runCard(run, index, choose = false) {
   const w = when(run.start);
   const targets = run.targets.slice(0, 6).map((t) => `<span class="badge">${esc(t)}</span>`).join("");
   const more = run.targets.length > 6 ? `<span class="badge">+${run.targets.length - 6} more</span>` : "";
-  return `<a class="card run" href="#/run/${encodeURIComponent(run.slug)}">
+  const [open, shut] = choose ? [`<label class="card run choose"><input type="checkbox" data-slug="${esc(run.slug)}">`, "</label>"]
+    : [`<a class="card run" href="#/run/${encodeURIComponent(run.slug)}">`, "</a>"];
+  return `${open}
     <div class="when"><div class="muted small">${esc(w.weekday)}</div><div class="day">${w.day}</div><div class="muted small">${esc(w.month)}</div></div>
     <div class="body"><h3>${esc(run.zones.join(", ") || "Unknown Area")} ${index === 0 ? '<span class="badge info">Latest</span>' : ""}</h3>
       <div class="muted small">${esc(w.time)} · ${esc(duration(run.last - run.start))} · ${esc(run.jobs.join(", ") || "?")}
         ${run.weapon_skills || run.swings ? `· ${num(run.weapon_skills)} Weapon Skills · ${num(run.swings)} Swings` : ""}${run.heals ? " · Healing" : ""}</div>
       <div class="chips" style="margin-top:.5rem">${targets}${more}</div>
-      ${index === 0 ? '<div id="headline" class="list" style="margin-top:.7rem"></div>' : ""}</div>
-    <div class="go">›</div></a>`;
+      ${index === 0 && !choose ? '<div id="headline" class="list" style="margin-top:.7rem"></div>' : ""}</div>
+    ${choose ? "" : '<div class="go">›</div>'}${shut}`;
 }
 
 async function headline(run, token) {
@@ -891,7 +934,8 @@ async function runPage(token, slug) {
   const query = `run=${encodeURIComponent(slug)}`;
   const run = seenRuns[slug];
   view.innerHTML = `<p class="row"><a class="link" href="#/">‹ Runs</a><span class="spacer"></span>
-      <button class="button small" data-copy="${esc(location.href)}" title="Anyone with this link can open the run">Copy Link</button></p>
+      <button class="button small" data-copy="${esc(location.href)}" title="Anyone with this link can open the run">Copy Link</button>
+      <button class="button small danger" id="r-delete" hidden>Delete Run</button></p><p class="err small" id="r-delete-error" role="alert"></p>
     <h1 id="r-title">Run</h1><div class="muted" id="r-sub">${progressLine({ state: "loading" }, "Loading the run")}</div><div id="r-food"></div>
     <div class="list" style="margin-top:1rem"><div id="r-points"></div><div id="r-group"></div><div id="r-ask"></div><div id="r-top"></div>
       <div class="row" id="r-order-row" hidden><span class="muted small" id="r-order-text"></span><span class="spacer"></span>
@@ -951,6 +995,15 @@ async function runPage(token, slug) {
   };
   $("r-order").onclick = () => { oldestFirst = !oldestFirst; store.set("slog-run-order", oldestFirst ? "oldest" : "newest"); reorder(); };
   let expected = null, lastEnd = run ? run.last : 0;
+  $("r-delete").onclick = async () => {
+    if (!confirm(`Delete this run? Its link stops working, and this can't be undone here. The hits still count in the monster estimates.`)) return;
+    $("r-delete").disabled = true;
+    try { await post("api/runs/delete", { runs: [slug] }); }
+    catch (problem) { $("r-delete-error").textContent = problem.detail || "That didn't work. Try again."; $("r-delete").disabled = false; return; }
+    delete seenRuns[slug];
+    await loadAccount();
+    go("#/");
+  };
 
   const head = (zones, player, job, start, end) => {
     const w = when(start);
@@ -1062,6 +1115,7 @@ async function runPage(token, slug) {
     let found;
     try { found = await api(`api/report/answers?${query}`); } catch (e) { return; }
     if (token !== renderToken) return;
+    $("r-delete").hidden = !found.can_answer;   // its uploader's to delete, as to answer for
     const text = JSON.stringify(found);
     if (text === askText) return;
     askText = text;
@@ -1534,6 +1588,11 @@ function accountPage(token) {
         <label><span>Current Password</span><input type="password" name="current" autocomplete="current-password" required></label>
         <label><span>New Password</span><input type="password" name="new" autocomplete="new-password" required minlength="8"></label>
         <div class="formline"><button class="button" type="submit">Change Password</button><span class="small" data-error></span></div></form>
+      ${account.characters.length ? `<div class="card"><h3>Delete a Character</h3>
+        <p class="muted small">Removes the character and all its runs so far from your account. ${DELETE_NOTE} If you play it again with the addon on, it comes back with just the new runs. To delete only some runs, use Delete Runs on your run list.</p>
+        ${account.characters.map((name, i) => `<div class="row character"><span class="avatar small">${esc(name[0] || "?")}</span><span class="grow">${esc(name)}</span>
+          <button class="button small danger" data-character="${i}">Delete</button></div>`).join("")}
+        <p class="err small" id="a-character-error" role="alert"></p></div>` : ""}
       <div class="card"><div class="formline"><button class="button" id="a-out">Sign Out</button></div></div>
     </div>`;
   $("a-key").onclick = async () => {
@@ -1547,6 +1606,19 @@ function accountPage(token) {
     try { await post("api/account/password", Object.fromEntries(new FormData(e.target).entries())); e.target.reset(); note.className = "small good-text"; note.textContent = "Password changed."; }
     catch (problem) { note.className = "err small"; note.textContent = problem.detail || "That didn't work."; }
   };
+  view.querySelectorAll("[data-character]").forEach((b) => (b.onclick = async () => {
+    const player = account.characters[Number(b.dataset.character)];
+    if (!confirm(`Delete ${player} and all of ${player}'s runs so far? ${DELETE_NOTE}`)) return;
+    b.disabled = true;
+    b.innerHTML = `<span class="spin" aria-hidden="true"></span>Deleting…`;
+    try { await post("api/characters/delete", { player }); }
+    catch (problem) { $("a-character-error").textContent = problem.detail || "That didn't work. Try again."; b.disabled = false; b.textContent = "Delete"; return; }
+    if (me && me.uploader === account.account && me.player === player) { me = null; store.set("slog-player", null); }
+    knownPlayers = null;
+    await loadAccount();
+    showWho();
+    route();
+  }));
   $("a-out").onclick = signOut;
 }
 

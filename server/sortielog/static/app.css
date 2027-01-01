@@ -126,6 +126,8 @@ a.card:hover, button.card:hover { border-color: var(--accent); }
 .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .button.primary:hover { filter: brightness(1.1); }
 .button:disabled { opacity: .45; cursor: default; filter: none; }
+.button.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+.button.danger:hover:not(:disabled) { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
 .button.small { padding: .25rem .65rem; font-size: .8rem; }
 
 input[type="text"], input[type="password"], input[type="number"], select {
@@ -188,7 +190,13 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
   color: var(--gold); font-weight: 700; font-size: .85rem; margin-bottom: .4rem; }
 
 /* Run cards */
-a.card.run { display: flex; gap: 1rem; align-items: flex-start; }
+a.card.run, label.card.run { display: flex; gap: 1rem; align-items: flex-start; }
+label.card.run { cursor: pointer; }
+label.card.run:hover, label.card.run:has(:checked) { border-color: var(--bad); }
+label.card.run > input { align-self: center; flex: none; width: 1.1rem; height: 1.1rem; }
+.pick-all { gap: .4rem; cursor: pointer; }
+.row.character { margin-top: .6rem; }
+.row.character .grow { flex: 1; }
 .run .when { flex: none; width: 5.2rem; text-align: center; }
 .run .when .day { font-size: 1.5rem; font-weight: 700; line-height: 1.1; }
 .run .body { flex: 1; min-width: 0; }
