@@ -19,7 +19,7 @@ services:
       SORTIELOG_LEVEL_DIFF: ${SORTIELOG_LEVEL_DIFF:-0}  # monster level minus yours; 0 = no level correction
       SORTIELOG_UDP_PORT: "5140"
       SORTIELOG_ENGINE: external                     # the engine service below does the work
-      SORTIELOG_FIT_GAP: ${SORTIELOG_FIT_GAP:-600}   # seconds between all-data fits while rows only arrive
+      SORTIELOG_FIT_GAP: ${SORTIELOG_FIT_GAP:-604800}   # seconds between all-data fits while rows only arrive: a week
     ports:
       - "${SORTIELOG_BIND:-127.0.0.1}:${SORTIELOG_HTTP_PORT:-8090}:8080"
       # Optional LAN-only UDP push from the addon (//slog udp on):

@@ -63,6 +63,12 @@ def signature(store):
     return store.count(), store.fit_revision()
 
 
+def fit_signature(store):
+    """What the monster estimates are worked out against: only the rows they're made from, so
+    status, healing or party damage rows arriving don't make them look out of date."""
+    return store.count(ANALYSIS_KINDS), store.fit_revision()
+
+
 def overview_key(uploader, session):
     return f"{uploader}\n{session}\n"
 
@@ -429,7 +435,7 @@ class Engine:
     def fit(self, job, progress):
         store = self.store
         args = tuple(job["args"])
-        sig = signature(store)
+        sig = fit_signature(store)
         stages, current = [], ["loading rows", time.time()]
         progress.update(0.0, "loading rows", force=True)
 
@@ -443,15 +449,16 @@ class Engine:
         result = run_fit(store, args, self.settings.tp_bonus, self.settings.level_diff, report, progress.set_units)
         stages.append((current[0], time.time() - current[1]))
         total = time.time() - progress.started
+        # Only fits made in this pass say why; one still collecting hits isn't cached either, but wasn't fitted.
         fitted = [f"{f.get('target')} ({f.get('player')})" for kind in ("def_fits", "eva_fits")
-                  for f in result.get(kind, []) if not (f.get("cache") or {}).get("cached")]
+                  for f in result.get(kind, []) if (f.get("cache") or {}).get("why")]
         history = (store.saved_get("history", "fits") or ("", []))[1]
         history = [{"t": time.time(), "key": job["key"], "seconds": round(total, 1), "rows": result.get("rows"),
                     "refitted": fitted, "error": result.get("error"),
                     "stages": [{"stage": name, "seconds": round(spent, 1)} for name, spent in stages]}] + history[:9]
         store.saved_put("history", "fits", "", history)
         log.info("fit %s: %.1fs over %s rows; refitted: %s; stages: %s", "all data" if job["key"] == FULL else job["key"],
-                 total, result.get("rows"), ", ".join(fitted) or "nothing (all reused)",
+                 total, result.get("rows"), ", ".join(fitted) or "nothing",
                  "; ".join(f"{name} {spent:.1f}s" for name, spent in stages if spent >= 1) or "all under 1s")
         if result.get("status") == "error":
             raise RuntimeError(result.get("error") or "the fit failed")
