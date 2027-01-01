@@ -38,7 +38,8 @@ from .gearsets import gear_sets
 from .model import infer_cast_debuffs
 from .points import summarize as summarize_points
 from .admin import set_level
-from .answers import SAID_BY_UPLOADER, level_readings, run_answers, stated_roll
+from .potency import UNNAMED
+from .answers import SAID_BY_UPLOADER, known_jobs, level_readings, run_answers, stated_roll
 from .variants import target_label
 from .rules import RULES_TEXT, decode
 from .schema import normalize
@@ -899,17 +900,23 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     def answers_by_key(store, uploader, session, entries, overview):
         found = run_answers(store, uploader, session, overview or {"monsters": []}, entries,
                             level_readings(store.run_rows(["mob_level"], uploader, session)))
-        return found, {(q["question"], q["subject"]): q["answer"] for q in found if q.get("answer")}
+        return found, {**{(q["question"], q["subject"]): q["answer"] for q in found if q.get("answer")},
+                       **known_jobs(overview or {}, entries)}
 
-    def with_answers(entries, answers):
+    def with_answers(entries, answers, overview=None):
         """Each roll's average with what the uploader told us, where nothing measured it. Done as
-        pages are served, so an answer shows at once and nothing saved is redone."""
+        pages are served, so an answer shows at once and nothing saved is redone. A Fury measured
+        after a monster's card was made (up when it died, gone on the next) is put on it here too."""
+        furies = {f["name"] or "": f for f in sorted(((overview or {}).get("party") or {}).get("furies") or [], key=lambda f: f["readings"] or 0)}
         out = []
         for entry in entries:
             conditions = entry.get("conditions") or {}
             buffs = []
             for b in conditions.get("buffs") or []:
                 stated = stated_roll(b, answers) if b.get("rolls") else None
+                fury = furies.get("" if b["name"] in UNNAMED else b["name"])
+                if fury and not b.get("potency"):
+                    b = dict(b, potency={"stat": "Attack", "value": fury["value"], "unit": "%", "roll": None, "fury": fury["fury"]})
                 buffs.append(dict(b, effect=dict(b["effect"], stated=stated)) if stated else b)
             out.append(dict(entry, conditions=dict(conditions, buffs=buffs)) if conditions else entry)
         return out
@@ -959,7 +966,11 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         if store.answers(uploader, session):   # rolls averaged with what the uploader told us
             overview, all_entries, _ = run_entries(store, uploader, session)
             _, answers = answers_by_key(store, uploader, session, all_entries, overview)
-            entries = with_answers(entries, answers)
+            entries = with_answers(entries, answers, overview)
+        else:
+            saved = store.saved_get("piece", overview_key(uploader, session))
+            if saved:
+                entries = with_answers(entries, known_jobs(saved[1], entries), saved[1])
         return {"target": target, "entries": entries, "building": wait}
 
     def benchmarks_answer(store, uploader, player):

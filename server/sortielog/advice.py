@@ -257,8 +257,9 @@ def advise(profile, state, ws=None, modes=None):
         hands = [("main", state.get("accuracy"), HIT_CAP.get(weapon_class, 95.0))]
         if state.get("acc_sub") is not None and weapon_class != "h2h":
             hands.append(("off", state.get("acc_sub"), 95.0))
-        out.update(eva_now=evasion, eva_basis=basis)
+        out.update(eva_now=evasion, eva_basis=basis, h2h=weapon_class == "h2h")
         for hand, accuracy, cap in hands:
+            name = "Hand-to-Hand" if weapon_class == "h2h" else f"{hand} hand"
             if accuracy is None:
                 continue
             rate = min(max(75 + (accuracy - evasion) / 2 - shift, HIT_FLOOR), cap)
@@ -268,10 +269,10 @@ def advise(profile, state, ws=None, modes=None):
             out[f"acc_short_{hand}"] = short
             if short > 0:
                 up_to = "up to " if basis == "upper bound" else ""
-                out["messages"].append(f"{hand} hand {rate:.0f}%: {up_to}+{short:,.0f} ACC to cap")
+                out["messages"].append(f"{name} {rate:.0f}%: {up_to}+{short:,.0f} ACC to cap")
             else:
                 spare = " (at most)" if basis == "upper bound" else ""
-                out["messages"].append(f"{hand} hand capped, {-short:,.0f} ACC spare{spare}")
+                out["messages"].append(f"{name} capped, {-short:,.0f} ACC spare{spare}")
 
     if out.get("ws_capped") is not None:
         modes = dict(DEFAULT_MODES, **(modes or {}))

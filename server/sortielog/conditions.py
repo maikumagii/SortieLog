@@ -19,7 +19,8 @@ from statistics import median
 from .advice import DEF_DOWN, MAGIC_WS, _matches, defense_now
 from .estimate import WEAPON_CLASS
 from .model import DEF_PATTERNS, DOT_SECONDS, EVA_PATTERNS
-from .potency import CROOKED_CARDS, ROLLS, accuracy_gain, aria_range, fit_attack, fury_tier, roll_tier, song_tier
+from .party import measure
+from .potency import CROOKED_CARDS, ROLLS, UNNAMED, accuracy_gain, aria_range, fury_tier, roll_tier, song_tier
 from .schema import split_list
 
 # Buff names as the game client reports them (songs are "Minuet"/"March", Geomancy and other
@@ -219,8 +220,9 @@ def _merge_rolls(buffs, with_buffs):
     return rest
 
 
-def conditions(rows, profile=None):
-    """rows: a player's own hits on one monster. Shares are of those hits."""
+def conditions(rows, profile=None, measured=None):
+    """rows: a player's own hits on one monster. Shares are of those hits. measured: what the whole
+    run's Attack said about its buffs (party.measure), or None to go by these rows alone."""
     hits = [r for r in rows if r.get("kind") in ("ws", "melee", "melee_miss")]
     with_buffs = [r for r in hits if r.get("buffs") is not None]
     buffs = Counter(b for r in with_buffs for b in set(split_list(r["buffs"])))
@@ -234,7 +236,8 @@ def conditions(rows, profile=None):
             tags[label] += 1
             merged[label] = parts
     order = {"multi": 0, "attack": 1, "accuracy": 2, "speed": 3, "other": 4}
-    fitted = fit_attack(rows)
+    measured = measured or measure(rows)
+    fitted = measured["fitted"]
     out_buffs = []
     for name, n in buffs.items():
         entry = {"name": name, "kind": buff_kind(name), "share": n / len(with_buffs)}
@@ -251,6 +254,13 @@ def conditions(rows, profile=None):
             value = fitted[name][1]
             entry["potency"] = {"stat": "Attack", "value": round(value, 1), "unit": "%",
                                 "roll": roll_tier(name, value), "fury": fury_tier(name, value)}
+        elif name in UNNAMED:
+            # A Fury whose cast wasn't seen: what the run measured, which may be more than one.
+            found = [f for f in measured["furies"] if f["name"] is None]
+            if found:
+                main = max(found, key=lambda f: f["readings"])
+                entry["potency"] = {"stat": "Attack", "value": main["value"], "unit": "%", "roll": None, "fury": main["fury"],
+                                    "others": [f["value"] for f in found if f is not main]}
         out_buffs.append(entry)
     out_buffs = _merge_rolls(out_buffs, with_buffs)
     out_buffs.sort(key=lambda b: (order[b["kind"]], -b["share"], b["name"]))
@@ -431,7 +441,8 @@ def group_damage(rows, label=lambda row: row.get("target")):
                 p["best_hit"] = max(p["best_hit"], damage)
                 p["crits"] += 1 if r.get("crit") else 0
                 p["own"].append((r["t"], r.get("hand") or 0))
-                hand = p["hands"]["off" if r.get("hand") == 1 else "main"]
+                # Hand-to-Hand is one weapon: both fists hit with the same Accuracy and damage.
+                hand = p["hands"]["off" if r.get("hand") == 1 and r.get("weapon") != "Hand-to-Hand" else "main"]
                 hand["damage"] += damage
                 hand["swings"] += 1
                 hand["hits"] += kind == "melee"

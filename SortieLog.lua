@@ -35,7 +35,7 @@ Commands (//slog ...):
 
 _addon.name = 'SortieLog'
 _addon.author = 'Kalali'
-_addon.version = '0.9.9'
+_addon.version = '0.9.11'
 _addon.commands = { 'slog', 'sortielog' }
 
 local config = require('config')
@@ -1021,7 +1021,8 @@ local function player_context()
             -- buff, one for each copy of it you have.
             seen[id] = (seen[id] or 0) + 1
             local names = state.my_buff_names[id]
-            buffs[#buffs + 1] = names and names[seen[id]] or buff.en
+            -- (Geomancy's own Attack Boost, 549, is a Fury even when its cast wasn't seen.)
+            buffs[#buffs + 1] = names and names[seen[id]] or (id == 549 and 'Fury') or buff.en
         end
     end
     table.sort(buffs)
@@ -1180,6 +1181,10 @@ local function consume(actor_id, ability)
 end
 
 -- named.id(name): a buff's id by English name (res.buffs is keyed by id).
+-- named.geo(name): the same, for the one a Geomancer's spell gives. Two buffs are called Attack
+-- Boost (91, and 549 from Geomancy), and Geomancy's always has the higher id.
+-- named.landed(id, name, label): a party member's buff landed on you: a row with who cast it, so the
+-- server knows who the bard, corsair and geomancer are.
 -- named.add(id, label): remembers what a buff on you really is. A new one replaces an older one of
 -- the same spell (a recast, or a roll's new number after Double-Up).
 local named = { ids = {} }
@@ -1191,6 +1196,32 @@ function named.id(name)
         end
     end
     return named.ids[name] or nil
+end
+
+function named.geo(name)
+    local key = 'geo ' .. name
+    if named.ids[key] == nil then
+        named.ids[key] = false
+        for id, buff in pairs(res.buffs) do
+            if buff.en == name and id > (named.ids[key] or 0) then named.ids[key] = id end
+        end
+    end
+    return named.ids[key] or nil
+end
+
+-- Each party member's job, from the packets the party list is drawn from. Kept until the next thing
+-- someone in the party does, then logged once each: a row written while you're zoning would
+-- carry the wrong zone and split the run.
+named.jobs, named.people, named.unsent = {}, {}, {}
+function named.party_packet(data)
+    local packet = packets.parse('incoming', data)
+    local id, job = packet and packet.ID, packet and packet['Main job']
+    if not id then return end
+    if packet.Name and packet.Name ~= '' then named.people[id] = packet.Name end
+    local short = job and job > 0 and res.jobs and res.jobs[job] and res.jobs[job].ens
+    if short and named.jobs[id] ~= short then
+        named.jobs[id], named.unsent[id] = short, true
+    end
 end
 
 function named.add(id, label)
@@ -1344,6 +1375,34 @@ local function base_row(kind, actor_id, actor_name, mob)
         row.gear = gear_now().sig
     end
     return row
+end
+
+function named.landed(actor_id, actor_name, label)
+    local row = base_row('party_buff', actor_id, actor_name, nil)
+    row.detail = label
+    emit(row)
+end
+
+function named.send_jobs()
+    local present = {}
+    for key, member in pairs(windower.ffxi.get_party() or {}) do
+        if type(member) == 'table' and type(key) == 'string' and key:match('^p%d$') and member.name then
+            present[member.name] = true
+            if member.mob then named.people[member.mob.id] = member.name end
+        end
+    end
+    local unsent = named.unsent
+    named.unsent = {}
+    for id in pairs(unsent) do
+        local name = named.people[id]
+        if name and present[name] then
+            local row = base_row('party_job', id, name, nil)
+            row.detail = named.jobs[id]
+            emit(row)
+        else
+            named.jobs[id] = nil   -- in the alliance, or gone: told again if they join
+        end
+    end
 end
 
 after_emit = function(row)
@@ -1598,6 +1657,7 @@ local function handle_action(act)
         return
     end
     if not is_me and not settings.log_party then return end
+    if next(named.unsent) then named.send_jobs() end
 
     local actor = windower.ffxi.get_mob_by_id(actor_id)
     local actor_name = actor and actor.name or tostring(actor_id)
@@ -1733,7 +1793,7 @@ local function handle_action(act)
             local fury = state.fury[actor_id]
             if fury and name == 'Ecliptic Attrition' then   -- strengthens the Geo-Fury already out
                 state.fury[actor_id] = fury .. '+EA'
-                local names = state.my_buff_names[named.id('Attack Boost')] or {}
+                local names = state.my_buff_names[named.geo('Attack Boost')] or {}
                 for i, label in ipairs(names) do if label == fury then names[i] = fury .. '+EA' end end
             end
             if geo and (name == 'Ecliptic Attrition' or name == 'Bolster') then
@@ -1756,7 +1816,10 @@ local function handle_action(act)
                 if me and target.id == me.id then
                     for _, action in ipairs(target.actions or {}) do
                         local status, applied = status_change(action.message, action.param)
-                        if status and applied then named.add(action.param, label) end
+                        if status and applied then
+                            named.add(action.param, label)
+                            named.landed(actor_id, actor_name, label)
+                        end
                     end
                 end
             end
@@ -1775,6 +1838,7 @@ local function handle_action(act)
                     local total = target.actions and target.actions[1] and target.actions[1].param
                     if total and total >= 1 and total <= 11 then
                         named.add(named.id(roll.name), ('%s %d%s'):format(roll.name, total, roll.cc))
+                        if name ~= 'Double-Up' then named.landed(actor_id, actor_name, roll.name) end
                     end
                 end
             end
@@ -1790,7 +1854,8 @@ local function handle_action(act)
                     state.fury[actor_id] = label
                 end
             end
-            named.add(named.id('Attack Boost'), label)
+            named.add(named.geo('Attack Boost'), label)
+            named.landed(actor_id, actor_name, label)
         elseif spell and me then
             -- Haste II, Flurry II, Refresh III...: the game shows the buff by its plain name (Haste),
             -- so it's named after the spell that put it on you (a plain Haste after a Haste II names it
@@ -2570,6 +2635,9 @@ windower.register_event('incoming chunk', function(id, data)
     elseif id == 0x02D then      -- experience, capacity, exemplar or limit points
         local ok, err = pcall(rules.points_packet, data)
         if not ok then report_error(err) end
+    elseif id == 0x0DD or id == 0x0DF then      -- a party member's name, job, HP and so on
+        local ok, err = pcall(named.party_packet, data)
+        if not ok then report_error(err) end
     elseif id == 0x029 then
         local read, err = pcall(levels.packet, data)
         if not read then report_error(err) end
@@ -2600,6 +2668,7 @@ windower.register_event('zone change', function(new_id)
         emit(row)
     end)
     state.mob_tags, state.auras, state.geo, state.recent_ja = {}, {}, {}, {}
+    for id in pairs(named.jobs) do named.unsent[id] = true end   -- each run says who was in it
     state.acc_cache, state.sig = {}, nil   -- new run: buff potencies may differ
     state.accuracy, state.acc_sub = nil, nil
     state.ws_history = {}

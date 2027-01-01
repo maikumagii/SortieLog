@@ -359,6 +359,7 @@ async function live(token) {
 
 // One tile per thing to check: Attack against the pDIF cap, each hand's hit rate, the WS set.
 function liveTiles(a) {
+  const handName = { main: a.h2h ? "Hand-to-Hand" : "Main Hand", off: "Off Hand" };
   const tile = (label, cls, value, note, extra = "") => `<div class="live-tile ${cls}"><div class="label">${esc(label)}</div>
     <div class="value num">${value}</div><div class="muted small">${note}</div>${extra}</div>`;
   const tiles = [];
@@ -372,8 +373,8 @@ function liveTiles(a) {
     if (short == null) continue;
     const most = a.eva_basis === "upper bound";
     tiles.push(short > 0
-      ? tile(hand === "main" ? "Main Hand" : "Off Hand", "warn", `${num(a[`hit_${hand}`])}%`, `${most ? "up to " : ""}+${num(Math.ceil(short))} ACC to cap`)
-      : tile(hand === "main" ? "Main Hand" : "Off Hand", "good", "Capped", `${num(-short)} ACC spare${most ? " at most" : ""}`));
+      ? tile(handName[hand], "warn", `${num(a[`hit_${hand}`])}%`, `${most ? "up to " : ""}+${num(Math.ceil(short))} ACC to cap`)
+      : tile(handName[hand], "good", "Capped", `${num(-short)} ACC spare${most ? " at most" : ""}`));
   }
   if (a.ws_mode) {
     const cmd = `//${a.ws_command}`;
@@ -415,7 +416,7 @@ function attackMeter(name, section, knowsDef) {
   return meter(name, PILL.attack(section), section.attack / section.need, `Your Attack ${num(section.attack)}`, `Cap needs ${num(section.need)}`);
 }
 function handMeter(section) {
-  const name = section.hand === "main" ? "Main Hand" : "Off Hand";
+  const name = section.both ? "Hand-to-Hand" : section.hand === "main" ? "Main Hand" : "Off Hand";
   const seen = section.swings ? `Hit ${num(section.hits)} of ${num(section.swings)}` : "";
   if (section.verdict === "few") return meter(name, PILL.hand(section), 0, "Accuracy wasn't measured", seen);
   return meter(name, PILL.hand(section), (section.expected - 20) / (section.cap - 20), `Expected ${num(section.expected)}% of a ${num(section.cap)}% cap`, seen);
@@ -541,10 +542,11 @@ function partsNote(item) {
 }
 // A Chaos Roll or Fury: the percent measured on you and the gear that fits it.
 function potencyNote(p) {
-  const lines = [`about +${num(p.value, 1)}% Attack on you, fitted from your logged Attack`];
+  const lines = [`+${num(p.value, 1)}% Attack on you, measured from your logged Attack`];
+  if (p.others && p.others.length) lines.push(`at other times in this run it gave ${p.others.map((v) => `+${num(v, 1)}%`).join(" and ")}`);
   if (p.roll) lines.push(p.roll.likely == null ? p.roll.note : `fits Phantom Roll+${p.roll.likely}${p.roll.job_bonus ? " with a Dark Knight's bonus" : ""}`
     + (p.roll.low !== p.roll.high ? ` (Roll+${p.roll.low}–${p.roll.high} possible: a Dark Knight in the party adds about as much as Roll+3)` : ""));
-  if (p.fury) lines.push(p.fury.likely == null ? p.fury.note : `fits ${p.fury.likely} (${p.fury.note}; Blaze of Glory and Ecliptic Attrition assumed to add up)`);
+  if (p.fury) lines.push(p.fury.likely == null ? p.fury.note : `fits ${p.fury.likely} (${p.fury.note})`);
   return lines.join("\n");
 }
 const songMeasured = (parts) => parts.filter((s) => s.measured != null).map((s) => `+${num(s.measured)} ${s.stat === "Attack" ? "Atk" : "Acc"}`).join(", ");
@@ -842,7 +844,7 @@ function monsterBody(t) {
   }
   if (t.accuracy && t.accuracy.some((a) => a.verdict !== "few")) {
     details += `<h3 style="margin-top:1rem">Hit Rate</h3><div class="tablewrap"><table><tr><th>Hand</th><th class="r">Your Accuracy</th><th class="r">Its Evasion</th><th class="r">Expected</th><th class="r">Cap</th><th class="r">You Hit</th><th class="r">Which Only Proves</th></tr>
-      ${t.accuracy.filter((a) => a.verdict !== "few").map((a) => `<tr><td>${a.hand === "main" ? "Main" : "Off"}</td><td class="r num">${num(a.accuracy)}</td>
+      ${t.accuracy.filter((a) => a.verdict !== "few").map((a) => `<tr><td>${a.both ? "Both" : a.hand === "main" ? "Main" : "Off"}</td><td class="r num">${num(a.accuracy)}</td>
         <td class="r num">${a.basis === "upper bound" ? "≤ " : ""}${num(a.evasion)}</td><td class="r num">${num(a.expected, 1)}%</td><td class="r num">${num(a.cap)}%</td>
         <td class="r num">${a.swings ? `${num(a.hits)} / ${num(a.swings)} (${num(a.observed, 1)}%)` : "?"}</td>
         <td class="r num">${a.swings ? `${num(a.observed_low)}–${num(a.observed_high)}%` : "?"}</td></tr>`).join("")}</table></div>
@@ -913,8 +915,11 @@ function askCard(found) {
     const options = q.kind === "yes_no" ? ["yes", "no"] : q.options;
     const input = options ? `<select name="value" aria-label="${esc(q.title)}"><option value="">Choose…</option>${options.map((o) => `<option value="${esc(o)}" ${String(pick.value) === String(o) ? "selected" : ""}>${esc(o === "yes" ? "Yes" : o === "no" ? "No" : q.question.endsWith("_plus") ? `+${o}` : o)}</option>`).join("")}</select>`
       : `<input type="number" name="value" min="1" max="999" inputmode="numeric" value="${esc(pick.value || "")}" aria-label="${esc(q.title)}">`;
-    const who = q.role ? `<select name="player" aria-label="Who was the ${esc(q.role)}"><option value="">${esc(q.role)}: Not Sure Who</option>${(found.players || []).map((p) => `<option ${pick.player === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>` : "";
-    const head = `<div class="ask-head"><b>${esc(q.title)}</b>${state ? ` <span class="badge ${state[0]}">${state[1]}</span>` : ""}</div>
+    // Who it was comes from the logs (who cast it), so it's only picked where there was more than one.
+    const cast = q.who || [], one = cast.length === 1 ? cast[0] : "";
+    const who = cast.length > 1 ? `<select name="player" aria-label="Which ${esc(q.role)}"><option value="">Which ${esc(q.role)}?</option>${cast.map((p) => `<option ${pick.player === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>`
+      : one || (a && a.player) ? `<input type="hidden" name="player" value="${esc(one || a.player)}">` : "";
+    const head = `<div class="ask-head"><b>${esc(q.title)}</b>${cast.length ? ` <span class="muted small">${cast.map(esc).join(", ")}</span>` : ""}${state ? ` <span class="badge ${state[0]}">${state[1]}</span>` : ""}</div>
       <div class="muted small">${esc(q.why)}${q.measured != null && a ? ` The logs measured: ${esc(String(q.measured))}.` : ""}</div>
       ${a && a.note ? `<div class="small ${a.state === "contradicted" ? "warn-text" : "muted"}">${esc(a.note)}</div>` : ""}
       ${!a && q.suggested ? `<div class="muted small">Last time you said ${esc(q.suggested.value)}${q.suggested.player ? ` for ${esc(q.suggested.player)}` : ""}.</div>` : ""}`;
@@ -1425,8 +1430,8 @@ function benchmarkCard(b) {
     b.tp_per_hit ? [num(b.tp_per_hit, 1), "TP Per Hit"] : null,
   ];
   const hands = Object.entries(b.multi || {});
-  const multi = hands.length ? subhead("Swings in One Round") + miniTable(["Hand", "1 Swing", "2 Swings", "3 Swings", "4 or More"],
-    hands.map(([hand, seen]) => [hand === "off" ? "Off Hand" : "Main Hand"].concat(["1", "2", "3", "4"].map((n) => (seen[n] ? pct(seen[n], 1) : "–"))))) : "";
+  const multi = hands.length ? subhead("Swings in One Round") + miniTable([b.h2h ? "Fist" : "Hand", "1 Swing", "2 Swings", "3 Swings", "4 or More"],
+    hands.map(([hand, seen]) => [b.h2h ? (hand === "off" ? "Left" : "Right") : hand === "off" ? "Off Hand" : "Main Hand"].concat(["1", "2", "3", "4"].map((n) => (seen[n] ? pct(seen[n], 1) : "–"))))) : "";
   const steps = (k) => !capped ? "–" : !k.steps ? (k.counted >= 15 ? "Can't Tell" : "Too Few") : k.steps.length === 1 ? "None Seen"
     : k.steps.map((s) => `${s.extra ? `+${s.extra}` : "None"} ${pct(s.share * 100)}`).join(" · ");
   const skills = (b.weapon_skills || []).length ? subhead("Weapon Skills") + miniTable(["Weapon Skill", "Uses", "Typical", "Extra Hits"],

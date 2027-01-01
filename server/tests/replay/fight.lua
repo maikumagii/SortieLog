@@ -16,10 +16,13 @@ end
 package.preload['resources'] = function()
     return {
         buffs = { [96] = { en = 'Enthunder' }, [251] = { en = 'Food' }, [33] = { en = 'Haste' }, [214] = { en = 'March' }, [134] = { en = 'Dia' },
-                  [148] = { en = 'Evasion Down' }, [386] = { en = 'Sluggish Daze 3' } },
+                  [148] = { en = 'Evasion Down' }, [386] = { en = 'Sluggish Daze 3' },
+                  [91] = { en = 'Attack Boost' }, [549] = { en = 'Attack Boost' }, [198] = { en = 'Minuet' }, [317] = { en = 'Chaos Roll' } },
+        jobs = { [17] = { ens = 'COR' }, [21] = { ens = 'GEO' }, [10] = { ens = 'BRD' } },
         weapon_skills = { [36] = { en = 'Black Halo' } },
-        spells = { [164] = { en = 'Thunder VI' }, [25] = { en = 'Dia III' }, [24] = { en = 'Dia II' }, [843] = { en = 'Distract III' }, [799] = { en = 'Geo-Frailty' } },
-        job_abilities = { [36] = { en = 'Saboteur' }, [202] = { en = 'Box Step' }, [244] = { en = 'Bolster' },
+        spells = { [164] = { en = 'Thunder VI' }, [25] = { en = 'Dia III' }, [24] = { en = 'Dia II' }, [843] = { en = 'Distract III' }, [799] = { en = 'Geo-Frailty' },
+                   [770] = { en = 'Indi-Fury' }, [398] = { en = 'Valor Minuet V', type = 'BardSong' } },
+        job_abilities = { [36] = { en = 'Saboteur' }, [202] = { en = 'Box Step' }, [244] = { en = 'Bolster' }, [386] = { en = 'Entrust' }, [105] = { en = 'Chaos Roll' },
                           [132] = { en = 'Light Shot' } },
         zones = { [133] = { en = 'Outer Ra\'Kaznar [U2]' } },
         item_descriptions = { [21000] = { en = 'DMG:130 Delay:176\nPhysical damage limit +10%' },
@@ -417,6 +420,43 @@ handlers['outgoing chunk'](0x050, string.char(0x50, 4, 0, 0) .. piece(7, 4, 8), 
 melee(100)
 check(field(last_row(), 'gear') == sig, 'a blocked equip packet changes nothing')
 frames(40)
+-- who cast each song, roll and Fury on you, and everyone's job
+local function last_buffs() act({ actor_id = 1, category = 1, param = 0, targets = { { id = 500, actions = { { message = 1, param = 9, animation = 0 } } } } })
+    frames(2); local l = rows_since(count_rows() - 1)[1]; return ';' .. field(l, 'buffs') .. ';' end
+windower.ffxi.get_party = function()
+    local out = {}
+    for i = 1, 5 do out['p' .. (i - 1)] = { name = mobs[i].name, mob = mobs[i], tp = 0 } end
+    return out
+end
+before = count_rows()
+handlers['incoming chunk'](0x0DD, { ID = 3, Name = mobs[3].name, ['Main job'] = 21 })
+handlers['incoming chunk'](0x0DD, { ID = 77, Name = 'Stranger', ['Main job'] = 10 })
+handlers['incoming chunk'](0x0DF, { ID = 5, ['Main job'] = 17 })
+check(#rows_since(before) == 0, 'a job waits for the next thing the party does, so it never carries the wrong zone')
+buffs = { 33, 549 }
+check(last_buffs():find(';Fury;', 1, true), "Geomancy's Attack Boost is a Fury even when its cast wasn't seen")
+buffs = { 33, 91 }
+check(last_buffs():find(';Attack Boost;', 1, true), 'any other Attack Boost is not')
+buffs = { 33, 91, 198, 317, 549 }
+act({ actor_id = 3, category = 6, param = 386, targets = { { id = 3, actions = { { message = 100, param = 0 } } } } })
+act({ actor_id = 3, category = 4, param = 770, targets = { { id = 1, actions = { { message = 230, param = 612 } } } } })
+act({ actor_id = 2, category = 4, param = 398, targets = { { id = 1, actions = { { message = 236, param = 198 } } } } })
+act({ actor_id = 5, category = 6, param = 105, targets = { { id = 1, actions = { { message = 420, param = 9 } } } } })
+local named_buffs = last_buffs()
+check(named_buffs:find(';Indi-Fury+Entrust;', 1, true) and named_buffs:find(';Attack Boost;', 1, true)
+      and named_buffs:find(';Valor Minuet V;', 1, true) and named_buffs:find(';Chaos Roll 9;', 1, true), 'each buff is named as it was cast: ' .. named_buffs)
+local cast, jobs = {}, {}
+for _, l in ipairs(rows_since(before)) do
+    if field(l, 'kind') == 'party_buff' then cast[#cast + 1] = field(l, 'actor') .. '=' .. field(l, 'detail') end
+    if field(l, 'kind') == 'party_job' then jobs[#jobs + 1] = field(l, 'actor') .. '=' .. field(l, 'detail') end
+end
+table.sort(cast); table.sort(jobs)
+local wanted = { mobs[3].name .. '=Indi-Fury+Entrust', mobs[2].name .. '=Valor Minuet V', mobs[5].name .. '=Chaos Roll' }
+table.sort(wanted)
+check(table.concat(cast, ',') == table.concat(wanted, ','), 'who cast each is logged: ' .. table.concat(cast, ','))
+wanted = { mobs[3].name .. '=GEO', mobs[5].name .. '=COR' }; table.sort(wanted)
+check(table.concat(jobs, ',') == table.concat(wanted, ','), "the party's jobs are logged once, and not an outsider's: " .. table.concat(jobs, ','))
+buffs = { 33 }; frames(40)
 local posts = 0
 for _, conn in ipairs(requests) do
     local body = conn.wire:match('^POST [^ ]*/ingest/v2 .-\r\n\r\n(.*)$')
@@ -452,6 +492,7 @@ check(slurp(installed) == newest and slurp(installed .. '.bak') == "-- the versi
       'a newer addon is installed, the old one kept as .bak, and the addon reloaded')
 update("_addon.name = 'SortieLog'\n_addon.version = '0.0.1'\nreturn 2\n", 'force')
 check(slurp(installed):find('0.0.1', 1, true) and #commands == 2, '"force" installs it whatever its version')
+
 handlers['addon command']('status')
 for _, line in ipairs(chat) do print('[chat] ' .. line) end
 print('ALL CHECKS PASSED')

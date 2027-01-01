@@ -484,6 +484,23 @@
   }
  ],
  "job": "DNC/SAM",
+ "party": {
+  "furies": [
+   {
+    "fury": {
+     "likely": null,
+     "note": "doesn't match capped skill with any Geomancy+ piece (69.4% is closest)"
+    },
+    "name": "Geo-Fury+Bolster",
+    "readings": null,
+    "value": 50.2
+   }
+  ],
+  "jobs": {
+   "Kalali": "DNC"
+  },
+  "roles": {}
+ },
  "player": "Kalali",
  "rows": 3000,
  "start": 1000.0,
@@ -543,7 +560,7 @@
       "song": [
        {
         "base": 168,
-        "measured": -40,
+        "measured": 97,
         "stat": "Attack",
         "tier": {
          "likely": null,
@@ -574,6 +591,11 @@
         "Dark Knight",
         9.765625
        ],
+       "measured": {
+        "average": 34.1666667,
+        "job_bonus": false,
+        "plus": 0
+       },
        "per_plus": 3.125,
        "per_plus_average": 3.41666667,
        "stat": "Attack",
@@ -589,12 +611,14 @@
         "potency": {
          "fury": null,
          "roll": {
-          "likely": null,
-          "note": "doesn't match any Phantom Roll+ for that number"
+          "high": 0,
+          "job_bonus": false,
+          "likely": 0,
+          "low": 0
          },
          "stat": "Attack",
          "unit": "%",
-         "value": 23.7
+         "value": 30.1
         },
         "share": 0.533333333,
         "value": 31.25
@@ -603,16 +627,6 @@
         "crooked": true,
         "name": "Chaos Roll 11+CC",
         "number": 11,
-        "potency": {
-         "fury": null,
-         "roll": {
-          "likely": null,
-          "note": "doesn't match any Phantom Roll+ for that number"
-         },
-         "stat": "Attack",
-         "unit": "%",
-         "value": -12.8
-        },
         "share": 0.466666667,
         "value": 37.5
        }
@@ -630,7 +644,7 @@
        "roll": null,
        "stat": "Attack",
        "unit": "%",
-       "value": 35.7
+       "value": 50.2
       },
       "share": 0.491829204
      },
@@ -646,13 +660,11 @@
       "song": [
        {
         "base": 124,
-        "measured": 189,
+        "measured": 119,
         "stat": "Attack",
         "tier": {
-         "high": 5,
-         "likely": 3,
-         "low": 3,
-         "note": "merits and job points assumed maxed"
+         "likely": null,
+         "note": "doesn't match any Song+ (0 to 8 gives 124 to 248)"
         },
         "top": 223
        }
@@ -680,7 +692,7 @@
       "song": [
        {
         "base": 112,
-        "measured": -160,
+        "measured": 4,
         "stat": "Attack",
         "tier": {
          "likely": null,
@@ -1451,7 +1463,7 @@
       "song": [
        {
         "base": 168,
-        "measured": -218,
+        "measured": 97,
         "stat": "Attack",
         "tier": {
          "likely": null,
@@ -1482,6 +1494,11 @@
         "Dark Knight",
         9.765625
        ],
+       "measured": {
+        "average": 33.605919,
+        "job_bonus": false,
+        "plus": 0
+       },
        "per_plus": 3.125,
        "per_plus_average": 3.3605919,
        "stat": "Attack",
@@ -1497,12 +1514,14 @@
         "potency": {
          "fury": null,
          "roll": {
-          "likely": null,
-          "note": "doesn't match any Phantom Roll+ for that number"
+          "high": 0,
+          "job_bonus": false,
+          "likely": 0,
+          "low": 0
          },
          "stat": "Attack",
          "unit": "%",
-         "value": 19.8
+         "value": 30.1
         },
         "share": 0.62305296,
         "value": 31.25
@@ -1511,16 +1530,6 @@
         "crooked": true,
         "name": "Chaos Roll 11+CC",
         "number": 11,
-        "potency": {
-         "fury": null,
-         "roll": {
-          "likely": null,
-          "note": "doesn't match any Phantom Roll+ for that number"
-         },
-         "stat": "Attack",
-         "unit": "%",
-         "value": -28.5
-        },
         "share": 0.37694704,
         "value": 37.5
        }
@@ -1534,13 +1543,11 @@
       "song": [
        {
         "base": 112,
-        "measured": 186,
+        "measured": 4,
         "stat": "Attack",
         "tier": {
-         "high": 7,
-         "likely": 4,
-         "low": 4,
-         "note": "merits and job points assumed maxed"
+         "likely": null,
+         "note": "doesn't match any Song+ (0 to 8 gives 112 to 226)"
         },
         "top": 201
        }
@@ -1567,7 +1574,7 @@
        "roll": null,
        "stat": "Attack",
        "unit": "%",
-       "value": 24.9
+       "value": 50.2
       },
       "share": 0.355339806
      },
@@ -1578,7 +1585,7 @@
       "song": [
        {
         "base": 124,
-        "measured": 389,
+        "measured": 119,
         "stat": "Attack",
         "tier": {
          "likely": null,

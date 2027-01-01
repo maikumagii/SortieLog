@@ -23,6 +23,7 @@ from .conditions import conditions, fight_support, group_damage, group_support, 
 from .estimate import HIT_CAP, HIT_FLOOR, RATIO_CAP, WEAPON_CLASS
 from .model import (DEF_PATTERNS, DOT_SECONDS, FILL_WINDOW, PDIF_CAP, eva_offset, fill_accuracy, infer_cast_debuffs,
                     relevant_tags)
+from .party import PARTY_KINDS as LANDED, measure, people
 from .schema import split_list
 from .variants import target_label, with_levels
 
@@ -32,7 +33,7 @@ MOSTLY = 0.8           # share of hits at (or below) the cap for a flat verdict
 Z99 = 2.576
 CHECK_SWINGS = 100     # observed hit rate is compared with the expected one from this many swings
 REPORT_KINDS = ["ws", "ws_miss", "party_melee", "party_damage", "melee", "melee_miss", "state", "party_action", "food",
-                "party_taken", "party_heal", "status_on", "status_off", "mob_level"]
+                "party_taken", "party_heal", "status_on", "status_off", "mob_level"] + LANDED
 
 
 def _quantile(values, q):
@@ -285,7 +286,7 @@ def _attack_suggestions(kind, section, ws_stats, modes):
 
 
 def _hand_suggestion(section):
-    hand = "Main hand" if section["hand"] == "main" else "Off hand"
+    hand = "Hand-to-Hand" if section.get("both") else "Main hand" if section["hand"] == "main" else "Off hand"
     upper = section["basis"] == "upper bound"
     if section["verdict"] == "few":
         return None
@@ -306,7 +307,7 @@ def _hand_suggestion(section):
     text = (f"Expected {section['expected']:.0f}% from your {_fmt(section['accuracy'])} Accuracy against its "
             f"{'at most ' if upper else ''}{_fmt(section['evasion'])} Evasion; the cap is {section['cap']:.0f}%.{seen}")
     return {"area": "acc", "level": "warn", "title": f"{hand}: {most}{_fmt(short)} more Accuracy reaches the cap",
-            "text": text, "fix": f"Add {most}{_fmt(short)} Accuracy on that hand to stop missing."}
+            "text": text, "fix": f"Add {most}{_fmt(short)} Accuracy {'' if section.get('both') else 'on that hand '}to stop missing."}
 
 
 def zone_split(profiles):
@@ -388,7 +389,14 @@ def _finish(raw, rows, multi, foods, gear_pdl):
     return {"raw": raw, "rows": rows, "mine": mine, "multi": multi, "food": eaten, "by_target": by_target, "theirs": theirs, "head": head}
 
 
-def run_overview(prep):
+def run_measured(prep, nearby=()):
+    """party.measure over the run, worked out once for all its cards."""
+    if "measured" not in prep:
+        prep["measured"] = measure(prep["rows"], nearby)
+    return prep["measured"]
+
+
+def run_overview(prep, before=(), nearby=()):
     """Everything about the run that isn't one monster's card: who and when, the food, the group's
     damage, and which monsters there are (with their plain names, as the run list has them)."""
     out = {"rows": len(prep["mine"]), "group": group_damage(prep["rows"], lambda r: target_label(r, prep["multi"])),
@@ -407,6 +415,9 @@ def run_overview(prep):
         out["support"] = group_support(prep["rows"])
         out["fights"] = fight_support(prep["rows"], lambda r: target_label(r, prep["multi"]))
         out["event"] = classify((prep["head"].get("zones") or [None])[0], out["monsters"])
+        # The party's jobs, who cast what on you, and what your Attack said about it.
+        measured = run_measured(prep, nearby)
+        out["party"] = dict(people(prep["rows"], before), furies=measured["furies"])
         sets = monster_sets(prep, out)
         if sets:
             out["sets"] = sets
@@ -436,9 +447,10 @@ def monster_sets(prep, out):
     return found
 
 
-def build_target(label, group, profiles, level_diff=0, modes=None, player=None, on_step=None):
+def build_target(label, group, profiles, level_diff=0, modes=None, player=None, on_step=None, measured=None):
     """One monster's card: where this player's hits on it sat against the caps, and what to change.
-    on_step(done, total), if given, is told how far along it is: three passes over the rows."""
+    on_step(done, total), if given, is told how far along it is: three passes over the rows.
+    measured: the strength of your buffs over the whole run (run_measured)."""
     modes = dict(DEFAULT_MODES, **(modes or {}))
     step, size = on_step or (lambda done, total: None), len(group)
     profile = profiles.get(label) or profiles.get(group[0].get("target"))
@@ -450,7 +462,7 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None, 
              "suggestions": [], "known": None}
     weapon_class = WEAPON_CLASS.get(Counter(r.get("weapon") or "" for r in group).most_common(1)[0][0], "1h")
     entry["weapon_class"] = weapon_class
-    entry["conditions"] = conditions(group, profile)
+    entry["conditions"] = conditions(group, profile, measured)
     step(size, 3 * size)
     if profile:
         entry["known"] = {k: profile.get(k) for k in ("def", "def_low", "def_high", "def_confidence", "def_status",
@@ -511,6 +523,7 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None, 
             evasion, basis = profile["eva_max"], "upper bound"
     if evasion is not None:
         shift = 2 * level
+        both = weapon_class == "h2h"   # one weapon: both fists hit with your main Accuracy
         samples = {"main": [], "off": []}
         effects, variable, offsets = profile.get("eva_effects") or {}, _Variable(profile, "eva"), {}
         for i, r in enumerate(group):
@@ -531,18 +544,20 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None, 
                 offsets[key] = eva_offset(found)   # Torpor, Feint and Evasion Down: only the strongest counts
             eva = evasion + offsets[key]
             state = r["kind"] == "state"
-            if r.get("accuracy") is not None and (state or r.get("hand") != 1):
+            if r.get("accuracy") is not None and (state or both or r.get("hand") != 1):
                 samples["main"].append((r["accuracy"], eva, shift))
-            if r.get("acc_sub") is not None and weapon_class != "h2h" and (state or r.get("hand") == 1):
+            if r.get("acc_sub") is not None and not both and (state or r.get("hand") == 1):
                 samples["off"].append((r["acc_sub"], eva, shift))
         entry["accuracy"] = []
-        for hand in ("main", "off"):
-            is_hand = (lambda r: r.get("hand") == 1) if hand == "off" else (lambda r: r.get("hand") != 1)
+        for hand in ("main",) if both else ("main", "off"):
+            is_hand = (lambda r: r.get("hand") == 1) if hand == "off" else (lambda r: both or r.get("hand") != 1)
             swings = [r for r in group if r["kind"] in ("melee", "melee_miss") and is_hand(r)]
             if not swings and not samples[hand]:
                 continue
             section = _hand_section(samples[hand], len(swings), sum(1 for r in swings if r["kind"] == "melee"),
                                     weapon_class, hand, basis)
+            if both:
+                section["both"] = True
             entry["accuracy"].append(section)
             suggestion = _hand_suggestion(section)
             if suggestion:
@@ -550,7 +565,7 @@ def build_target(label, group, profiles, level_diff=0, modes=None, player=None, 
             if section.get("mismatch"):
                 entry["suggestions"].append({
                     "area": "acc", "level": "info",
-                    "title": f"{'Main' if hand == 'main' else 'Off'} hand: misses don't match the estimate",
+                    "title": f"{'Hand-to-Hand' if both else 'Main hand' if hand == 'main' else 'Off hand'}: misses don't match the estimate",
                     "text": f"Expected {section['expected']:.0f}% but you hit {section['observed']:.0f}% of "
                             f"{section['swings']:,} swings. An Accuracy or Evasion effect probably wasn't logged.",
                     "fix": ""})
@@ -579,7 +594,7 @@ def build_report(rows, profiles, level_diff=0, modes=None, foods=None, gear_pdl=
     if not prep["mine"]:
         return out
     for label, group in prep["by_target"].items():
-        out["targets"].append(build_target(label, group, profiles, level_diff, modes, out["player"]))
+        out["targets"].append(build_target(label, group, profiles, level_diff, modes, out["player"], measured=run_measured(prep)))
 
     out["targets"].sort(key=lambda e: -(e["weapon_skills"] * 5 + e["swings"]))
     out["headline"] = [dict(s, target=e["target"]) for e in out["targets"] for s in e["suggestions"]
