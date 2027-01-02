@@ -129,12 +129,57 @@ def test_only_sessions_with_new_rows_are_read_again(tmp_path):
     store.close()
 
 
+def test_only_rows_the_estimates_use_start_a_fit_and_by_default_once_a_week(tmp_path, monkeypatch):
+    monkeypatch.delenv("SORTIELOG_FIT_GAP", raising=False)
+    import sortielog.app as app_module
+    from sortielog.engine import FULL, RESULT_VERSION, fit_signature
+    row = lambda seq, kind, ago=0: {"kind": kind, "is_me": 1, "actor": "Kalali", "target": "Bat", "damage": 100,
+                                    "session": "s", "seq": seq, "t": time.time() - ago}
+    app = app_module.create_app(db_path=str(tmp_path / "play.db"), udp_port=0, keys={}, tp_bonus={}, engine="external",
+                                job_wait=0)
+    with TestClient(app) as client:
+        store = client.app.state.store
+        saved_at = lambda ago: (store._conn.execute("UPDATE analysis_cache SET saved = ?", [time.time() - ago]), store._conn.commit())
+        asked = lambda: store.job_get("fit", FULL)
+        client.post("/ingest", json=[row(0, "melee", 900)])
+        store.save_result(FULL, fit_signature(store), {"version": RESULT_VERSION, "rows": 1})
+
+        client.post("/ingest", json=[row(1, "state"), row(2, "party_damage")])
+        saved_at(30 * 86400)
+        assert client.get("/api/analysis").json()["stale"] is False and asked() is None   # nothing for the estimates
+
+        client.post("/ingest", json=[row(3, "melee")])
+        saved_at(6 * 86400)
+        found = client.get("/api/analysis").json()
+        assert found["stale"] is True and found["progress"] is None and asked() is None   # within the week: not yet
+        saved_at(8 * 86400)
+        client.get("/api/analysis")
+        assert asked()["state"] == "queued"
+
+
+def test_the_fit_history_lists_only_monsters_that_were_fitted(tmp_path):
+    from sortielog.engine import FULL, Engine, Settings
+    store = Store(str(tmp_path / "h.db"))
+    engine = Engine(store, Settings(db_path=str(tmp_path / "h.db"), tp_bonus={}, level_diff=0))
+    few = [dict(r, session="few", seq=i, zone="Tomb", target="Crab") for i, r in enumerate(hits(20, 1320, [1650, 1760], seed=2))]
+    many = [dict(r, session="many", seq=i, zone="Tomb") for i, r in enumerate(hits(300, 1320, [1650, 1760], seed=3))]
+    store.insert(few + many, "kalali")
+    for first in (True, False):
+        store.job_request("fit", FULL, [None] * 4)
+        while (store.job_get("fit", FULL) or {}).get("state") == "queued":
+            engine.run_one("background")
+        listed = store.saved_get("history", "fits")[1][0]["refitted"]
+        assert not any("Crab" in name for name in listed)   # still collecting hits
+        assert bool(listed) is first                        # fitted once, then reused
+    store.close()
+
+
 def test_while_rows_only_arrive_the_all_data_fit_waits_its_gap(tmp_path):
     """Someone playing uploads every few seconds; a fit straight after the last one would read the
     session again to find nothing new. So while only rows arrive, it starts at most every fit_gap
     (counted from when the last one started); an edit still gets one 15 s after the last."""
     import sortielog.app as app_module
-    from sortielog.engine import FULL, RESULT_VERSION, signature
+    from sortielog.engine import FULL, RESULT_VERSION, fit_signature as signature
     rows = lambda first: [{"kind": "melee", "is_me": 1, "actor": "Kalali", "target": "Bat", "damage": 100, "session": "s",
                            "seq": i, "t": time.time()} for i in range(first, first + 5)]
     app = app_module.create_app(db_path=str(tmp_path / "gap.db"), udp_port=0, keys={}, tp_bonus={}, engine="external",

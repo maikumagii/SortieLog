@@ -279,9 +279,9 @@ async function refresh() {
     td(fmt(r.spread, 3)), td(r.verdict, tone(r.verdict) + " l"),
   ], "No melee yet.", 9);
 
-  const when = data.computed_at ? new Date(data.computed_at * 1000).toLocaleTimeString() : "";
+  const when = data.computed_at ? new Date(data.computed_at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
   const took = data.fit_seconds != null ? ` in ${fmt(data.fit_seconds)}s` : "";
-  $("status").textContent = `${fmt(data.rows)} rows · fitted ${when}${took}${data.fallback ? ` · showing ${data.fallback} until this filter is fitted` : data.stale ? " · refitting…" : ""}`;
+  $("status").textContent = `${fmt(data.rows)} rows · fitted ${when}${took}${data.fallback ? ` · showing ${data.fallback} until this filter is fitted` : data.progress ? " · updating…" : data.stale ? " · new rows wait for the next update" : ""}`;
 }
 
 ["uploader", "session", "target", "minutes"].forEach((id) => $(id).addEventListener("change", () => { refreshFilters(); refresh(); }));

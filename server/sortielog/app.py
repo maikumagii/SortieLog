@@ -32,7 +32,7 @@ from .accounts import (COOKIE, MIN_PASSWORD, SESSION_DAYS, check_password, clean
                        new_session, new_slug)
 from .advice import advise, profiles_text
 from .engine import (FULL, REPORT_TTL, Inline, Results, Settings, bench_sig, character_runs, deleted_characters, every_run,
-                     monster_key, monster_sig, overview_key, overview_sig, unnamed, Profiles, runs_list, signature)
+                     fit_signature, monster_key, monster_sig, overview_key, overview_sig, unnamed, Profiles, runs_list, signature)
 from .families import DAMAGE_TYPES, damage_type
 from .gearsets import gear_sets
 from .model import infer_cast_debuffs
@@ -139,10 +139,10 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
     # quick one comes straight back without a bar.
     job_wait = float(os.environ.get("SORTIELOG_JOB_WAIT", "1") or 0) if job_wait is None else job_wait
     udp_port = int(os.environ.get("SORTIELOG_UDP_PORT", "0")) if udp_port is None else udp_port
-    # While rows are only arriving (someone playing), the all-data fit starts at most this often:
-    # each one reads the session being played again, a minute of a Pi's time, and a fit straight
-    # after the last would find nothing new. An edit (set-level, an answer, a split) waits 15 s.
-    fit_gap = float(os.environ.get("SORTIELOG_FIT_GAP", "600") or 0) if fit_gap is None else fit_gap
+    # While rows are only arriving, the all-data fit starts at most this often, once a week unless
+    # set: a monster's DEF and Evasion don't change, and each fit takes minutes of a Pi's time. An
+    # edit (set-level, an answer, a split) waits 15 s.
+    fit_gap = float(os.environ.get("SORTIELOG_FIT_GAP", "604800") or 0) if fit_gap is None else fit_gap
     if keys is None:
         keys = parse_keys(os.environ.get("SORTIELOG_KEYS", ""), os.environ.get("SORTIELOG_TOKEN", ""))
     if accounts is None:   # sign-in, own-characters-only and private run links (set in the Docker image)
@@ -531,7 +531,7 @@ def create_app(db_path=None, udp_port=None, keys=None, tp_bonus=None, level_diff
         """The saved analysis for these filters, asking for a refit when the data has moved on."""
         found = results.get(store, key)
         now = time.time()
-        current = signature(store)
+        current = fit_signature(store)
         stale = found is None or tuple(found[0]) != tuple(current) or bool(minutes and now - found[1] > 30)
         last, wait = (found[1] if found else None), 15
         if stale and key == FULL and found is not None and tuple(found[0])[1:] == tuple(current)[1:]:
