@@ -4,7 +4,8 @@ answer can be trusted.
 A run is only asked about something that changes a number on its page and that the logs didn't
 settle: a Corsair's Phantom Roll+ when no Chaos Roll measured it, a bard's Song+ when a song's
 strength fits more than one, a Geomancer's handbell when a Fury didn't pin it down, and the level
-of a Temenos or Apollyon run whose monsters weren't /checked.
+of a Temenos or Apollyon run whose monsters weren't /checked. Who the Corsair, bard and Geomancer
+were is never asked: the logs show who cast what (party.py), and the answer is kept with them.
 
 An answer is never taken as fact on its say-so. Each time it's read it's checked against:
 
@@ -21,6 +22,7 @@ about skill rather than calling the answer wrong; only a measurement above what'
 
 import re
 
+from .party import fury_piece, job_present
 from .potency import FURY_GEAR, ROLL_MAX_PLUS, ROLLS
 from .variants import LEVEL_FLAG, LEVEL_ZONES
 
@@ -31,9 +33,14 @@ ROLL_TEXT = re.compile(r'"?Phantom Roll"?\s*(?:effect)?\s*\+\s*(\d+)', re.I)
 SONG_TEXT = re.compile(r"All songs\s*\+\s*(\d+)", re.I)
 
 
-def _question(key, subject, title, why, kind, options=None, measured=None, role=None):
+ROLE_NAMES = {"COR": "Corsair", "BRD": "Bard", "GEO": "Geomancer"}
+
+
+def _question(key, subject, title, why, kind, options=None, measured=None, role=None, party=None):
+    """who: everyone the logs show to be that role (party.people), so it's never asked."""
     return {"question": key, "subject": subject, "title": title, "why": why, "kind": kind, "options": options,
-            "measured": measured, "role": role}
+            "measured": measured, "role": role and ROLE_NAMES[role],
+            "who": list(((party or {}).get("roles") or {}).get(role) or []) if role else []}
 
 
 def _buffs(entries):
@@ -61,48 +68,50 @@ def _song_range(buffs):
     return None if high is None else (low, high)
 
 
-def _fury(buffs):
-    """The handbell a measured Fury points to: (piece or None, note) or None with no Fury measured."""
-    for b in buffs:
-        fury = (b.get("potency") or {}).get("fury")
-        if fury:
-            return fury.get("likely"), fury.get("note")
-    return None
-
-
-def _geo_seen(overview, entries, buffs):
-    return (any("Fury" in b["name"] or b["name"] == "Attack Boost" for b in buffs)
-            or any(d["name"].startswith(("Geo-", "Indi-")) for e in entries for d in ((e.get("conditions") or {}).get("debuffs") or []))
-            or any(d["name"].startswith(("Geo-", "Indi-")) for f in (overview.get("fights") or {}).values() for d in f.get("debuffs") or []))
+def _geo_unsettled(overview, entries, buffs):
+    """Whether the Geomancer's gear sets the strength of something the logs didn't measure: a Fury on
+    you, or a Geo- or Indi- debuff. (A debuff cast with Entrust has no gear behind it, and a Fury
+    measured is a number already, whatever the gear.)"""
+    furies = (overview.get("party") or {}).get("furies") or []
+    told = {f["name"] for f in furies}
+    geo = lambda name: name.startswith(("Geo-", "Indi-")) and "+Entrust" not in name
+    return (any("+Entrust" not in b["name"] and ("Fury" in b["name"] or b["name"] == "Attack Boost")
+                and b["name"] not in told and not (None in told and b["name"] in ("Fury", "Attack Boost")) for b in buffs)
+            or any(geo(d["name"]) for e in entries for d in ((e.get("conditions") or {}).get("debuffs") or []))
+            or any(geo(d["name"]) for f in (overview.get("fights") or {}).values() for d in f.get("debuffs") or []))
 
 
 def questions_for(overview, entries):
     """Every question this run raises, with what the logs measured toward each (None if nothing)."""
-    buffs, out = _buffs(entries), []
+    buffs, out, party = _buffs(entries), [], overview.get("party")
+    players = {p["player"] for p in (overview.get("group") or {}).get("players") or []}
     rolls = _rolls(buffs)
     if rolls:
         measured = next((r["effect"]["measured"] for r in rolls.values() if r["effect"].get("measured")), None)
         out.append(_question("roll_plus", "", "The Corsair's Phantom Roll+",
                              f"Sets how much {' and '.join(sorted(rolls))} gave you.", "number",
-                             list(range(ROLL_MAX_PLUS + 1)), measured and measured["plus"], role="COR"))
+                             list(range(ROLL_MAX_PLUS + 1)), measured and measured["plus"], role="COR", party=party))
         for name, roll in sorted(rolls.items()):
             job = roll["effect"].get("job")
             if job:
                 known = roll["effect"]["measured"]["job_bonus"] if roll["effect"].get("measured") else None
+                seen = job_present(party, job[0], players)
+                known = known if seen is None else seen
                 out.append(_question("roll_job", name, f"Was a {job[0]} in the party for {name}?",
-                                     f"A {job[0]} adds {job[1]:g}{roll['effect']['unit']} {roll['effect']['stat']}.", "yes_no",
+                                     f"A {job[0]} adds {job[1]:.3g}{roll['effect']['unit']} {roll['effect']['stat']}.", "yes_no",
                                      ["yes", "no"], None if known is None else ("yes" if known else "no")))
     songs = [b for b in buffs if b.get("song")]
     if songs:
         span = _song_range(songs)
         out.append(_question("song_plus", "", "The bard's Song+",
                              "Sets how much " + " and ".join(sorted({b["name"].split("+")[0] for b in songs})) + " gave you.",
-                             "number", list(range(10)), None if span is None or span[0] != span[1] else span[0], role="BRD"))
-    if _geo_seen(overview, entries, buffs):
-        fury = _fury(buffs)
-        out.append(_question("geo_piece", "", "The Geomancer's Geomancy+ piece",
+                             "number", list(range(10)), None if span is None or span[0] != span[1] else span[0], role="BRD", party=party))
+    fury = fury_piece((party or {}).get("furies"))
+    if _geo_unsettled(overview, entries, buffs) or fury:
+        out.append(dict(_question("geo_piece", "", "The Geomancer's Geomancy+ piece",
                              "Sets how strong Fury, Frailty and Torpor were.", "choice", GEO_PIECES,
-                             fury[0] if fury else None, role="GEO"))
+                             fury[0] if fury else None, role="GEO", party=party),
+                        settled=not _geo_unsettled(overview, entries, buffs)))
     if LEVEL_ZONES.search(" ".join(overview.get("zones") or [])):
         unchecked = any("[lv" not in m["target"] for m in overview.get("monsters") or [])
         out.append(_question("run_level", "", "The level this run was set to",
@@ -156,8 +165,8 @@ def check(store, question, answer, levels=None):
         return "unverified", (f"{answer['player']}'s logged gear gives at most +{max(totals)}." if totals else "")
     if key == "roll_job":
         if measured is not None:
-            return ("verified_results", "A measured Chaos Roll agrees.") if value == measured else (
-                "contradicted", f"A measured Chaos Roll says {measured}.")
+            return ("verified_results", "The logs agree.") if value == measured else (
+                "contradicted", f"The logs say {measured}.")
         return "unverified", ""
     if key == "song_plus":
         totals = _gear_values(store, answer.get("player"), SONG_TEXT)
@@ -179,11 +188,11 @@ def check(store, question, answer, levels=None):
             return "verified_gear", f"{answer['player']}'s logged gear has it."
         fury = question.get("fury")
         if fury:
-            piece, note = fury
+            piece, note = fury[:2]
             if piece == value:
                 return "verified_results", "A measured Fury fits it."
             if piece is None:
-                return "unverified", f"The Fury measured {note}: lower Geomancy skill would explain it."
+                return "unverified", f"The Fury measured {note}."
             return "contradicted", f"A measured Fury fits {piece}."
         return "unverified", ""
     return "unverified", ""
@@ -203,9 +212,9 @@ def run_answers(store, uploader, run_id, overview, entries, rows_levels=None):
         if q["question"] == "song_plus":
             q["span"] = _song_range([b for b in buffs if b.get("song")])
         if q["question"] == "geo_piece":
-            q["fury"] = _fury(buffs)
+            q["fury"] = fury_piece((overview.get("party") or {}).get("furies"))
         answer = answers.get((q["question"], q["subject"]))
-        if q["measured"] is not None and not answer:
+        if (q.pop("settled", False) or q["measured"] is not None) and not answer:
             continue   # settled by the logs
         if answer:
             state, note = check(store, q, answer, rows_levels)
@@ -216,6 +225,18 @@ def run_answers(store, uploader, run_id, overview, entries, rows_levels=None):
                 q["suggested"] = {"value": before["value"], "player": before["player"]}
         q.pop("fury", None)
         out.append(q)
+    return out
+
+
+def known_jobs(overview, entries):
+    """roll_job answers the logs give, in the form stated_roll reads."""
+    players = {p["player"] for p in (overview.get("group") or {}).get("players") or []}
+    out = {}
+    for name, roll in _rolls(_buffs(entries)).items():
+        job = roll["effect"].get("job")
+        seen = job_present(overview.get("party"), job[0], players) if job else None
+        if seen is not None:
+            out[("roll_job", name)] = {"value": "yes" if seen else "no", "player": None, "state": "verified_results"}
     return out
 
 
@@ -239,4 +260,4 @@ def level_readings(rows):
             and str(r.get("detail") or "").isdigit() and not str(r.get("actor") or "").startswith("(")}
 
 
-__all__ = ["run_answers", "questions_for", "check", "stated_roll", "level_readings", "STATES", "SAID_BY_UPLOADER", "LEVEL_FLAG"]
+__all__ = ["run_answers", "questions_for", "check", "stated_roll", "level_readings", "known_jobs", "STATES", "SAID_BY_UPLOADER", "LEVEL_FLAG"]

@@ -32,7 +32,8 @@ from .families import base_name, family_of, family_page, look_up, look_up_abilit
 from .gearsets import gear_pdl
 from .hp import HP_KINDS, estimate_hp
 from .model import fill_accuracy
-from .report import REPORT_KINDS, build_target, extend_run, prepare_run, run_overview, zone_split
+from .party import NEARBY
+from .report import REPORT_KINDS, build_target, extend_run, prepare_run, run_measured, run_overview, zone_split
 from .store import RUNS_SAVED, Store, fought, removed
 from .variants import target_label, with_levels
 
@@ -41,7 +42,7 @@ log = logging.getLogger("sortielog")
 LANES = ("now", "background")
 ANALYSIS_KINDS = ["ws", "melee", "melee_miss", "party_action"]   # party actions: Dia casts
 RESULT_VERSION = 3   # bump when a saved analysis from the previous code can't be served as it is
-REPORT_VERSION = 17  # bump when build_report's output changes, so saved reports are rebuilt once
+REPORT_VERSION = 18  # bump when build_report's output changes, so saved reports are rebuilt once
 PREBUILD_RUNS = 40   # how many of the latest runs get their report prepared after each fit
 FULL = repr((None, None, None, None))   # the all-data analysis
 PROGRESS_EVERY = 0.5   # seconds between progress writes
@@ -530,11 +531,28 @@ class Engine:
         sig = overview_sig(self.store, uploader, session)
 
         def build():
-            overview = run_overview(self.prepared_run(known, uploader, session, progress, 0.0, 0.9))
+            prep = self.prepared_run(known, uploader, session, progress, 0.0, 0.9)
+            start = prep["head"].get("start")
+            before = [] if start is None else [r for r in self.store.query(["party_buff"], session=session.partition("~")[0], uploader=uploader)
+                                               if r["t"] is not None and start - 1800 <= r["t"] < start]
+            overview = run_overview(prep, before, self.nearby(uploader, session, prep))
             self.note_abilities(overview)
             return overview
 
         return self.piece(overview_key(uploader, session), lambda value: sig, build)
+
+    def nearby(self, uploader, session, prep):
+        """A function that reads this character's own rows in the runs closest to this one in time:
+        the same gear without a buff there shows how strong it was when it never dropped here."""
+        def read():
+            head = prep["head"]
+            runs = [r for r in every_run(self.store) if r["uploader"] == uploader and r["session"] != session and r.get("start")
+                    and r.get("last") and r.get("player") in (None, head["player"])]
+            away = lambda r: max(r["start"] - head["end"], head["start"] - r["last"], 0)
+            runs = sorted((r for r in runs if away(r) <= NEARBY), key=away)[:4]
+            return [[row for row in self.store.run_rows(["state", "melee", "melee_miss", "ws"], uploader, r["session"]) if row.get("is_me")]
+                    for r in runs]
+        return read
 
     def monster_piece(self, known, uploader, session, name, counts=None, progress=None):
         """The cards for one monster name in a run (more than one only when the name has variants)."""
@@ -553,7 +571,7 @@ class Engine:
                 on_step = progress.part(0.25 + 0.75 * done / total, 0.25 + 0.75 * (done + len(group)) / total,
                                         f"working out {label}") if progress else None
                 entries.append(build_target(label, group, known, self.settings.level_diff, None, prep["head"].get("player"),
-                                            on_step=on_step))
+                                            on_step=on_step, measured=run_measured(prep, self.nearby(uploader, session, prep))))
                 done += len(group)
             log.info("report %s %s: built %s in %.2fs from %d rows (%.2fs waiting for the run's rows)", uploader, session,
                      name, time.perf_counter() - started, sum(len(g) for _, g in groups), started - asked)

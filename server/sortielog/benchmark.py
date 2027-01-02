@@ -133,7 +133,7 @@ def benchmark(rows):
         return None
     first = rows[0]
     weapon_class = WEAPON_CLASS.get(first.get("weapon") or "", "1h")
-    out = {"target": first.get("target"), "job": first.get("job"), "gear": first.get("gear"), "weapon": first.get("main_weapon") or first.get("weapon"),
+    out = {"h2h": weapon_class == "h2h", "target": first.get("target"), "job": first.get("job"), "gear": first.get("gear"), "weapon": first.get("main_weapon") or first.get("weapon"),
            "weapon_dmg": first.get("main_dmg"), "start": rows[0]["t"], "end": rows[-1]["t"], "flagged": any(flagged(r) for r in rows),
            "swings": len(main), "hits": len(landed), "hit_rate": len(landed) / len(main) * 100,
            "crit_rate": len(crits) / len(landed) * 100 if landed else None, "capped": is_capped(normal)}

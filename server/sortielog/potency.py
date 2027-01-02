@@ -14,8 +14,15 @@ and each fitted value is matched to the gear that would give it, with bg-wiki's 
     roll_tier(label, percent)        Phantom Roll+ for a Chaos Roll ("Chaos Roll 11+CC")
     fury_tier(label, percent)        the Geomancy+ piece behind a Fury ("Geo-Fury+Bolster")
 
-Buffs the fit doesn't model (Berserk, food, ...) are held fixed: only moments with the same ones up
-are compared, so they can't be mistaken for a song or a roll.
+Buffs the fit doesn't model (STR Boost, food, ...) are held fixed: only moments with the same ones
+up are compared, so they can't be mistaken for a song or a roll. Ones that can't change Attack
+(Haste, Protect, ...) are ignored, and moments with one that keeps changing it or multiplies it too
+(Impetus, Berserk, ...) are left out.
+
+The addon hears of a new buff up to seven seconds before the new Attack, so the first readings after
+a change are still the old number: only readings taken once things have settled count (settled). A
+buff that differs between two sets of buffs is then read straight off them (_pairs); what no such
+pair shows is fitted over all of them. So a single Fury is exact: 1875 to 2885 is +53.9%.
 """
 
 import math
@@ -63,11 +70,20 @@ SONG_BOOST = {"SV": 2.0, "Marcato": 1.5}
 FURY_BASE = 34.7
 FURY_GEAR = [(0.0, "no Geomancy+ gear"), (8.1, "Eminent Bell"), (13.5, "Dunna or Nepote Bell"),
              (16.2, "Bagua Charm +1"), (18.9, "Bagua Charm +2"), (27.0, "Idris")]
+CLOSE = 1.35   # half the smallest step between pieces: how near a measured Fury must be to one
 GEO_ONLY = {"Bagua Charm +1", "Bagua Charm +2"}   # bg-wiki lists these for Indi-Fury only
 
 FLAT = (r"^Valor Minuet", r"^Honor March")
-PCT = (r"^Chaos Roll", r"Fury", r"^Attack Boost$")
-MIN_ROWS = 5   # logged moments a set of buffs needs before its Attack is used
+PCT = (r"^Chaos Roll", r"Fury", r"^Attack Boost(#\d+)?$")
+MIN_ROWS = 2   # settled readings a set of buffs needs before its Attack is used
+SETTLE = 8.0   # seconds the buffs must have been the same for your logged Attack to be theirs
+UNNAMED = frozenset({"Attack Boost", "Fury"})   # a Fury whose cast the addon didn't see (before 0.9.11: most of them)
+NO_ATTACK = re.compile(
+    r"^(Haste|Flurry|Refresh|Regen|Regain|Protect|Shell|Phalanx|Stoneskin|Blink|Aquaveil|Reraise|Sneak|Invisible|Deodorize|"
+    r"Colure Active|Magic (Atk|Def|Acc|Evasion)|Finishing Move|Copy Image|Evasion|Accuracy|Defense Boost|(?!Chaos).+ Roll|"
+    r"Victory March|Advancing March|Mage's Ballad|Army's Paeon|(Sword|Blade) Madrigal|(Sheepfoe|Dragonfoe) Mambo|Aria of Passion|"
+    r"(AGI|DEX|VIT|INT|MND|CHR) Boost|Dedication|Commitment|Signet|Sanction|Sigil|Ionis|Aftermath|Battlefield$)")
+UNSTEADY = re.compile(r"^(Impetus|Boost$|Berserk|Warcry|Last Resort|Defender|Attack Down|Blood Rage|Weakness)")
 
 
 @lru_cache(maxsize=4096)
@@ -79,20 +95,181 @@ def _modelled(name):
     return None
 
 
-def fit_attack(rows):
-    """{buff: (kind, value)}: each flat buff's Attack and each % buff's percent, fitted together
-    over every set of buffs you logged Attack in. Only buffs seen both up and down with the rest
-    of your buffs, gear and weapon unchanged are fitted."""
+def _state(row):
+    """What sets a row's Attack: (the buffs that can, gear, weapon, job)."""
+    return (frozenset(b for b in split_list(row["buffs"]) if not NO_ATTACK.match(b)), row.get("gear"), row.get("weapon"), row.get("job"))
+
+
+def settled(rows):
+    """[(row, its _state)] for the logged Attack readings that belong to the buffs and gear they
+    were logged with: taken after the buffs had been the same for SETTLE seconds (a Fury being
+    recast drops for five, and your Attack never shows it) and after Attack moved since the last
+    gear change. What was up when the rows begin is taken as settled. Rows with no time all count."""
+    readings = [r for r in rows if r.get("buffs") is not None and r.get("attack")]
+    if any(r.get("t") is None for r in readings):
+        return [(r, _state(r)) for r in readings]
+    out, state, before = [], None, None
+    for r in sorted(readings, key=lambda r: r["t"]):
+        now = _state(r)
+        if state is None:
+            since, fresh = -math.inf, True
+        elif now != state:
+            if now[0] != state[0]:
+                since = r["t"]
+            fresh, stale = False, before
+        fresh = fresh or r["attack"] != stale
+        if fresh and r["t"] - since >= SETTLE:
+            out.append((r, now))
+        state, before = now, r["attack"]
+    return out
+
+
+def attack_cells(rows):
+    """{(what stays the same, modelled buffs up): (median Attack, readings)}. Each time an unnamed
+    Fury goes up it may be another one (Entrusted, or the Geomancer's own), so each is a buff of its
+    own: "Attack Boost#3"."""
     states = defaultdict(list)
-    for r in rows:
-        if r.get("buffs") is not None and r.get("attack"):
-            states[(frozenset(split_list(r["buffs"])), r.get("gear"), r.get("weapon"))].append(r["attack"])
-    cells = []   # (baseline, modelled buffs up, median Attack, moments)
-    for (buffs, gear, weapon), values in states.items():
-        if len(values) < MIN_ROWS:
+    times, last = 0, False
+    for r, (buffs, gear, weapon, job) in settled(rows):
+        up = bool(buffs & UNNAMED)
+        times += up and not last
+        last = up
+        if any(UNSTEADY.match(b) for b in buffs):
             continue
-        mine = frozenset(b for b in buffs if _modelled(b))
-        cells.append(((gear, weapon, buffs - mine), mine, median(values), len(values)))
+        mine = frozenset(f"{b}#{times}" if b in UNNAMED else b for b in buffs if _modelled(b))
+        states[((gear, weapon, job, frozenset(b for b in buffs if not _modelled(b))), mine)].append(r["attack"])
+    cells = {key: (median(values), len(values)) for key, values in states.items() if len(values) >= MIN_ROWS}
+    for key, value in _dips(rows, cells).items():
+        cells.setdefault(key, value)
+    return cells
+
+
+DIP_ROWS = 5   # readings of one Attack a dip needs
+
+
+def _dips(rows, cells):
+    """More attack_cells, from a % buff that dropped for less than SETTLE (a Fury being recast).
+    Your Attack still dips, late, so it's read as an Attack lower than that gear gives with the
+    buff, seen in those seconds, that isn't another gear set's number still showing."""
+    readings = sorted((r for r in rows if r.get("buffs") is not None and r.get("attack") and r.get("t") is not None), key=lambda r: r["t"])
+    spans = []   # [buffs, start]
+    for r in readings:
+        buffs = _state(r)[0]
+        if not spans or spans[-1][0] != buffs:
+            spans.append([buffs, r["t"]])
+    with_buffs = defaultdict(list)
+    for ((gear, weapon, job, rest), mine), (attack, _) in cells.items():
+        with_buffs[rest | {b.partition("#")[0] for b in mine}].append(((gear, weapon, job), mine, attack))
+    out = {}
+    for (up, _), (down, start), (again, back) in zip(spans, spans[1:], spans[2:]):
+        gone = up - down
+        if up != again or back - start >= SETTLE or down - up or len(gone) != 1 or _modelled(*gone) != "pct" \
+                or any(UNSTEADY.match(b) for b in up):
+            continue
+        known = with_buffs.get(up, [])
+        seen = defaultdict(list)
+        for r in readings:
+            if start <= r["t"] < back + SETTLE and not any(abs(r["attack"] / attack - 1) < 0.002 for _, _, attack in known):
+                seen[(r.get("gear"), r.get("weapon"), r.get("job")), r["attack"]].append(r)
+        for (wearing, attack), found in seen.items():
+            full = [(mine, most) for worn, mine, most in known if worn == wearing and most > attack]
+            if len(found) >= DIP_ROWS and len(full) == 1:
+                mine = frozenset(b for b in full[0][0] if b.partition("#")[0] not in gone)
+                rest = frozenset(b for b in down if not _modelled(b))
+                out[(wearing + (rest,), mine)] = (attack, len(found))
+    return out
+
+
+def unmeasured(rows, fitted):
+    """Whether a buff of yours that changes Attack was up with no strength found for it."""
+    return any(b not in fitted for _, mine in attack_cells(rows) for b in mine)
+
+
+def fit_attack(rows, nearby=()):
+    """{buff: (kind, value)}: each flat buff's Attack and each % buff's percent, over every set of
+    buffs you logged Attack in. Only buffs seen both up and down with the rest of your buffs, gear
+    and weapon unchanged are measured. nearby: [your rows of a run just before or after], for what
+    was up the whole time in this one: the same gear with no party buffs there is its starting point."""
+    own = attack_cells(rows)
+    found = _fit_cells(own)
+    wanted = {b for _, mine in own for b in mine} - set(found)
+    if wanted and nearby:
+        plain = {}
+        for other in nearby:
+            for (base, mine), value in attack_cells(other).items():
+                if not mine and (base, mine) not in own:
+                    plain[(base, mine)] = value
+        found.update({b: v for b, v in _fit_cells({**plain, **own}).items() if b in wanted})
+    return found
+
+
+def unnamed_furies(rows, fitted):
+    """[(percent, readings)] of the unnamed Furies measured, weakest first, ones alike together."""
+    counts = defaultdict(int)
+    for (_, mine), (_, n) in attack_cells(rows).items():
+        for b in mine:
+            if b.partition("#")[0] in UNNAMED and b in fitted:
+                counts[b] += n
+    out = []
+    for value, n in sorted((fitted[b][1], n) for b, n in counts.items()):
+        if out and value - out[-1][0] < 1.5:
+            total = out[-1][1] + n
+            out[-1] = ((out[-1][0] * out[-1][1] + value * n) / total, total)
+        else:
+            out.append((value, n))
+    return out
+
+
+def _agree(values, within):
+    """Whether the middle half of these lie this close together: if not, the buff wasn't the same
+    each time (two Geomancers), or something else was changing your Attack."""
+    ordered = sorted(values)
+    return ordered[3 * (len(ordered) - 1) // 4] - ordered[(len(ordered) - 1) // 4] <= within
+
+
+def _pairs(states):
+    """{buff: (kind, value)} for the buffs that are the only difference between two sets of buffs.
+    A % buff's ratio is over the other % buffs that were up (Fury on top of Chaos Roll adds its
+    percent to Chaos Roll's, it doesn't multiply it), so those have to be known first."""
+    by_base = defaultdict(list)
+    for (base, mine), (attack, n) in states.items():
+        by_base[base].append((mine, attack, n))
+    steps = defaultdict(list)   # buff -> [(the others up, Attack without, Attack with, readings)]
+    for cells in by_base.values():
+        for less, low, n in cells:
+            for more, high, m in cells:
+                if len(more) == len(less) + 1 and less < more:
+                    (buff,) = more - less
+                    steps[buff].append((less, low, high, min(n, m)))
+    found = {}
+    while True:
+        new = {}
+        for buff in set(steps) - set(found):
+            kind, values = _modelled(buff), []
+            for others, low, high, n in steps[buff]:
+                pcts = [b for b in others if _modelled(b) == "pct"]
+                if all(b in found for b in pcts):
+                    scale = 1 + sum(found[b][1] for b in pcts) / 100
+                    values += [(high - low) / scale if kind == "flat" else 100 * scale * (high / low - 1)] * n
+            if values and median(values) > 0 and _agree(values, 3.0 if kind == "pct" else 30.0):
+                new[buff] = (kind, median(values))
+        if not new:
+            return found
+        found.update(new)
+
+
+WORST_FIT = 0.02   # how far off a buff's own readings may be from the fit before its value isn't used
+
+
+def _fit_cells(states):
+    found = _pairs(states)
+    if {b for _, mine in states for b in mine} - set(found):
+        found = {**_fit_together(states), **found}
+    return found
+
+
+def _fit_together(states):
+    cells = [(base, mine, attack, n) for (base, mine), (attack, n) in states.items()]   # (what stays, modelled buffs up, Attack, readings)
 
     # Keep only buffs seen both up and down within one baseline, and baselines with more than one
     # set of buffs; repeat until nothing more drops out.
@@ -136,7 +313,14 @@ def fit_attack(rows):
     steps = [50.0] * len(bases) + [30.0 if _modelled(b) == "flat" else 5.0 for b in buffs]
     point, _ = nelder_mead(loss, start, steps, iters=3000)
     point, _ = nelder_mead(loss, point, [s / 10 for s in steps], iters=3000)
-    return {b: (_modelled(b), point[buff_index[b]]) for b in buffs}
+    found = {}
+    for b in buffs:
+        i = buff_index[b]
+        off = [abs(log_attack - log((point[base] + sum(point[f] for f in flats)) * (1 + sum(point[q] for q in pcts) / 100)))
+               for base, flats, pcts, log_attack, _ in terms if i in flats or i in pcts]
+        if point[i] > 0 and max(off) <= WORST_FIT:
+            found[b] = (_modelled(b), point[i])
+    return found
 
 
 def accuracy_gain(rows, name):
@@ -211,6 +395,8 @@ def fury_tier(label, percent):
     """The Geomancy+ piece that fits a Fury's measured percent: {likely, note} or None."""
     if percent is None or "Fury" not in label:
         return None
+    if label in UNNAMED:
+        return unnamed_tier(percent)
     scale, gear_counts = fury_scale(label)
     pieces = [(g, name) for g, name in FURY_GEAR if gear_counts or g == 0]
     if label.startswith("Geo-"):
@@ -220,6 +406,31 @@ def fury_tier(label, percent):
     if abs(expected - percent) > 4:
         return {"likely": None, "note": f"doesn't match capped skill with any Geomancy+ piece ({expected:.1f}% is closest)"}
     return {"likely": best[1], "expected": expected, "note": "assumes capped Geomancy skill"}
+
+
+def unnamed_tier(percent, indi=False):
+    """fury_tier for a Fury whose cast wasn't seen. indi: the luopan was on something else, so it was
+    an Indi-Fury, which Blaze of Glory and Ecliptic Attrition don't touch. A Fury at the base strength
+    had no gear behind it or was Entrusted, which looks the same, so it never settles the
+    Geomancer's gear ("base"); nor does one that fits two pieces, cast differently."""
+    labels = ["Indi-Fury", "Indi-Fury+Bolster"] + ([] if indi else ["Geo-Fury", "Geo-Fury+BoG", "Geo-Fury+EA", "Geo-Fury+BoG+EA", "Geo-Fury+Bolster"])
+    if percent < FURY_BASE + FURY_GEAR[1][0] / 2:
+        found = fury_tier("Indi-Fury+Entrust", percent)
+        return found if found["likely"] is None else dict(found, likely=None, base=True, note="the strength of one cast with no Geomancy+ gear, or Entrusted")
+    fits = defaultdict(list)
+    for label in labels:
+        scale, _ = fury_scale(label)
+        for gear, name in FURY_GEAR:
+            off = abs((FURY_BASE + gear) * scale - percent)
+            if off <= CLOSE * scale and not (label.startswith("Geo-") and name in GEO_ONLY):
+                fits[name].append((off, label))
+    if len(fits) == 1:
+        ((name, how),) = fits.items()
+        return {"likely": name, "note": f"as an {min(how)[1]}" if min(how)[1].startswith("Indi") else f"as a {min(how)[1]}"}
+    if not fits:
+        return {"likely": None, "note": "doesn't match capped skill with any Geomancy+ piece"}
+    return {"likely": None, "fits": [name for _, name in FURY_GEAR if name in fits],
+            "note": "fits " + " or ".join(f"{name} ({min(fits[name])[1]})" for _, name in FURY_GEAR if name in fits)}
 
 
 # Aria of Passion: physical damage limit by its total song bonus (bg-wiki, +2 to +7). Only
